@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, X, Share2, Check } from 'lucide-react';
+import { Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
 export const PWAInstallButton: React.FC = () => {
@@ -16,10 +16,9 @@ export const PWAInstallButton: React.FC = () => {
     return (
       <button
         onClick={install}
-        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-xs shadow-md shadow-indigo-600/30 transition-all active:scale-95 cursor-pointer"
+        className="gc-user-menu-item gc-user-menu-item-primary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between font-bold transition cursor-pointer"
         title="نصب اپلیکیشن روی گوشی یا دسکتاپ"
       >
-        <Smartphone className="w-3.5 h-3.5" />
         <span className="hidden sm:inline">نصب اپلیکیشن</span>
         <span className="sm:hidden">نصب</span>
       </button>
@@ -32,9 +31,8 @@ export const PWAInstallButton: React.FC = () => {
       <>
         <button
           onClick={() => setShowIOSGuide(true)}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-750 text-indigo-300 border border-indigo-500/30 font-bold text-xs transition cursor-pointer"
+          className="gc-user-menu-item gc-user-menu-item-secondary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between font-medium transition cursor-pointer"
         >
-          <Smartphone className="w-3.5 h-3.5 text-indigo-400" />
           <span>نصب روی آیفون</span>
         </button>
 
@@ -102,9 +100,8 @@ export const PWAInstallButton: React.FC = () => {
       onClick={() => {
         alert('برای نصب این برنامه، در منوی مرورگر خود گزینه «Install App» یا «Add to Home screen» را انتخاب فرمایید.');
       }}
-      className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 border border-slate-700 font-medium text-xs transition cursor-pointer"
+      className="gc-user-menu-item gc-user-menu-item-secondary hidden md:flex w-full text-right px-3 py-2 text-xs rounded-xl items-center justify-between font-medium transition cursor-pointer"
     >
-      <Download className="w-3.5 h-3.5 text-indigo-400" />
       <span>نصب وب‌اپ (PWA)</span>
     </button>
   );

@@ -675,8 +675,8 @@ app.post('/api/auth/google-verify', rateLimit('google-verify', 30, 60_000), asyn
 
 // In-memory LRU cache for resized WebP variants (avoids repeated external fetches & sharp CPU work)
 const IMAGE_VARIANT_CACHE = new Map<string, { buffer: Buffer; contentType: string; ts: number }>();
-const IMAGE_CACHE_MAX_ENTRIES = 100;
-const IMAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+const IMAGE_CACHE_MAX_ENTRIES = 400;
+const IMAGE_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
 
 function getCachedImageVariant(key: string): { buffer: Buffer; contentType: string } | null {
   const entry = IMAGE_VARIANT_CACHE.get(key);
@@ -707,11 +707,15 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
   }
 
   const rawW = Number(req.query.w);
+  const rawH = Number(req.query.h);
   const rawQ = Number(req.query.q);
-  const targetW = Number.isFinite(rawW) ? Math.min(1600, Math.max(200, Math.round(rawW))) : 800;
-  const targetQ = Number.isFinite(rawQ) ? Math.min(95, Math.max(50, Math.round(rawQ))) : 80;
-  const targetMaxH = targetW <= 640 ? 640 : 1280;
-  const cacheKey = `${imageUrl}|w=${targetW}|q=${targetQ}`;
+  const rawFit = typeof req.query.fit === 'string' ? req.query.fit.toLowerCase() : 'inside';
+  const targetW = Number.isFinite(rawW) && rawW > 0 ? Math.min(1600, Math.max(64, Math.round(rawW))) : 800;
+  const targetH = Number.isFinite(rawH) && rawH > 0 ? Math.min(1600, Math.max(64, Math.round(rawH))) : null;
+  const targetFit: 'cover' | 'inside' = rawFit === 'cover' && targetH !== null ? 'cover' : 'inside';
+  const targetQ = Number.isFinite(rawQ) && rawQ > 0 ? Math.min(95, Math.max(50, Math.round(rawQ))) : 80;
+  const targetMaxH = targetH ?? (targetW <= 640 ? 640 : 1280);
+  const cacheKey = `${imageUrl}|w=${targetW}|h=${targetH ?? 'auto'}|fit=${targetFit}|q=${targetQ}`;
 
   const cached = getCachedImageVariant(cacheKey);
   if (cached) {
@@ -725,8 +729,12 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
     try {
       const sharpInstance = await getSharp();
       if (sharpInstance) {
+        const resizeOptions =
+          targetFit === 'cover' && targetH !== null
+            ? { fit: 'cover' as const, position: 'attention' as const }
+            : { fit: 'inside' as const, withoutEnlargement: true };
         const optimizedBuffer = await sharpInstance(inputBuffer)
-          .resize(targetW, targetMaxH, { fit: 'inside', withoutEnlargement: true })
+          .resize(targetW, targetMaxH, resizeOptions)
           .webp({ quality: targetQ, effort: 4 })
           .toBuffer();
         return { buffer: optimizedBuffer, contentType: 'image/webp' };

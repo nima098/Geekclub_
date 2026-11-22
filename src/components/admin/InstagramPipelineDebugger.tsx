@@ -341,8 +341,10 @@ export const InstagramPipelineDebugger: React.FC = () => {
 
                   <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-slate-900 border border-slate-800 flex items-center justify-center">
                     <img
-                      src={resolveCoverImageUrl(step2Details.mediaUrl || step2Details.rawDisplayUrl, 'instagram')}
+                      src={resolveCoverImageUrl(step2Details.mediaUrl || step2Details.rawDisplayUrl, 'instagram', 'card')}
                       alt="پیش‌نمایش استخراج‌شده"
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                       onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', targetUrl), 'instagram')}
                     />

@@ -1379,7 +1379,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               title="بستن پنل و بازگشت به صفحه اصلی سایت"
             >
               <Home className="w-4 h-4" />
-              <span>بازگشت به سایت</span>
+              <span>خروج</span>
               <X className="w-4 h-4 ml-0.5" />
             </button>
           </div>
@@ -1850,8 +1850,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       >
                         <div className="flex items-start sm:items-center gap-3">
                           <img
-                            src={resolveCoverImageUrl(item.thumbnail)}
+                            src={resolveCoverImageUrl(item.thumbnail, item.platform, 'admin')}
                             alt={item.title}
+                            loading="lazy"
+                            decoding="async"
                             className="w-16 h-16 rounded-xl object-cover shrink-0 ring-1 ring-slate-700"
                             onError={(e) => handleImageError(e, getPlatformFallbackImage(item.platform), item.platform, item.id)}
                           />
@@ -2171,8 +2173,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 className="w-4 h-4 rounded accent-sky-500 cursor-pointer shrink-0"
                               />
                               <img
-                                src={resolveCoverImageUrl(it.thumbnail, it.platform || batchMeta.platform || 'article', 'card')}
+                                src={resolveCoverImageUrl(it.thumbnail, it.platform || batchMeta.platform || 'article', 'admin')}
                                 alt={it.title}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-16 h-12 rounded-lg object-cover bg-slate-800 shrink-0"
                                 onError={(e) =>
                                   handleImageError(
@@ -2335,9 +2339,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         >
                           <div className="flex items-center gap-3.5">
                             <img
-                              src={u.photoURL}
+                              src={resolveCoverImageUrl(u.photoURL, 'avatar', 'admin')}
                               alt={u.displayName}
+                              loading="lazy"
+                              decoding="async"
                               className="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-700 shadow-md"
+                              onError={(e) => handleImageError(e, getPlatformFallbackImage('avatar'), 'avatar')}
                             />
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
@@ -3400,7 +3407,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               <div key={item.id} className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs">
                                 <div className="flex items-center gap-2.5 overflow-hidden">
                                   {item.thumbnail && (
-                                    <img src={item.thumbnail} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-800" />
+                                    <img
+                                      src={resolveCoverImageUrl(item.thumbnail, 'instagram', 'admin')}
+                                      alt=""
+                                      loading="lazy"
+                                      decoding="async"
+                                      className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-800"
+                                      onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram'), 'instagram')}
+                                    />
                                   )}
                                   <div className="truncate">
                                     <h6 className="font-bold text-slate-200 truncate">{item.title}</h6>

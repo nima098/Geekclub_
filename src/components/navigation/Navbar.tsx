@@ -1,20 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { 
   PlusCircle, 
-  LogIn, 
-  LogOut, 
-  Youtube, 
-  Instagram, 
-  Newspaper, 
-  Check, 
-  Sparkles,
-  User as UserIcon,
-  Bookmark,
-  Inbox,
   MessageSquarePlus,
-  ShieldCheck,
-  Crown,
-  Video,
   Sun,
   Moon,
   Rss
@@ -204,24 +191,18 @@ export const Navbar: React.FC<NavbarProps> = ({
 
               {/* Profile Dropdown */}
               {showProfileMenu && (
-                <div className={`absolute left-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150 ${
-                  theme === 'dark' 
-                    ? 'bg-[#090d16] border border-slate-800 text-slate-100' 
-                    : 'bg-[#efefef] border border-slate-300 text-slate-900 shadow-slate-400/30'
-                }`}>
-                  <div className={`px-4 py-3 border-b space-y-1 ${theme === 'dark' ? 'border-slate-800' : 'border-slate-300'}`}>
-                    <p className={`text-[11px] font-medium ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>نمایه کاربری گیک کلاب</p>
-                    <p className={`text-sm font-bold truncate ${theme === 'dark' ? 'text-slate-100' : 'text-slate-900'}`}>{user.displayName}</p>
+                <div className="gc-user-menu-dropdown absolute left-0 mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl shadow-2xl py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
+                  <div className="gc-user-menu-header px-4 py-3 space-y-1">
+                    <p className="gc-user-menu-muted text-[11px] font-medium">نمایه کاربری گیک کلاب</p>
+                    <p className="gc-user-menu-title text-sm font-bold truncate">{user.displayName}</p>
                     <div className="flex items-center justify-between text-xs">
-                      <span className={`font-mono dir-ltr ${theme === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>@{user.username || 'user'}</span>
+                      <span className="gc-user-menu-muted font-mono dir-ltr">@{user.username || 'user'}</span>
                       {user.hideEmail ? (
-                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium border ${
-                          theme === 'dark' ? 'text-slate-300 bg-slate-800 border-slate-700/60' : 'text-slate-700 bg-slate-200 border-slate-300'
-                        }`}>
+                        <span className="gc-user-menu-chip text-[10px] px-1.5 py-0.5 rounded font-medium">
                           ایمیل مخفی
                         </span>
                       ) : (
-                        <span className={`text-[10px] font-mono dir-ltr truncate max-w-[130px] ${theme === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
+                        <span className="gc-user-menu-muted text-[10px] font-mono dir-ltr truncate max-w-[130px]">
                           {user.email}
                         </span>
                       )}
@@ -235,14 +216,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onOpenProfileModal('settings');
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        <UserIcon className="w-4 h-4 text-[#0077d9]" />
-                        ویرایش نمایه و اطلاعات کاربری
-                      </span>
+                      <span>ویرایش نمایه و اطلاعات کاربری</span>
                     </button>
 
                     {/* 2. Inbox & Notifications */}
@@ -251,16 +227,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onOpenProfileModal('inbox');
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        <Inbox className="w-4 h-4 text-sky-400" />
-                        صندوق پیام‌ها و اعلانات
-                      </span>
+                      <span>صندوق پیام‌ها و اعلانات</span>
                       {unreadInboxCount > 0 && (
-                        <span className="text-[10px] bg-amber-500 text-slate-950 font-bold px-2 py-0.5 rounded-full shadow-sm animate-pulse">
+                        <span className="gc-user-menu-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                           {unreadInboxCount} جدید
                         </span>
                       )}
@@ -272,14 +243,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onOpenProfileModal('my_contents');
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        <Sparkles className="w-4 h-4 text-indigo-400" />
-                        محتواهای ارسالی من
-                      </span>
+                      <span>محتواهای ارسالی من</span>
                     </button>
 
                     {/* 4. Guestbook & Comments */}
@@ -288,14 +254,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onOpenProfileModal('guestbook');
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        <MessageSquarePlus className="w-4 h-4 text-purple-400" />
-                        دفترچه یادبود و نظرات
-                      </span>
+                      <span>دفترچه یادبود و نظرات</span>
                     </button>
 
                     {/* 5. Bookmarked / Saved Items */}
@@ -304,18 +265,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onToggleSavedOnly();
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        showSavedOnly 
-                          ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40' 
-                          : (theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70')
+                      className={`gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
+                        showSavedOnly ? 'gc-user-menu-item-active font-bold' : ''
                       }`}
                     >
-                      <span className="flex items-center gap-2">
-                        <Bookmark className={`w-4 h-4 ${showSavedOnly ? 'text-amber-400 fill-amber-400/20' : 'text-amber-400'}`} />
-                        مطالب نشان‌شده / ذخیره‌شده
-                      </span>
+                      <span>مطالب نشان‌شده / ذخیره‌شده</span>
                       {savedCount > 0 && (
-                        <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold px-2 py-0.5 rounded-full">
+                        <span className="gc-user-menu-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                           {savedCount} مورد
                         </span>
                       )}
@@ -327,14 +283,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onOpenFeedbackModal();
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        <MessageSquarePlus className="w-4 h-4 text-[#0077d9]" />
-                        ثبت انتقادات و پیشنهادات
-                      </span>
+                      <span>ثبت انتقادات و پیشنهادات</span>
                     </button>
 
                     {/* 7. Theme Toggle */}
@@ -342,24 +293,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                       onClick={() => {
                         onToggleTheme();
                       }}
-                      className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                        theme === 'dark' ? 'text-slate-200 hover:text-white hover:bg-slate-800' : 'text-slate-800 hover:text-slate-950 hover:bg-slate-300/70'
-                      }`}
+                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
-                        {theme === 'dark' ? (
-                          <Sun className="w-4 h-4 text-amber-400" />
-                        ) : (
-                          <Moon className="w-4 h-4 text-indigo-600" />
-                        )}
-                        تغییر پوسته سایت (حالت {theme === 'dark' ? 'روشن' : 'تاریک'})
-                      </span>
+                      <span>تغییر پوسته سایت (حالت {theme === 'dark' ? 'روشن' : 'تاریک'})</span>
                     </button>
 
                     {/* 8. PWA Install Button inside menu */}
-                    <div className="px-1 py-1">
-                      <PWAInstallButton />
-                    </div>
+                    <PWAInstallButton />
 
                     {/* 9. RSS Feed Modal (Admin Only) */}
                     {Boolean(user.isAdmin || user.email?.toLowerCase() === '3dsaz1990@gmail.com') && onOpenRSSModal && (
@@ -368,14 +308,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                           setShowProfileMenu(false);
                           onOpenRSSModal();
                         }}
-                        className={`w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer ${
-                          theme === 'dark' ? 'text-amber-300 hover:bg-slate-800' : 'text-amber-700 hover:bg-slate-300/70'
-                        }`}
+                        className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                       >
-                        <span className="flex items-center gap-2">
-                          <Rss className="w-4 h-4 text-amber-400" />
-                          فید خبرخوان RSS (ویژه مدیران)
-                        </span>
+                        <span>فید خبرخوان RSS (ویژه مدیران)</span>
                       </button>
                     )}
 
@@ -386,12 +321,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                           setShowProfileMenu(false);
                           onOpenAdminModal();
                         }}
-                        className="w-full text-right px-3 py-2 text-xs text-amber-300 hover:text-amber-200 bg-amber-500/10 hover:bg-amber-500/20 rounded-xl flex items-center justify-between transition cursor-pointer font-bold border border-amber-500/30"
+                        className="gc-user-menu-item gc-user-menu-item-primary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer font-bold"
                       >
-                        <span className="flex items-center gap-2">
-                          <Crown className="w-4 h-4 text-amber-400" />
-                          پنل مدیریت کل سایت
-                        </span>
+                        <span>پنل مدیریت کل سایت</span>
                       </button>
                     )}
 
@@ -401,10 +333,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                         setShowProfileMenu(false);
                         onLogout();
                       }}
-                      className="w-full text-right px-3 py-2 text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 rounded-xl flex items-center gap-2 transition mt-1 cursor-pointer border border-rose-500/20"
+                      className="gc-user-menu-item gc-user-menu-item-secondary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition mt-1 cursor-pointer"
                     >
-                      <LogOut className="w-4 h-4 text-rose-400" />
-                      خروج از حساب کاربری
+                      <span>خروج از حساب کاربری</span>
                     </button>
                   </div>
                 </div>

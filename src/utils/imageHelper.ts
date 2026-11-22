@@ -177,17 +177,23 @@ export const getPlatformFallbackImage = (platform?: Platform | string, rawUrl?: 
   return FALLBACK_IMAGES.article;
 };
 
-export type ImageRenderVariant = 'card' | 'modal' | 'original';
+export type ImageRenderVariant = 'card' | 'admin' | 'modal' | 'original';
 
-const IMAGE_VARIANT_PARAMS: Record<Exclude<ImageRenderVariant, 'original'>, { w: number; q: number }> = {
-  card: { w: 540, q: 76 },
-  modal: { w: 1280, q: 88 }
+const IMAGE_VARIANT_PARAMS: Record<
+  Exclude<ImageRenderVariant, 'original'>,
+  { w: number; h?: number; fit: 'cover' | 'inside'; q: number }
+> = {
+  card: { w: 560, h: 315, fit: 'cover', q: 76 },
+  admin: { w: 128, h: 128, fit: 'cover', q: 74 },
+  modal: { w: 1280, fit: 'inside', q: 88 }
 };
 
 /**
- * Resolves cover image URL with optional size/quality optimization preset:
- * - 'card': Compressed & fast-loading WebP (540px max width, q=76) for feed/list cards
- * - 'modal': High-resolution WebP (1280px max width, q=88) proportional to popup viewer size
+ * Resolves cover image URL with optional size/quality/crop optimization preset:
+ * - Direct load for CDN-optimized images (upc.geekclub.ir) & local static assets for maximum speed
+ * - 'card': Exact 16:9 cover-cropped WebP (560x315, q=76) for feed/list cards
+ * - 'admin': Exact 128x128 square cover-cropped WebP (q=74) for admin panel thumbnails
+ * - 'modal': High-resolution WebP (1280px max width, inside fit, q=88) for popup viewer
  * - 'original': Direct/proxied URL without forced downscaling
  */
 export const resolveCoverImageUrl = (
@@ -220,18 +226,42 @@ export const resolveCoverImageUrl = (
     return clean;
   }
 
+  // Load CDN-hosted optimized images directly without hopping through /api/proxy-image
+  if (/^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(clean)) {
+    return clean;
+  }
+
+  // Load static local assets directly
+  if (
+    clean.startsWith('/assets/') ||
+    clean.startsWith('/site-icon') ||
+    clean.startsWith('/favicon') ||
+    clean.startsWith('/pwa-')
+  ) {
+    return clean;
+  }
+
+  // Load local /uploads/ directly in modal/original view (already optimized on upload)
+  if ((variant === 'modal' || variant === 'original') && clean.startsWith('/uploads/')) {
+    return clean;
+  }
+
   if (variant === 'original') {
     return getProxiedImageUrl(clean);
   }
 
-  const { w, q } = IMAGE_VARIANT_PARAMS[variant];
+  const { w, h, fit, q } = IMAGE_VARIANT_PARAMS[variant];
+  const sizeQuery = `w=${w}${h ? `&h=${h}` : ''}&fit=${fit}&q=${q}`;
 
   if (clean.startsWith('/api/proxy-image')) {
     try {
       const parsed = new URL(clean, 'http://localhost');
       const targetUrl = parsed.searchParams.get('url');
       if (targetUrl) {
-        return `/api/proxy-image?url=${encodeURIComponent(targetUrl)}&w=${w}&q=${q}`;
+        if (/^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(targetUrl) && !targetUrl.includes('/uploads/')) {
+          return targetUrl;
+        }
+        return `/api/proxy-image?url=${encodeURIComponent(targetUrl)}&${sizeQuery}`;
       }
     } catch {
       return clean;
@@ -239,7 +269,7 @@ export const resolveCoverImageUrl = (
     return clean;
   }
 
-  return `/api/proxy-image?url=${encodeURIComponent(clean)}&w=${w}&q=${q}`;
+  return `/api/proxy-image?url=${encodeURIComponent(clean)}&${sizeQuery}`;
 };
 
 /**

@@ -674,6 +674,19 @@ html.light {
    7. Smart Style Presets (Switchable via Footer Selector, Default: classic)
    -------------------------------------------------------------------------- */
 
+/* Classic Light Tokens */
+html.light {
+  --gc-bg: #efefef;
+  --gc-surface: #ffffff;
+  --gc-surface-elevated: #f1f5f9;
+  --gc-border: #e2e8f0;
+  --gc-text-primary: #0f172a;
+  --gc-text-secondary: #475569;
+  --gc-accent: #0077d9;
+  --gc-accent-hover: #0062b3;
+  --gc-accent-ring: rgba(0, 119, 217, 0.25);
+}
+
 /* Emerald Tech Preset */
 html[data-style="emerald-tech"] {
   --color-primary-blue: #059669;
@@ -689,6 +702,8 @@ html[data-style="emerald-tech"]:not(.light) body {
   --gc-surface: #0b1f1b;
   --gc-surface-elevated: #122c26;
   --gc-border: #173830;
+  --gc-text-primary: #ecfdf5;
+  --gc-text-secondary: #99c2b8;
   background-color: #061311 !important;
 }
 
@@ -711,6 +726,12 @@ html[data-style="emerald-tech"]:not(.light) .border-slate-800\/80 {
 
 html[data-style="emerald-tech"].light,
 html[data-style="emerald-tech"].light body {
+  --gc-bg: #ecfdf5;
+  --gc-surface: #ffffff;
+  --gc-surface-elevated: #d1fae5;
+  --gc-border: #a7f3d0;
+  --gc-text-primary: #064e3b;
+  --gc-text-secondary: #047857;
   background-color: #ecfdf5 !important;
 }
 
@@ -729,6 +750,8 @@ html[data-style="royal-amethyst"]:not(.light) body {
   --gc-surface: #151029;
   --gc-surface-elevated: #20183d;
   --gc-border: #2a204f;
+  --gc-text-primary: #f5f3ff;
+  --gc-text-secondary: #b4a9d6;
   background-color: #0c0919 !important;
 }
 
@@ -751,6 +774,12 @@ html[data-style="royal-amethyst"]:not(.light) .border-slate-800\/80 {
 
 html[data-style="royal-amethyst"].light,
 html[data-style="royal-amethyst"].light body {
+  --gc-bg: #f5f3ff;
+  --gc-surface: #ffffff;
+  --gc-surface-elevated: #ede9fe;
+  --gc-border: #ddd6fe;
+  --gc-text-primary: #2e1065;
+  --gc-text-secondary: #5b21b6;
   background-color: #f5f3ff !important;
 }
 
@@ -769,6 +798,8 @@ html[data-style="warm-graphite"]:not(.light) body {
   --gc-surface: #1c1a17;
   --gc-surface-elevated: #292521;
   --gc-border: #332e29;
+  --gc-text-primary: #fafaf9;
+  --gc-text-secondary: #b8b0a4;
   background-color: #121110 !important;
 }
 
@@ -791,6 +822,12 @@ html[data-style="warm-graphite"]:not(.light) .border-slate-800\/80 {
 
 html[data-style="warm-graphite"].light,
 html[data-style="warm-graphite"].light body {
+  --gc-bg: #f5f2eb;
+  --gc-surface: #ffffff;
+  --gc-surface-elevated: #ebe5d8;
+  --gc-border: #dfd6c5;
+  --gc-text-primary: #1c1917;
+  --gc-text-secondary: #57534e;
   background-color: #f5f2eb !important;
 }
 
@@ -845,6 +882,8 @@ html[data-style="daily-dev"] .gc-navbar-primary-btn,
 html[data-style="daily-dev"] .gc-navbar-primary-btn *,
 html[data-style="daily-dev"] .gc-navbar-action-btn,
 html[data-style="daily-dev"] .gc-navbar-action-btn *,
+html[data-style="daily-dev"] .gc-user-menu-item,
+html[data-style="daily-dev"] .gc-user-menu-item *,
 html[data-style="daily-dev"] [class*="btn-filter-"],
 html[data-style="daily-dev"] [class*="btn-filter-"] *,
 html[data-style="daily-dev"] [class*="btn-daily-"],
@@ -1565,13 +1604,13 @@ html[data-style="daily-dev"] .gc-admin-header-badge {
 }
 
 html[data-style="daily-dev"] .gc-admin-header-bar h3 {
-  font-size: clamp(0.9rem, 1.3vw, 1.05rem) !important;
+  font-size: clamp(1.05rem, 1.45vw, 1.25rem) !important;
   font-weight: 700 !important;
   letter-spacing: -0.015em !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-header-bar p {
-  font-size: 0.72rem !important;
+  font-size: 0.875rem !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-header-secondary-btn,
@@ -1636,7 +1675,7 @@ html[data-style="daily-dev"] .gc-admin-main-pane input:not([type="checkbox"]):no
 html[data-style="daily-dev"] .gc-admin-main-pane textarea,
 html[data-style="daily-dev"] .gc-admin-main-pane select {
   border-radius: 0.575rem !important;
-  font-size: 0.78rem !important;
+  font-size: 0.875rem !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-main-pane .text-2xl,
@@ -2369,6 +2408,106 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   color: var(--gc-adm-text-muted) !important;
 }
 
+/* Admin Panel Typography Scale (+1 step for all texts except buttons & sidebar menus, +25% line-height) */
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+  line-height: 1.875;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) p {
+  line-height: 2.3125;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {
+  line-height: 1.875;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-\[10px\]:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 0.75rem !important;
+  line-height: 1.25rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-\[11px\]:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 0.8125rem !important;
+  line-height: 1.4375rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-xs:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 0.875rem !important;
+  line-height: 1.5625rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-sm:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 1rem !important;
+  line-height: 1.875rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-base:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 1.125rem !important;
+  line-height: 2.1875rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-lg:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 1.25rem !important;
+  line-height: 2.1875rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-xl:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 1.5rem !important;
+  line-height: 2.5rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-2xl:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 1.875rem !important;
+  line-height: 2.8125rem !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .text-3xl:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+  font-size: 2.25rem !important;
+  line-height: 3.125rem !important;
+}
+
+@media (min-width: 640px) {
+  html body :is(.admin-panel-daily, .gc-admin-shell) .sm\:text-sm:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+    font-size: 1rem !important;
+    line-height: 1.875rem !important;
+  }
+
+  html body :is(.admin-panel-daily, .gc-admin-shell) .sm\:text-base:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+    font-size: 1.125rem !important;
+    line-height: 2.1875rem !important;
+  }
+
+  html body :is(.admin-panel-daily, .gc-admin-shell) .sm\:text-lg:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+    font-size: 1.25rem !important;
+    line-height: 2.1875rem !important;
+  }
+
+  html body :is(.admin-panel-daily, .gc-admin-shell) .sm\:text-3xl:not(:is(button, button *, .admin-sidebar-nav, .admin-sidebar-nav *, .btn-admin-sidebar-tab, .btn-admin-sidebar-tab *, .btn-restore-json-backup, .btn-restore-json-backup *)) {
+    font-size: 2.25rem !important;
+    line-height: 3.125rem !important;
+  }
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .leading-tight:not(.leading-none) {
+  line-height: 1.5625 !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .leading-snug:not(.leading-none) {
+  line-height: 1.71875 !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .leading-normal:not(.leading-none) {
+  line-height: 1.875 !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .leading-relaxed:not(.leading-none) {
+  line-height: 2.03125 !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .leading-loose:not(.leading-none) {
+  line-height: 2.5 !important;
+}
+
 /* --------------------------------------------------------------------------
    8. Delayed Prominent Card Hover Expansion (Zero Layout Shift) & Compact Bar
    -------------------------------------------------------------------------- */
@@ -2512,4 +2651,187 @@ html[data-style]:not([data-style="classic"]):not([data-style="daily-dev"]) .gc-c
   .gc-content-card-hover-desc {
     transition: none !important;
   }
+}
+
+/* --------------------------------------------------------------------------
+   9. User Profile Dropdown Menu (Palette-Matched Across All Presets & Modes)
+   -------------------------------------------------------------------------- */
+.gc-user-menu-dropdown {
+  background-color: var(--gc-surface);
+  border: 1px solid var(--gc-border);
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-header {
+  border-bottom: 1px solid var(--gc-border);
+}
+
+.gc-user-menu-title {
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-muted {
+  color: var(--gc-text-secondary);
+}
+
+.gc-user-menu-chip {
+  background-color: var(--gc-surface-elevated);
+  border: 1px solid var(--gc-border);
+  color: var(--gc-text-secondary);
+}
+
+.gc-user-menu-item {
+  background-color: transparent;
+  border: 1px solid transparent;
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-item:hover {
+  background-color: var(--gc-surface-elevated);
+  border-color: var(--gc-border);
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-item-active,
+.gc-user-menu-item-primary {
+  background-color: var(--gc-accent);
+  border: 1px solid var(--gc-accent);
+  color: #ffffff;
+}
+
+.gc-user-menu-item-active:hover,
+.gc-user-menu-item-primary:hover {
+  background-color: var(--gc-accent-hover);
+  border-color: var(--gc-accent-hover);
+  color: #ffffff;
+}
+
+.gc-user-menu-item-secondary {
+  background-color: var(--gc-surface-elevated);
+  border: 1px solid var(--gc-border);
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-item-secondary:hover {
+  background-color: var(--gc-surface-elevated);
+  border-color: var(--gc-accent);
+  color: var(--gc-text-primary);
+}
+
+.gc-user-menu-badge {
+  background-color: var(--gc-accent);
+  border: 1px solid var(--gc-accent);
+  color: #ffffff;
+}
+
+.gc-user-menu-item-active .gc-user-menu-badge,
+.gc-user-menu-item-primary .gc-user-menu-badge {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+/* Daily Modern User Menu Overrides (Exact #FFFFFF/#F9FAFB/#EEF2F7 Light & #15181E/#1C1F26/#242832 Dark) */
+html[data-style="daily-dev"].light .gc-user-menu-dropdown {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  box-shadow: none !important;
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-header {
+  border-bottom-color: #e2e8f0 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-chip {
+  background-color: #f9fafb !important;
+  border-color: #e2e8f0 !important;
+  color: #525866 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-item:not(.gc-user-menu-item-active):not(.gc-user-menu-item-primary):not(.gc-user-menu-item-secondary) {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: #525866 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-item:not(.gc-user-menu-item-active):not(.gc-user-menu-item-primary):not(.gc-user-menu-item-secondary):hover {
+  background-color: #eef2f7 !important;
+  border-color: transparent !important;
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-item-secondary {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #525866 !important;
+}
+
+html[data-style="daily-dev"].light .gc-user-menu-item-secondary:hover {
+  background-color: #eef2f7 !important;
+  border-color: #cbd5e1 !important;
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-dropdown {
+  background-color: #15181e !important;
+  border: 1px solid #2d323c !important;
+  border-radius: 16px !important;
+  box-shadow: none !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-header {
+  border-bottom-color: #2d323c !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-chip {
+  background-color: #1c1f26 !important;
+  border-color: #2d323c !important;
+  color: #a8b3cf !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-item:not(.gc-user-menu-item-active):not(.gc-user-menu-item-primary):not(.gc-user-menu-item-secondary) {
+  background-color: transparent !important;
+  border-color: transparent !important;
+  color: #a8b3cf !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-item:not(.gc-user-menu-item-active):not(.gc-user-menu-item-primary):not(.gc-user-menu-item-secondary):hover {
+  background-color: #242832 !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-item-secondary {
+  background-color: #1c1f26 !important;
+  border: 1px solid #2d323c !important;
+  color: #a8b3cf !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-user-menu-item-secondary:hover {
+  background-color: #242832 !important;
+  border-color: #3b4252 !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"] .gc-user-menu-item-active,
+html[data-style="daily-dev"] .gc-user-menu-item-primary {
+  background-color: #0077d9 !important;
+  border: 1px solid #0077d9 !important;
+  color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+html[data-style="daily-dev"] .gc-user-menu-item-active:hover,
+html[data-style="daily-dev"] .gc-user-menu-item-primary:hover {
+  background-color: #0062b3 !important;
+  border-color: #0062b3 !important;
+  color: #ffffff !important;
+}
+
+/* Focus Mode: Selected Element Rule */
+div#root:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > div:nth-of-type(9) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > span:nth-of-type(3) > strong:nth-of-type(1) {
+  font-size: 12px;
 }
