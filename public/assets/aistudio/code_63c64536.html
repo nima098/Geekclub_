@@ -1,0 +1,285 @@
+<!DOCTYPE html><html lang="fa" dir="rtl" class="overflow-x-hidden"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>پنل مدیریت گیک‌کلاب — استایل دیلی مدرن</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-blue': '#0077D9',
+        'on-brand-blue': '#FFFFFF',
+        'success': '#10B981',
+        'on-success': '#052E16',
+        'warning': '#F59E0B',
+        'on-warning': '#451A03',
+        'danger': '#EF4444',
+        'on-danger': '#1C1C1C',
+        'light-primary': '#0E1217',
+        'light-on-primary': '#FFFFFF',
+        'light-surface': '#FFFFFF',
+        'light-on-surface': '#0E1217',
+        'light-surface-subtle': '#F9FAFB',
+        'light-on-surface-subtle': '#525866',
+        'light-surface-card': '#F5F8FC',
+        'light-on-surface-card': '#0E1217',
+        'light-outline': '#E2E8F0',
+        'light-outline-strong': '#CFD6E6',
+        'light-muted': '#525866',
+        'dark-primary': '#FFFFFF',
+        'dark-on-primary': '#0E1217',
+        'dark-surface': '#0E1217',
+        'dark-on-surface': '#FFFFFF',
+        'dark-surface-subtle': '#15181E',
+        'dark-on-surface-subtle': '#A8B3CF',
+        'dark-surface-card': '#1C1F26',
+        'dark-on-surface-card': '#FFFFFF',
+        'dark-outline': '#2D323C',
+        'dark-outline-strong': '#3E4554',
+        'dark-muted': '#A8B3CF',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '20px',
+      },
+      fontFamily: {
+        'headline': ['"Vazirmatn"', 'sans-serif'],
+        'title': ['"Vazirmatn"', 'sans-serif'],
+        'body': ['"Vazirmatn"', 'sans-serif'],
+        'label': ['"Vazirmatn"', 'sans-serif'],
+      },
+      fontSize: {
+        'headline-lg': ['20px', { lineHeight: '30px', letterSpacing: '-0.3px', fontWeight: '800' }],
+        'headline-md': ['17px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '800' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '700' }],
+        'body-md': ['13px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '15px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'card-hover': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'card-hover': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'card-hover': 'ease',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body class="min-h-[1024px] w-full overflow-x-hidden bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- Top Admin Header -->
+  <header class="sticky top-0 z-30 w-full border-b border-light-outline dark:border-dark-outline bg-light-surface dark:bg-dark-surface">
+    <div class="w-full max-w-7xl mx-auto px-gutter-lg h-14 flex items-center justify-between gap-gutter-lg">
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <span class="w-8 h-8 rounded bg-brand-blue text-on-brand-blue flex items-center justify-center">
+          <span class="material-symbols-outlined text-title-md text-on-brand-blue">admin_panel_settings</span>
+        </span>
+        <div class="flex items-center gap-gutter-sm">
+          <span data-design-text-token="headline-md" class="font-headline text-headline-md text-light-on-surface dark:text-dark-on-surface">مدیریت گیک‌کلاب</span>
+          <span data-design-text-token="label-sm" class="px-gutter-sm py-gutter-xs rounded-sm border border-light-outline dark:border-dark-outline bg-light-surface-subtle dark:bg-dark-surface-card font-label text-label-sm text-light-muted dark:text-dark-muted">ادمین کل</span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-gutter-sm shrink-0">
+        <button id="themeToggleBtn" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="تغییر حالت شب و روز" class="inline-flex items-center justify-center p-gutter-sm rounded border border-light-outline dark:border-dark-outline bg-light-surface-subtle dark:bg-dark-surface-card text-light-on-surface-subtle dark:text-dark-on-surface-subtle transition-colors duration-state-change hover:text-light-on-surface dark:hover:text-dark-on-surface">
+          <span id="themeToggleIcon" class="material-symbols-outlined text-title-md">dark_mode</span>
+        </button>
+
+        <button data-component-id="button-brand" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded bg-brand-blue text-on-brand-blue font-label text-label-md transition-colors duration-state-change hover:opacity-90">
+          <span class="material-symbols-outlined text-title-md text-on-brand-blue" aria-hidden="true">add_circle</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md text-on-brand-blue">افزودن محتوا</span>
+        </button>
+
+        <button data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-light-outline-strong dark:border-dark-outline bg-light-surface dark:bg-dark-surface-card text-light-on-surface dark:text-dark-on-surface font-label text-label-md transition-colors duration-state-change hover:bg-light-surface-subtle dark:hover:bg-dark-surface-subtle">
+          <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface">بازگشت به سایت</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Admin Layout -->
+  <div class="flex-1 w-full max-w-7xl mx-auto px-gutter-lg py-gutter-xl grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-gutter-xl items-start">
+
+    <!-- Right Admin Sidebar -->
+    <aside class="w-full min-w-0 rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface-subtle dark:bg-dark-surface-subtle p-gutter-md flex flex-col gap-gutter-xs">
+      <button type="button" class="w-full flex items-center justify-between px-gutter-md py-gutter-sm rounded bg-brand-blue text-on-brand-blue font-label text-label-md">
+        <span class="flex items-center gap-gutter-sm">
+          <span class="material-symbols-outlined text-title-md text-on-brand-blue">dashboard</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md text-on-brand-blue">داشبورد</span>
+        </span>
+      </button>
+      <button type="button" class="w-full flex items-center justify-between px-gutter-md py-gutter-sm rounded text-light-muted dark:text-dark-muted hover:bg-light-surface dark:hover:bg-dark-surface-card hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+        <span class="flex items-center gap-gutter-sm">
+          <span class="material-symbols-outlined text-title-md">inventory_2</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">مدیریت محتوا</span>
+        </span>
+        <span data-design-text-token="label-sm" class="px-gutter-xs py-gutter-xs rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm tabular-nums">۱۲</span>
+      </button>
+      <button type="button" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-muted dark:text-dark-muted hover:bg-light-surface dark:hover:bg-dark-surface-card hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+        <span class="material-symbols-outlined text-title-md">playlist_add</span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">افزودن دسته‌ای</span>
+      </button>
+      <button type="button" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-muted dark:text-dark-muted hover:bg-light-surface dark:hover:bg-dark-surface-card hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+        <span class="material-symbols-outlined text-title-md">group</span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">مدیریت کاربران</span>
+      </button>
+      <button type="button" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-muted dark:text-dark-muted hover:bg-light-surface dark:hover:bg-dark-surface-card hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+        <span class="material-symbols-outlined text-title-md">settings</span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">تنظیمات و CDN</span>
+      </button>
+      <button type="button" class="w-full flex items-center gap-gutter-sm px-gutter-md py-gutter-sm rounded text-light-muted dark:text-dark-muted hover:bg-light-surface dark:hover:bg-dark-surface-card hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+        <span class="material-symbols-outlined text-title-md">feedback</span>
+        <span data-design-text-token="label-md" class="font-label text-label-md">بازخوردها</span>
+      </button>
+    </aside>
+
+    <!-- Main Dashboard Content -->
+    <main class="w-full min-w-0 flex flex-col gap-gutter-xl">
+
+      <!-- KPI Metric Cards -->
+      <section class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg">
+        <div class="rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface-card dark:bg-dark-surface-card p-gutter-lg flex flex-col gap-gutter-xs">
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-muted dark:text-dark-muted">محتواهای فعال و منتشرشده</span>
+            <span class="material-symbols-outlined text-title-md text-brand-blue">check_circle</span>
+          </div>
+          <span data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">۱,۲۴۸</span>
+        </div>
+
+        <div class="rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface-card dark:bg-dark-surface-card p-gutter-lg flex flex-col gap-gutter-xs">
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-muted dark:text-dark-muted">در انتظار تایید ادمین</span>
+            <span class="material-symbols-outlined text-title-md text-warning">pending</span>
+          </div>
+          <span data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">۱۲</span>
+        </div>
+
+        <div class="rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface-card dark:bg-dark-surface-card p-gutter-lg flex flex-col gap-gutter-xs">
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-muted dark:text-dark-muted">کاربران ثبت‌نام شده</span>
+            <span class="material-symbols-outlined text-title-md text-brand-blue">people</span>
+          </div>
+          <span data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface tabular-nums">۳,۸۹۰</span>
+        </div>
+      </section>
+
+      <!-- Moderation Status Bar -->
+      <section class="rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface-subtle dark:bg-dark-surface-card p-gutter-lg flex flex-wrap items-center justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-xs min-w-0">
+          <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">وضعیت تأیید محتوا قبل از انتشار در سایت</h2>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-muted dark:text-dark-muted">
+            محتوای ارسالی توسط اعضای عادی نیازمند بررسی و تأیید ادمین است.
+          </p>
+        </div>
+        <button type="button" class="px-gutter-md py-gutter-sm rounded bg-brand-blue text-on-brand-blue font-label text-label-md">
+          <span data-design-text-token="label-md" class="font-label text-label-md text-on-brand-blue">تایید دستی فعال است</span>
+        </button>
+      </section>
+
+      <!-- Recent Posts Table -->
+      <section class="rounded-lg border border-light-outline dark:border-dark-outline bg-light-surface dark:bg-dark-surface-card overflow-hidden">
+        <div class="px-gutter-lg py-gutter-md border-b border-light-outline dark:border-dark-outline flex items-center justify-between">
+          <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">آخرین مطالب ارسالی</h2>
+          <button type="button" class="px-gutter-md py-gutter-xs rounded-sm border border-light-outline dark:border-dark-outline text-light-muted dark:text-dark-muted hover:text-light-on-surface dark:hover:text-dark-on-surface font-label text-label-md">
+            <span data-design-text-token="label-md" class="font-label text-label-md">مشاهده همه</span>
+          </button>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-right border-collapse">
+            <thead>
+              <tr class="border-b border-light-outline dark:border-dark-outline bg-light-surface-subtle dark:bg-dark-surface-subtle">
+                <th data-design-text-token="label-md" class="px-gutter-lg py-gutter-sm font-label text-label-md text-light-muted dark:text-dark-muted">عنوان مطلب</th>
+                <th data-design-text-token="label-md" class="px-gutter-lg py-gutter-sm font-label text-label-md text-light-muted dark:text-dark-muted">ارسال‌کننده</th>
+                <th data-design-text-token="label-md" class="px-gutter-lg py-gutter-sm font-label text-label-md text-light-muted dark:text-dark-muted">وضعیت</th>
+                <th data-design-text-token="label-md" class="px-gutter-lg py-gutter-sm font-label text-label-md text-light-muted dark:text-dark-muted">عملیات</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-light-outline dark:divide-dark-outline">
+              <tr>
+                <td data-design-text-token="body-md" class="px-gutter-lg py-gutter-md font-body text-body-md text-light-on-surface dark:text-dark-on-surface">آموزش ساخت اپلیکیشن فول‌استک مدرن با معماری تمیز</td>
+                <td data-design-text-token="label-md" class="px-gutter-lg py-gutter-md font-label text-label-md text-light-muted dark:text-dark-muted">فرهاد نصیری</td>
+                <td class="px-gutter-lg py-gutter-md">
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-gutter-xs rounded-sm bg-success text-on-success font-label text-label-sm">منتشر شده</span>
+                </td>
+                <td class="px-gutter-lg py-gutter-md">
+                  <div class="flex items-center gap-gutter-xs">
+                    <button type="button" class="px-gutter-sm py-gutter-xs rounded-sm border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-md">ویرایش</button>
+                    <button type="button" class="px-gutter-sm py-gutter-xs rounded-sm bg-danger text-on-danger font-label text-label-md">حذف</button>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td data-design-text-token="body-md" class="px-gutter-lg py-gutter-md font-body text-body-md text-light-on-surface dark:text-dark-on-surface">بررسی مدل‌های هوش مصنوعی محلی برای برنامه‌نویسان</td>
+                <td data-design-text-token="label-md" class="px-gutter-lg py-gutter-md font-label text-label-md text-light-muted dark:text-dark-muted">سهراب کریمی</td>
+                <td class="px-gutter-lg py-gutter-md">
+                  <span data-design-text-token="label-sm" class="px-gutter-sm py-gutter-xs rounded-sm bg-warning text-on-warning font-label text-label-sm">در انتظار تایید</span>
+                </td>
+                <td class="px-gutter-lg py-gutter-md">
+                  <div class="flex items-center gap-gutter-xs">
+                    <button type="button" class="px-gutter-sm py-gutter-xs rounded-sm bg-brand-blue text-on-brand-blue font-label text-label-md">تایید</button>
+                    <button type="button" class="px-gutter-sm py-gutter-xs rounded-sm border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-md">ویرایش</button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    const themeBtn = document.getElementById('themeToggleBtn');
+    const themeIcon = document.getElementById('themeToggleIcon');
+    if (themeBtn) {
+      themeBtn.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.toggle('dark');
+        themeIcon.textContent = isDark ? 'light_mode' : 'dark_mode';
+      });
+    }
+  </script>
+
+
+</body></html>

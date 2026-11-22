@@ -811,16 +811,54 @@ html[data-style]:not([data-style="classic"]):not([data-style="daily-dev"]) .btn-
 
 /* --------------------------------------------------------------------------
    Daily Modern Preset (data-style="daily-dev")
-   Modeled after daily.dev: crisp hairline surfaces, compact editorial buttons,
-   carbon-ink high-contrast CTAs, inset rounded thumbnails, & tight typography.
-   Auto-harmonized across Light/Dark modes and responsive viewports.
+   Crisp hairline surfaces, compact editorial buttons, Vazirmatn typography,
+   weight-500 buttons/filters, #0077D9 primary/active accents, and flat 16px cards.
    -------------------------------------------------------------------------- */
 html[data-style="daily-dev"] {
-  --gc-radius-card: 1rem;
+  --font-family-base: 'Vazirmatn', 'Vazir', sans-serif;
+  --gc-radius-card: 16px;
   --gc-radius-control: 0.625rem;
   --gc-card-padding: clamp(0.75rem, 1.4vw, 0.95rem);
   --gc-gap-feed: clamp(0.85rem, 1.5vw, 1.15rem);
   --gc-title-size: clamp(0.95rem, 1.15vw, 1.075rem);
+  --color-primary-blue: #0077d9;
+  --color-primary-hover: #0062b3;
+  --gc-accent: #0077d9;
+  --gc-accent-hover: #0062b3;
+  --gc-accent-ring: rgba(0, 119, 217, 0.25);
+}
+
+/* 1. Global Vazirmatn Font & Non-Bold Weight (500) for Buttons & Filters */
+html[data-style="daily-dev"],
+html[data-style="daily-dev"] body,
+html[data-style="daily-dev"] *,
+html[data-style="daily-dev"] *::before,
+html[data-style="daily-dev"] *::after,
+html[data-style="daily-dev"] button,
+html[data-style="daily-dev"] input,
+html[data-style="daily-dev"] textarea,
+html[data-style="daily-dev"] select {
+  font-family: Vazirmatn, Vazir, sans-serif !important;
+}
+
+html[data-style="daily-dev"] .gc-navbar-primary-btn,
+html[data-style="daily-dev"] .gc-navbar-primary-btn *,
+html[data-style="daily-dev"] .gc-navbar-action-btn,
+html[data-style="daily-dev"] .gc-navbar-action-btn *,
+html[data-style="daily-dev"] [class*="btn-filter-"],
+html[data-style="daily-dev"] [class*="btn-filter-"] *,
+html[data-style="daily-dev"] [class*="btn-daily-"],
+html[data-style="daily-dev"] [class*="btn-daily-"] *,
+html[data-style="daily-dev"] .btn-modal-submit,
+html[data-style="daily-dev"] .btn-modal-cancel,
+html[data-style="daily-dev"] .btn-save-profile,
+html[data-style="daily-dev"] .btn-submit-feedback,
+html[data-style="daily-dev"] .btn-submit-comment,
+html[data-style="daily-dev"] .btn-submit-username-setup,
+html[data-style="daily-dev"] .btn-guestbook-submit,
+html[data-style="daily-dev"] .btn-admin-enter-panel,
+html[data-style="daily-dev"] .btn-admin-pin-submit {
+  font-weight: 500 !important;
 }
 
 /* Shared Structural Sizing & Proportions (Header, Sidebar, Cards, Buttons, Footer) */
@@ -835,7 +873,7 @@ html[data-style="daily-dev"] .gc-site-header-inner {
 
 html[data-style="daily-dev"] .gc-brand-wordmark {
   font-size: clamp(0.95rem, 1.4vw, 1.1rem) !important;
-  font-weight: 800 !important;
+  font-weight: 700 !important;
   letter-spacing: -0.02em !important;
 }
 
@@ -843,7 +881,7 @@ html[data-style="daily-dev"] .gc-navbar-primary-btn {
   padding: 0.4rem 0.85rem !important;
   border-radius: 0.625rem !important;
   font-size: 0.78rem !important;
-  font-weight: 700 !important;
+  font-weight: 500 !important;
   line-height: 1.25 !important;
   box-shadow: none !important;
 }
@@ -852,7 +890,7 @@ html[data-style="daily-dev"] .gc-navbar-action-btn {
   padding: 0.4rem 0.65rem !important;
   border-radius: 0.625rem !important;
   font-size: 0.75rem !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
 }
 
@@ -865,7 +903,9 @@ html[data-style="daily-dev"] .gc-navbar-action-btn {
 }
 
 html[data-style="daily-dev"] .feed-right-sidebar {
-  border-radius: 1rem !important;
+  border-radius: 16px !important;
+  border-width: 1px !important;
+  border-style: solid !important;
   padding: 0.9rem !important;
   box-shadow: none !important;
 }
@@ -876,12 +916,12 @@ html[data-style="daily-dev"] .feed-sidebar-header {
 
 html[data-style="daily-dev"] .feed-sidebar-header h3 {
   font-size: 0.82rem !important;
-  font-weight: 800 !important;
+  font-weight: 700 !important;
 }
 
 html[data-style="daily-dev"] .feed-sidebar-section-title {
   font-size: 0.72rem !important;
-  font-weight: 700 !important;
+  font-weight: 600 !important;
 }
 
 html[data-style="daily-dev"] .feed-right-sidebar #searchInput {
@@ -895,11 +935,12 @@ html[data-style="daily-dev"] .feed-right-sidebar button[id^="btn-filter-platform
 html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-category,
 html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-sort,
 html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-saved,
-html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-trash {
+html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-trash,
+html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-reset {
   padding: 0.38rem 0.65rem !important;
   border-radius: 0.575rem !important;
   font-size: 0.76rem !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
 }
 
@@ -908,13 +949,21 @@ html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-viewmode {
   padding-bottom: 0.25rem !important;
   border-radius: 0.45rem !important;
   font-size: 0.7rem !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
 }
 
 /* Crisp Editorial Card Geometry & Framed Inset Media */
 html[data-style="daily-dev"] .gc-content-card {
-  border-radius: 1rem !important;
+  border-radius: 16px !important;
+  border-width: 1px !important;
+  border-style: solid !important;
   box-shadow: none !important;
-  transition: border-color 180ms ease, box-shadow 180ms ease !important;
+  transition: border-color 180ms ease !important;
+}
+
+html[data-style="daily-dev"] .gc-content-card:hover {
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"] .gc-content-card:not(.gc-content-card-compact) .gc-content-card-media {
@@ -936,14 +985,14 @@ html[data-style="daily-dev"] .gc-content-card-body {
 
 html[data-style="daily-dev"] .gc-content-card-title {
   font-size: clamp(0.95rem, 1.15vw, 1.075rem) !important;
-  font-weight: 800 !important;
+  font-weight: 700 !important;
   line-height: 1.48 !important;
   letter-spacing: -0.015em !important;
 }
 
 html[data-style="daily-dev"] .content-card-author-name {
   font-size: 0.74rem !important;
-  font-weight: 700 !important;
+  font-weight: 600 !important;
 }
 
 html[data-style="daily-dev"] .content-card-source-platform {
@@ -974,7 +1023,7 @@ html[data-style="daily-dev"] .gc-reaction-group button,
 html[data-style="daily-dev"] .gc-card-action-btn {
   border-radius: 0.45rem !important;
   font-size: 0.7rem !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   font-variant-numeric: tabular-nums !important;
 }
 
@@ -991,49 +1040,100 @@ html[data-style="daily-dev"] .footer-style-switcher {
   padding: 0.3rem 0.65rem !important;
 }
 
-/* --- Daily Modern: Light Mode (Faithful to daily.dev Light Screenshot) --- */
+/* --- 2. Daily Modern: Light Mode (html[data-style="daily-dev"].light) --- */
 html[data-style="daily-dev"].light {
-  --color-primary-blue: #0e1217;
-  --color-primary-hover: #21262d;
-  --gc-accent: #0e1217;
-  --gc-accent-hover: #21262d;
-  --gc-accent-ring: rgba(14, 18, 23, 0.16);
+  --color-primary-blue: #0077d9;
+  --color-primary-hover: #0062b3;
+  --gc-bg: #ffffff;
+  --gc-bg-light: #ffffff;
+  --gc-surface: #f5f8fc;
+  --gc-surface-light: #f5f8fc;
+  --gc-surface-elevated: #ffffff;
+  --gc-surface-elevated-light: #eef2f7;
+  --gc-border: #e2e8f0;
+  --gc-border-light: #e2e8f0;
+  --gc-text-primary: #0e1217;
+  --gc-text-secondary: #525866;
+  --gc-accent: #0077d9;
+  --gc-accent-hover: #0062b3;
+  --gc-accent-ring: rgba(0, 119, 217, 0.22);
 }
 
 html[data-style="daily-dev"].light,
 html[data-style="daily-dev"].light body,
-html[data-style="daily-dev"].light .bg-\[\#090d16\] {
+html[data-style="daily-dev"].light .bg-\[\#090d16\],
+html[data-style="daily-dev"].light .bg-slate-950 {
   background-color: #ffffff !important;
   color: #0e1217 !important;
 }
 
 html[data-style="daily-dev"].light .gc-site-header,
 html[data-style="daily-dev"].light .gc-site-footer {
-  background-color: rgba(255, 255, 255, 0.96) !important;
-  border-color: #e5e7eb !important;
+  background-color: #ffffff !important;
+  border-color: #e2e8f0 !important;
+  color: #0e1217 !important;
 }
 
+html[data-style="daily-dev"].light .gc-brand-wordmark {
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"].light .footer-style-switcher {
+  background-color: #f9fafb !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #0e1217 !important;
+}
+
+/* Light Sidebar */
 html[data-style="daily-dev"].light .feed-right-sidebar {
   background-color: #f9fafb !important;
-  border-color: #e5e7eb !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"].light .feed-sidebar-header,
+html[data-style="daily-dev"].light .feed-sidebar-section,
+html[data-style="daily-dev"].light .feed-sidebar-footer {
+  border-color: #e2e8f0 !important;
+}
+
+html[data-style="daily-dev"].light .feed-sidebar-header h3,
+html[data-style="daily-dev"].light .feed-sidebar-section-title {
+  color: #0e1217 !important;
+}
+
+html[data-style="daily-dev"].light .feed-sidebar-header span {
+  color: #525866 !important;
 }
 
 html[data-style="daily-dev"].light .feed-right-sidebar #searchInput {
   background-color: #ffffff !important;
-  border-color: #d8dee9 !important;
+  border: 1px solid #e2e8f0 !important;
   color: #0e1217 !important;
 }
 
-html[data-style="daily-dev"].light .feed-right-sidebar #searchInput:focus {
-  border-color: #0e1217 !important;
-  box-shadow: 0 0 0 2px rgba(14, 18, 23, 0.12) !important;
+html[data-style="daily-dev"].light .feed-right-sidebar #searchInput::placeholder {
+  color: #525866 !important;
 }
 
+html[data-style="daily-dev"].light .feed-right-sidebar #searchInput:focus {
+  border-color: #0077d9 !important;
+  box-shadow: 0 0 0 2px rgba(0, 119, 217, 0.18) !important;
+}
+
+html[data-style="daily-dev"].light .feed-sidebar-viewmode > div > div {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+}
+
+/* Light Inactive Filters & Secondary Buttons */
 html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]),
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-saved:not(.bg-amber-500),
-html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600) {
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600),
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-reset {
   background-color: transparent !important;
   border-color: transparent !important;
   color: #525866 !important;
@@ -1042,38 +1142,78 @@ html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash:not(.bg
 html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]):hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-saved:not(.bg-amber-500):hover,
-html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600):hover {
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600):hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-reset:hover {
   background-color: #eef2f7 !important;
   color: #0e1217 !important;
 }
 
+html[data-style="daily-dev"].light .gc-navbar-action-btn,
+html[data-style="daily-dev"].light .btn-daily-secondary,
+html[data-style="daily-dev"].light .btn-modal-cancel,
+html[data-style="daily-dev"].light .btn-close-modal,
+html[data-style="daily-dev"].light .btn-close-feedback-modal,
+html[data-style="daily-dev"].light .btn-close-comments,
+html[data-style="daily-dev"].light .btn-close-comments-modal,
+html[data-style="daily-dev"].light .btn-close-admin-portal,
+html[data-style="daily-dev"].light .btn-cancel-username-setup,
+html[data-style="daily-dev"].light .btn-close-portal-footer,
+html[data-style="daily-dev"].light .btn-copy-domain {
+  background-color: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #525866 !important;
+}
+
+html[data-style="daily-dev"].light .gc-navbar-action-btn:hover,
+html[data-style="daily-dev"].light .btn-daily-secondary:hover,
+html[data-style="daily-dev"].light .btn-modal-cancel:hover,
+html[data-style="daily-dev"].light .btn-close-modal:hover,
+html[data-style="daily-dev"].light .btn-close-feedback-modal:hover,
+html[data-style="daily-dev"].light .btn-close-comments:hover,
+html[data-style="daily-dev"].light .btn-close-comments-modal:hover,
+html[data-style="daily-dev"].light .btn-close-admin-portal:hover,
+html[data-style="daily-dev"].light .btn-cancel-username-setup:hover,
+html[data-style="daily-dev"].light .btn-close-portal-footer:hover,
+html[data-style="daily-dev"].light .btn-copy-domain:hover {
+  background-color: #eef2f7 !important;
+  border-color: #cbd5e1 !important;
+  color: #0e1217 !important;
+}
+
+/* Light Cards */
 html[data-style="daily-dev"].light .gc-content-card {
   background-color: #f5f8fc !important;
-  border-color: #e2e8f0 !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 16px !important;
+  box-shadow: none !important;
+  color: #0e1217 !important;
 }
 
 html[data-style="daily-dev"].light .gc-content-card:hover {
-  box-shadow: 0 8px 24px -10px rgba(14, 18, 23, 0.12) !important;
+  box-shadow: none !important;
 }
 
-html[data-style="daily-dev"].light .gc-content-card-title {
+html[data-style="daily-dev"].light .gc-content-card-title,
+html[data-style="daily-dev"].light .gc-content-card:hover .gc-content-card-title,
+html[data-style="daily-dev"].light .content-card-author-name {
   color: #0e1217 !important;
 }
 
-html[data-style="daily-dev"].light .gc-content-card:hover .gc-content-card-title {
-  color: #0e1217 !important;
+html[data-style="daily-dev"].light .content-card-source-platform {
+  color: #525866 !important;
 }
 
 html[data-style="daily-dev"].light .gc-tag-item {
   background-color: #ffffff !important;
-  border-color: #cfd6e6 !important;
+  border: 1px solid #e2e8f0 !important;
   color: #525866 !important;
 }
 
 html[data-style="daily-dev"].light .gc-tag-item:hover {
-  background-color: #e8eef7 !important;
-  border-color: #b8c2d6 !important;
+  background-color: #eef2f7 !important;
+  border-color: #cbd5e1 !important;
   color: #0e1217 !important;
 }
 
@@ -1090,57 +1230,82 @@ html[data-style="daily-dev"].light .gc-card-action-btn:not(.bg-amber-500\/20) {
 
 html[data-style="daily-dev"].light .gc-reaction-group button:not(.gc-reaction-like-active):not(.gc-reaction-dislike-active):hover,
 html[data-style="daily-dev"].light .gc-card-action-btn:not(.bg-amber-500\/20):hover {
-  background-color: #e8eef7 !important;
+  background-color: #eef2f7 !important;
   color: #0e1217 !important;
 }
 
-html[data-style="daily-dev"].light .gc-navbar-action-btn {
-  background-color: #ffffff !important;
-  border-color: #cfd6e6 !important;
-  color: #0e1217 !important;
-}
-
-html[data-style="daily-dev"].light .gc-navbar-action-btn:hover {
-  background-color: #f5f8fc !important;
-  border-color: #b8c2d6 !important;
-}
-
-/* Signature Daily.dev Light Mode Primary Carbon-Black CTA */
+/* Light Primary Buttons & Active Filters (#0077D9 + #FFFFFF) */
 html[data-style="daily-dev"].light .bg-\[\#0077d9\],
 html[data-style="daily-dev"].light .gc-navbar-primary-btn,
 html[data-style="daily-dev"].light .btn-daily-primary,
 html[data-style="daily-dev"].light .btn-modal-submit,
-html[data-style="daily-dev"].light .btn-save-profile {
-  background-color: #0e1217 !important;
+html[data-style="daily-dev"].light .btn-save-profile,
+html[data-style="daily-dev"].light .btn-submit-feedback,
+html[data-style="daily-dev"].light .btn-submit-comment,
+html[data-style="daily-dev"].light .btn-submit-username-setup,
+html[data-style="daily-dev"].light .btn-guestbook-submit,
+html[data-style="daily-dev"].light .btn-admin-enter-panel,
+html[data-style="daily-dev"].light .btn-admin-pin-submit,
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r),
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\],
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\],
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\],
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-saved.bg-amber-500,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash.bg-rose-600 {
+  background-color: #0077d9 !important;
+  background-image: none !important;
   color: #ffffff !important;
-  border-color: #0e1217 !important;
+  border: 1px solid #0077d9 !important;
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"].light .bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"].light .gc-navbar-primary-btn:hover,
 html[data-style="daily-dev"].light .btn-daily-primary:hover:not(:disabled),
 html[data-style="daily-dev"].light .btn-modal-submit:hover:not(:disabled),
-html[data-style="daily-dev"].light .btn-save-profile:hover:not(:disabled) {
-  background-color: #21262d !important;
+html[data-style="daily-dev"].light .btn-save-profile:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-submit-feedback:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-submit-comment:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-submit-username-setup:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-guestbook-submit:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-admin-enter-panel:hover:not(:disabled),
+html[data-style="daily-dev"].light .btn-admin-pin-submit:hover:not(:disabled),
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r):hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-saved.bg-amber-500:hover,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash.bg-rose-600:hover {
+  background-color: #0062b3 !important;
+  border-color: #0062b3 !important;
+  color: #ffffff !important;
 }
 
 html[data-style="daily-dev"].light .bg-\[\#0077d9\] *,
 html[data-style="daily-dev"].light .gc-navbar-primary-btn *,
-html[data-style="daily-dev"].light .btn-daily-primary * {
+html[data-style="daily-dev"].light .btn-daily-primary *,
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r) *,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-saved.bg-amber-500 *,
+html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash.bg-rose-600 * {
   color: #ffffff !important;
 }
 
-/* --- Daily Modern: Dark Mode (Authentic daily.dev Carbon Dark) --- */
+/* --- 3. Daily Modern: Dark Mode (html[data-style="daily-dev"]:not(.light)) --- */
 html[data-style="daily-dev"]:not(.light) {
-  --color-primary-blue: #ffffff;
-  --color-primary-hover: #e5e9f2;
+  --color-primary-blue: #0077d9;
+  --color-primary-hover: #0062b3;
   --gc-bg: #0e1217;
   --gc-surface: #1c1f26;
   --gc-surface-elevated: #242832;
   --gc-border: #2d323c;
-  --gc-accent: #ffffff;
-  --gc-accent-hover: #e5e9f2;
-  --gc-accent-ring: rgba(255, 255, 255, 0.22);
+  --gc-text-primary: #ffffff;
+  --gc-text-secondary: #a8b3cf;
+  --gc-accent: #0077d9;
+  --gc-accent-hover: #0062b3;
+  --gc-accent-ring: rgba(0, 119, 217, 0.28);
 }
 
 html[data-style="daily-dev"]:not(.light),
@@ -1153,31 +1318,71 @@ html[data-style="daily-dev"]:not(.light) .bg-slate-950 {
 
 html[data-style="daily-dev"]:not(.light) .gc-site-header,
 html[data-style="daily-dev"]:not(.light) .gc-site-footer {
-  background-color: rgba(14, 18, 23, 0.94) !important;
-  border-color: #2d323c !important;
-}
-
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar {
-  background-color: #15181e !important;
-  border-color: #2d323c !important;
-}
-
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar #searchInput {
-  background-color: #1c1f26 !important;
+  background-color: #0e1217 !important;
   border-color: #2d323c !important;
   color: #ffffff !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar #searchInput:focus {
-  border-color: #a8b3cf !important;
-  box-shadow: 0 0 0 2px rgba(168, 179, 207, 0.18) !important;
+html[data-style="daily-dev"]:not(.light) .gc-brand-wordmark {
+  color: #ffffff !important;
 }
 
+html[data-style="daily-dev"]:not(.light) .footer-style-switcher {
+  background-color: #15181e !important;
+  border: 1px solid #2d323c !important;
+  color: #ffffff !important;
+}
+
+/* Dark Sidebar */
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar {
+  background-color: #15181e !important;
+  border: 1px solid #2d323c !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-header,
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-section,
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-footer {
+  border-color: #2d323c !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-header h3,
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-section-title {
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-header span {
+  color: #a8b3cf !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar #searchInput {
+  background-color: #1c1f26 !important;
+  border: 1px solid #2d323c !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar #searchInput::placeholder {
+  color: #a8b3cf !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar #searchInput:focus {
+  border-color: #0077d9 !important;
+  box-shadow: 0 0 0 2px rgba(0, 119, 217, 0.25) !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .feed-sidebar-viewmode > div > div {
+  background-color: #1c1f26 !important;
+  border: 1px solid #2d323c !important;
+}
+
+/* Dark Inactive Filters & Secondary Buttons */
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-saved:not(.bg-amber-500),
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600) {
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-reset {
   background-color: transparent !important;
   border-color: transparent !important;
   color: #a8b3cf !important;
@@ -1186,38 +1391,78 @@ html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash:n
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]):hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-saved:not(.bg-amber-500):hover,
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600):hover {
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash:not(.bg-rose-600):hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-reset:hover {
   background-color: #242832 !important;
   color: #ffffff !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .gc-content-card {
+html[data-style="daily-dev"]:not(.light) .gc-navbar-action-btn,
+html[data-style="daily-dev"]:not(.light) .btn-daily-secondary,
+html[data-style="daily-dev"]:not(.light) .btn-modal-cancel,
+html[data-style="daily-dev"]:not(.light) .btn-close-modal,
+html[data-style="daily-dev"]:not(.light) .btn-close-feedback-modal,
+html[data-style="daily-dev"]:not(.light) .btn-close-comments,
+html[data-style="daily-dev"]:not(.light) .btn-close-comments-modal,
+html[data-style="daily-dev"]:not(.light) .btn-close-admin-portal,
+html[data-style="daily-dev"]:not(.light) .btn-cancel-username-setup,
+html[data-style="daily-dev"]:not(.light) .btn-close-portal-footer,
+html[data-style="daily-dev"]:not(.light) .btn-copy-domain {
   background-color: #1c1f26 !important;
-  border-color: #2d323c !important;
+  border: 1px solid #2d323c !important;
+  color: #a8b3cf !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .gc-content-card:hover {
-  box-shadow: 0 12px 28px -12px rgba(0, 0, 0, 0.5) !important;
-}
-
-html[data-style="daily-dev"]:not(.light) .gc-content-card-title {
+html[data-style="daily-dev"]:not(.light) .gc-navbar-action-btn:hover,
+html[data-style="daily-dev"]:not(.light) .btn-daily-secondary:hover,
+html[data-style="daily-dev"]:not(.light) .btn-modal-cancel:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-modal:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-feedback-modal:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-comments:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-comments-modal:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-admin-portal:hover,
+html[data-style="daily-dev"]:not(.light) .btn-cancel-username-setup:hover,
+html[data-style="daily-dev"]:not(.light) .btn-close-portal-footer:hover,
+html[data-style="daily-dev"]:not(.light) .btn-copy-domain:hover {
+  background-color: #242832 !important;
+  border-color: #3b4252 !important;
   color: #ffffff !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .gc-content-card:hover .gc-content-card-title {
-  color: #f1f5f9 !important;
+/* Dark Cards */
+html[data-style="daily-dev"]:not(.light) .gc-content-card {
+  background-color: #1c1f26 !important;
+  border: 1px solid #2d323c !important;
+  border-radius: 16px !important;
+  box-shadow: none !important;
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-content-card:hover {
+  box-shadow: none !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .gc-content-card-title,
+html[data-style="daily-dev"]:not(.light) .gc-content-card:hover .gc-content-card-title,
+html[data-style="daily-dev"]:not(.light) .content-card-author-name {
+  color: #ffffff !important;
+}
+
+html[data-style="daily-dev"]:not(.light) .content-card-source-platform {
+  color: #a8b3cf !important;
 }
 
 html[data-style="daily-dev"]:not(.light) .gc-tag-item {
   background-color: #15181e !important;
-  border-color: #323846 !important;
+  border: 1px solid #2d323c !important;
   color: #a8b3cf !important;
 }
 
 html[data-style="daily-dev"]:not(.light) .gc-tag-item:hover {
-  background-color: #282d38 !important;
-  border-color: #4a5264 !important;
+  background-color: #242832 !important;
+  border-color: #3b4252 !important;
   color: #ffffff !important;
 }
 
@@ -1234,52 +1479,82 @@ html[data-style="daily-dev"]:not(.light) .gc-card-action-btn:not(.bg-amber-500\/
 
 html[data-style="daily-dev"]:not(.light) .gc-reaction-group button:not(.gc-reaction-like-active):not(.gc-reaction-dislike-active):hover,
 html[data-style="daily-dev"]:not(.light) .gc-card-action-btn:not(.bg-amber-500\/20):hover {
-  background-color: #282d38 !important;
+  background-color: #242832 !important;
   color: #ffffff !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .gc-navbar-action-btn {
-  background-color: #1c1f26 !important;
-  border-color: #2d323c !important;
-  color: #d8dee9 !important;
-}
-
-html[data-style="daily-dev"]:not(.light) .gc-navbar-action-btn:hover {
-  background-color: #282d38 !important;
-  border-color: #424959 !important;
-  color: #ffffff !important;
-}
-
-/* Signature Daily.dev Dark Mode Inverted Crisp-White CTA */
+/* Dark Primary Buttons & Active Filters (#0077D9 + #FFFFFF) */
 html[data-style="daily-dev"]:not(.light) .bg-\[\#0077d9\],
 html[data-style="daily-dev"]:not(.light) .gc-navbar-primary-btn,
 html[data-style="daily-dev"]:not(.light) .btn-daily-primary,
 html[data-style="daily-dev"]:not(.light) .btn-modal-submit,
-html[data-style="daily-dev"]:not(.light) .btn-save-profile {
-  background-color: #ffffff !important;
-  color: #0e1217 !important;
-  border-color: #ffffff !important;
+html[data-style="daily-dev"]:not(.light) .btn-save-profile,
+html[data-style="daily-dev"]:not(.light) .btn-submit-feedback,
+html[data-style="daily-dev"]:not(.light) .btn-submit-comment,
+html[data-style="daily-dev"]:not(.light) .btn-submit-username-setup,
+html[data-style="daily-dev"]:not(.light) .btn-guestbook-submit,
+html[data-style="daily-dev"]:not(.light) .btn-admin-enter-panel,
+html[data-style="daily-dev"]:not(.light) .btn-admin-pin-submit,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\],
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\],
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\],
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-saved.bg-amber-500,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash.bg-rose-600 {
+  background-color: #0077d9 !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  border: 1px solid #0077d9 !important;
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"]:not(.light) .bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"]:not(.light) .gc-navbar-primary-btn:hover,
 html[data-style="daily-dev"]:not(.light) .btn-daily-primary:hover:not(:disabled),
 html[data-style="daily-dev"]:not(.light) .btn-modal-submit:hover:not(:disabled),
-html[data-style="daily-dev"]:not(.light) .btn-save-profile:hover:not(:disabled) {
-  background-color: #e5e9f2 !important;
+html[data-style="daily-dev"]:not(.light) .btn-save-profile:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-submit-feedback:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-submit-comment:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-submit-username-setup:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-guestbook-submit:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-admin-enter-panel:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .btn-admin-pin-submit:hover:not(:disabled),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r):hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\]:hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-saved.bg-amber-500:hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash.bg-rose-600:hover {
+  background-color: #0062b3 !important;
+  border-color: #0062b3 !important;
+  color: #ffffff !important;
 }
 
 html[data-style="daily-dev"]:not(.light) .bg-\[\#0077d9\] *,
 html[data-style="daily-dev"]:not(.light) .gc-navbar-primary-btn *,
-html[data-style="daily-dev"]:not(.light) .btn-daily-primary * {
-  color: #0e1217 !important;
+html[data-style="daily-dev"]:not(.light) .btn-daily-primary *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r) *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\] *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-saved.bg-amber-500 *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash.bg-rose-600 * {
+  color: #ffffff !important;
 }
 
-/* --- Daily Modern: Admin Panel & Admin Portal (Shared Sizing & Geometry) --- */
+/* Active Saved/Trash Count Badges */
+html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-saved.bg-amber-500 span:last-child,
+html[data-style="daily-dev"] .feed-right-sidebar .btn-filter-trash.bg-rose-600 span:last-child {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  color: #ffffff !important;
+}
+
+/* --- 4. Daily Modern: Admin Panel (admin-panel-daily & gc-admin-shell) --- */
 html[data-style="daily-dev"] .gc-admin-header-bar {
   padding-top: 0.65rem !important;
   padding-bottom: 0.65rem !important;
   box-shadow: none !important;
+  border-bottom-width: 1px !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-header-badge {
@@ -1291,7 +1566,7 @@ html[data-style="daily-dev"] .gc-admin-header-badge {
 
 html[data-style="daily-dev"] .gc-admin-header-bar h3 {
   font-size: clamp(0.9rem, 1.3vw, 1.05rem) !important;
-  font-weight: 800 !important;
+  font-weight: 700 !important;
   letter-spacing: -0.015em !important;
 }
 
@@ -1304,40 +1579,56 @@ html[data-style="daily-dev"] .gc-admin-header-primary-btn {
   padding: 0.4rem 0.78rem !important;
   border-radius: 0.6rem !important;
   font-size: 0.75rem !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
 }
 
 @media (min-width: 768px) {
-  html[data-style="daily-dev"] .gc-admin-shell .admin-sidebar-nav {
+  html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) .admin-sidebar-nav {
     width: 15.5rem !important;
   }
 }
 
-html[data-style="daily-dev"] .gc-admin-shell .admin-sidebar-nav {
+html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) .admin-sidebar-nav {
   padding: 0.7rem !important;
+  border-width: 1px !important;
 }
 
-html[data-style="daily-dev"] .gc-admin-shell .btn-admin-sidebar-tab {
+html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) .btn-admin-sidebar-tab {
   padding: 0.48rem 0.68rem !important;
   border-radius: 0.575rem !important;
   font-size: 0.75rem !important;
-  font-weight: 600 !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
+}
+
+html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) button,
+html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) button *,
+html[data-style="daily-dev"] :is(.gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) button,
+html[data-style="daily-dev"] :is(.gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) button * {
+  font-weight: 500 !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-main-pane {
   padding: clamp(0.9rem, 1.8vw, 1.5rem) !important;
 }
 
+html[data-style="daily-dev"] :is(.gc-admin-shell, .admin-panel-daily) :is(.gc-admin-card, .admin-card-box, .gc-admin-stat-card, .gc-admin-main-pane .rounded-2xl, .gc-admin-main-pane .rounded-3xl) {
+  border-width: 1px !important;
+  border-style: solid !important;
+  box-shadow: none !important;
+}
+
 html[data-style="daily-dev"] .gc-admin-main-pane .rounded-2xl,
 html[data-style="daily-dev"] .gc-admin-main-pane .rounded-3xl {
-  border-radius: 0.875rem !important;
+  border-radius: 16px !important;
   box-shadow: none !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-main-pane button {
   border-radius: 0.575rem !important;
   font-size: 0.75rem !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
 }
 
@@ -1357,8 +1648,10 @@ html[data-style="daily-dev"] .gc-admin-main-pane .font-mono {
 html[data-style="daily-dev"] .gc-admin-portal-modal,
 html[data-style="daily-dev"] .gc-admin-help-modal,
 html[data-style="daily-dev"] .gc-admin-edit-modal {
-  border-radius: 1rem !important;
-  box-shadow: 0 20px 50px -15px rgba(14, 18, 23, 0.35) !important;
+  border-radius: 16px !important;
+  border-width: 1px !important;
+  border-style: solid !important;
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"] .gc-admin-portal-header {
@@ -1409,58 +1702,90 @@ html.light :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .g
   --gc-adm-chip-text: #0f172a;
 }
 
-/* 3. Daily Modern Dark Palette (Strict Monochrome Obsidian + Crisp White CTA) */
-html[data-style="daily-dev"]:not(.light) :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+/* 3. Daily Modern Dark Palette (Strict parity with daily-dev dark palette) */
+html[data-style="daily-dev"]:not(.light) :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   --gc-adm-canvas: #0e1217;
   --gc-adm-sidebar: #15181e;
   --gc-adm-surface: #1c1f26;
-  --gc-adm-surface-elevated: #242832;
-  --gc-adm-surface-hover: #2d3340;
+  --gc-adm-surface-elevated: #1c1f26;
+  --gc-adm-surface-hover: #242832;
   --gc-adm-border: #2d323c;
-  --gc-adm-border-strong: #3b4252;
+  --gc-adm-border-strong: #2d323c;
   --gc-adm-text: #ffffff;
   --gc-adm-text-muted: #a8b3cf;
-  --gc-adm-primary-bg: #ffffff;
-  --gc-adm-primary-hover: #e5e9f2;
-  --gc-adm-primary-text: #0e1217;
-  --gc-adm-chip-bg: #242832;
-  --gc-adm-chip-border: #353b4a;
-  --gc-adm-chip-text: #e2e8f0;
+  --gc-adm-primary-bg: #0077d9;
+  --gc-adm-primary-hover: #0062b3;
+  --gc-adm-primary-text: #ffffff;
+  --gc-adm-chip-bg: #1c1f26;
+  --gc-adm-chip-border: #2d323c;
+  --gc-adm-chip-text: #a8b3cf;
 }
 
-/* 4. Daily Modern Light Palette (Strict White + Cool Gray Surfaces + Obsidian CTA) */
-html[data-style="daily-dev"].light :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+/* 4. Daily Modern Light Palette (Strict parity with daily-dev light palette) */
+html[data-style="daily-dev"].light :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   --gc-adm-canvas: #ffffff;
   --gc-adm-sidebar: #f9fafb;
   --gc-adm-surface: #f5f8fc;
   --gc-adm-surface-elevated: #ffffff;
   --gc-adm-surface-hover: #eef2f7;
   --gc-adm-border: #e2e8f0;
-  --gc-adm-border-strong: #cfd6e6;
+  --gc-adm-border-strong: #e2e8f0;
   --gc-adm-text: #0e1217;
   --gc-adm-text-muted: #525866;
-  --gc-adm-primary-bg: #0e1217;
-  --gc-adm-primary-hover: #21262d;
+  --gc-adm-primary-bg: #0077d9;
+  --gc-adm-primary-hover: #0062b3;
   --gc-adm-primary-text: #ffffff;
   --gc-adm-chip-bg: #ffffff;
-  --gc-adm-chip-border: #cfd6e6;
-  --gc-adm-chip-text: #0e1217;
+  --gc-adm-chip-border: #e2e8f0;
+  --gc-adm-chip-text: #525866;
+}
+
+/* Explicit Daily-Dev Overrides for Legacy .admin-panel-daily, .gc-admin-card, .admin-card-box */
+html[data-style="daily-dev"] .admin-panel-daily {
+  background-color: var(--gc-adm-canvas) !important;
+  color: var(--gc-adm-text) !important;
+  border-color: var(--gc-adm-border) !important;
+}
+
+html[data-style="daily-dev"] .admin-panel-daily .gc-admin-card,
+html[data-style="daily-dev"] .admin-panel-daily .admin-card-box,
+html[data-style="daily-dev"] .gc-admin-shell .gc-admin-card,
+html[data-style="daily-dev"] .gc-admin-shell .admin-card-box {
+  background-color: var(--gc-adm-surface) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text) !important;
+  border-radius: 16px !important;
+  box-shadow: none !important;
+}
+
+html[data-style="daily-dev"] .admin-panel-daily .gc-admin-card:hover,
+html[data-style="daily-dev"] .admin-panel-daily .admin-card-box:hover,
+html[data-style="daily-dev"] .gc-admin-shell .gc-admin-card:hover,
+html[data-style="daily-dev"] .gc-admin-shell .admin-card-box:hover {
+  background-color: var(--gc-adm-surface-hover) !important;
+  border-color: var(--gc-adm-border) !important;
+}
+
+html[data-style="daily-dev"] .admin-panel-daily .gc-admin-header,
+html[data-style="daily-dev"] .admin-panel-daily .gc-admin-tabs-bar {
+  background-color: var(--gc-adm-sidebar) !important;
+  border: 1px solid var(--gc-adm-border) !important;
 }
 
 /* Core Structural Containers */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   background-color: var(--gc-adm-canvas) !important;
   border-color: var(--gc-adm-border) !important;
   color: var(--gc-adm-text) !important;
 }
 
-html body .gc-admin-shell .gc-admin-container,
-html body .gc-admin-shell .gc-admin-main-pane {
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-container,
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-main-pane {
   background-color: var(--gc-adm-canvas) !important;
   color: var(--gc-adm-text) !important;
 }
 
-html body .gc-admin-shell .gc-admin-header-bar,
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-header-bar,
 html body :is(.gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-portal-header,
 html body :is(.gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-portal-footer {
   background-color: var(--gc-adm-sidebar) !important;
@@ -1468,7 +1793,7 @@ html body :is(.gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal
   color: var(--gc-adm-text) !important;
 }
 
-html body .gc-admin-shell .admin-sidebar-nav {
+html body :is(.admin-panel-daily, .gc-admin-shell) .admin-sidebar-nav {
   background-color: var(--gc-adm-sidebar) !important;
   border-color: var(--gc-adm-border) !important;
 }
@@ -1876,6 +2201,150 @@ html body .gc-admin-shell .gc-admin-tab-active .gc-admin-tab-counter {
   color: var(--gc-adm-primary-text) !important;
 }
 
+/* Daily Modern Admin Parity: 1px borders, exact surface/hover/muted colors, 500 button weight */
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+  .gc-admin-secondary-btn,
+  .gc-admin-header-secondary-btn,
+  .btn-daily-secondary,
+  .bg-slate-700,
+  .bg-slate-750,
+  .bg-slate-800,
+  .bg-slate-600,
+  .bg-white,
+  [class*="bg-rose-"],
+  [class*="bg-red-"],
+  [class*="bg-amber-500/"],
+  [class*="bg-amber-600/"],
+  [class*="bg-emerald-500/"],
+  [class*="bg-emerald-600/"],
+  [class*="bg-sky-500/"],
+  [class*="bg-sky-600/"],
+  [class*="bg-cyan-500/"],
+  [class*="bg-blue-500/"],
+  [class*="bg-indigo-500/"],
+  [class*="bg-pink-500/"],
+  [class*="bg-purple-500/"],
+  [class*="bg-orange-500/"]
+) {
+  background-color: var(--gc-adm-surface-elevated) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text-muted) !important;
+  font-weight: 500 !important;
+  box-shadow: none !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+  .gc-admin-secondary-btn,
+  .gc-admin-header-secondary-btn,
+  .btn-daily-secondary,
+  .bg-slate-700,
+  .bg-slate-750,
+  .bg-slate-800,
+  .bg-slate-600,
+  .bg-white,
+  [class*="bg-rose-"],
+  [class*="bg-red-"],
+  [class*="bg-amber-500/"],
+  [class*="bg-amber-600/"],
+  [class*="bg-emerald-500/"],
+  [class*="bg-emerald-600/"],
+  [class*="bg-sky-500/"],
+  [class*="bg-sky-600/"],
+  [class*="bg-cyan-500/"],
+  [class*="bg-blue-500/"],
+  [class*="bg-indigo-500/"],
+  [class*="bg-pink-500/"],
+  [class*="bg-purple-500/"],
+  [class*="bg-orange-500/"]
+) * {
+  color: var(--gc-adm-text-muted) !important;
+  font-weight: 500 !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+  .gc-admin-secondary-btn,
+  .gc-admin-header-secondary-btn,
+  .btn-daily-secondary,
+  .bg-slate-700,
+  .bg-slate-750,
+  .bg-slate-800,
+  .bg-slate-600,
+  .bg-white,
+  [class*="bg-rose-"],
+  [class*="bg-red-"],
+  [class*="bg-amber-500/"],
+  [class*="bg-amber-600/"],
+  [class*="bg-emerald-500/"],
+  [class*="bg-emerald-600/"],
+  [class*="bg-sky-500/"],
+  [class*="bg-sky-600/"],
+  [class*="bg-cyan-500/"],
+  [class*="bg-blue-500/"],
+  [class*="bg-indigo-500/"],
+  [class*="bg-pink-500/"],
+  [class*="bg-purple-500/"],
+  [class*="bg-orange-500/"]
+):hover:not(:disabled) {
+  background-color: var(--gc-adm-surface-hover) !important;
+  border-color: var(--gc-adm-border) !important;
+  color: var(--gc-adm-text) !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+  .gc-admin-secondary-btn,
+  .gc-admin-header-secondary-btn,
+  .btn-daily-secondary,
+  .bg-slate-700,
+  .bg-slate-750,
+  .bg-slate-800,
+  .bg-slate-600,
+  .bg-white,
+  [class*="bg-rose-"],
+  [class*="bg-red-"],
+  [class*="bg-amber-500/"],
+  [class*="bg-amber-600/"],
+  [class*="bg-emerald-500/"],
+  [class*="bg-emerald-600/"],
+  [class*="bg-sky-500/"],
+  [class*="bg-sky-600/"],
+  [class*="bg-cyan-500/"],
+  [class*="bg-blue-500/"],
+  [class*="bg-indigo-500/"],
+  [class*="bg-pink-500/"],
+  [class*="bg-purple-500/"],
+  [class*="bg-orange-500/"]
+):hover:not(:disabled) * {
+  color: var(--gc-adm-text) !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) :is(
+  .gc-admin-primary-btn,
+  .gc-admin-header-primary-btn,
+  .gc-admin-tab-active,
+  .btn-daily-primary
+) {
+  background-color: var(--gc-adm-primary-bg) !important;
+  border: 1px solid var(--gc-adm-primary-bg) !important;
+  color: var(--gc-adm-primary-text) !important;
+  font-weight: 500 !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) :is(
+  .gc-admin-primary-btn,
+  .gc-admin-header-primary-btn,
+  .gc-admin-tab-active,
+  .btn-daily-primary
+) * {
+  color: var(--gc-adm-primary-text) !important;
+  font-weight: 500 !important;
+}
+
+html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-tab-active .gc-admin-tab-counter {
+  background-color: rgba(255, 255, 255, 0.2) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+}
+
 /* Unified Form Controls inside Admin */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   input:not([type="checkbox"]):not([type="radio"]),
@@ -2009,23 +2478,19 @@ html.light .gc-content-card-hover-desc {
   border-top-color: #e2e8f0;
 }
 
-/* Daily Modern Light Elevated Hover Surface (preserves resting card background & border) */
+/* Daily Modern Light Elevated Hover Surface (preserves resting card background, 1px border & flat no-shadow) */
 html[data-style="daily-dev"].light .gc-content-card.gc-content-card-elevated-active {
-  box-shadow:
-    0 24px 48px -14px rgba(14, 18, 23, 0.26),
-    0 10px 22px -10px rgba(14, 18, 23, 0.14) !important;
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"].light .gc-content-card-hover-desc {
   color: #525866 !important;
-  border-top-color: #e5e7eb;
+  border-top-color: #e2e8f0;
 }
 
-/* Daily Modern Dark Elevated Hover Surface (preserves resting card background & border) */
+/* Daily Modern Dark Elevated Hover Surface (preserves resting card background, 1px border & flat no-shadow) */
 html[data-style="daily-dev"]:not(.light) .gc-content-card.gc-content-card-elevated-active {
-  box-shadow:
-    0 28px 54px -12px rgba(0, 0, 0, 0.82),
-    0 12px 26px -10px rgba(0, 0, 0, 0.55) !important;
+  box-shadow: none !important;
 }
 
 html[data-style="daily-dev"]:not(.light) .gc-content-card-hover-desc {

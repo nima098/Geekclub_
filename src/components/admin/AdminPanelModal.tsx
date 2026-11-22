@@ -1423,18 +1423,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <Layers className="w-4 h-4 shrink-0" />
                 <span>مدیریت محتوا</span>
               </div>
-              <div className="flex items-center gap-1">
-                {pendingCount > 0 && (
-                  <span className="gc-admin-tab-counter px-1.5 py-0.5 rounded-md font-mono font-bold text-[10px]">
-                    {pendingCount}
-                  </span>
-                )}
-                {trashCount > 0 && (
-                  <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                    {trashCount}
-                  </span>
-                )}
-              </div>
             </button>
 
             <button
@@ -1451,9 +1439,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <FilePlus2 className="w-4 h-4 shrink-0" />
                 <span>درون‌ریزی گروهی منابع</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                10/صفحه
-              </span>
             </button>
 
             <button
@@ -1470,9 +1455,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <Instagram className="w-4 h-4 shrink-0" />
                 <span>اتصال اینستاگرام (Composio)</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                @esmaeelgray
-              </span>
             </button>
 
             <button
@@ -1489,9 +1471,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <Users className="w-4 h-4 shrink-0" />
                 <span>مدیریت کاربران</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                {usersList.length}
-              </span>
             </button>
 
             <button
@@ -1508,9 +1487,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <Database className="w-4 h-4 shrink-0" />
                 <span>پایداری و پشتیبان‌گیری</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                JSON + Postgres
-              </span>
             </button>
 
             <button
@@ -1527,9 +1503,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>تست جامع و دیباگر</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                Live Ping
-              </span>
             </button>
 
             <button
@@ -1546,9 +1519,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <Instagram className="w-4 h-4 shrink-0" />
                 <span>دیباگر اینستاگرام</span>
               </div>
-              <span className="gc-admin-tab-counter text-[10px] px-1.5 py-0.5 rounded-md font-mono font-bold">
-                Debug
-              </span>
             </button>
 
             <button
@@ -1581,11 +1551,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <MessageSquarePlus className="w-4 h-4 shrink-0" />
                 <span>انتقادات و پیشنهادات</span>
               </div>
-              {pendingFeedbackCount > 0 && (
-                <span className="gc-admin-tab-counter px-1.5 py-0.5 rounded-md font-mono font-bold text-[10px]">
-                  {pendingFeedbackCount}
-                </span>
-              )}
             </button>
 
             <button
