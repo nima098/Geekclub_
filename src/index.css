@@ -1699,76 +1699,46 @@ html[data-style="daily-dev"] .gc-admin-portal-header {
 }
 
 /* ==========================================================================
-   Unified Style-Matched Admin Color System (Zero Extra / Rainbow Colors)
-   Applies across Admin Panel, Admin Portal, Domain Help & Content Edit Modal
+   Unified Daily-Modern Admin Color System (Strictly Daily Modern Palette)
+   Role & Position Hierarchy across Admin Panel, Portal, Help & Edit Modal
+   Light: #FFFFFF (canvas) / #F9FAFB (chrome/sidebar) / #F5F8FC (card) /
+          #EEF2F7 (hover) / #E2E8F0 (border) / #CBD5E1 (strong border) /
+          #0E1217 (text) / #525866 (muted) / #0077D9 (#0062B3 hover)
+   Dark:  #0E1217 (canvas) / #15181E (chrome/sidebar/inset) / #1C1F26 (card) /
+          #242832 (hover) / #2D323C (border) / #3B4252 (strong border) /
+          #FFFFFF (text) / #A8B3CF (muted) / #0077D9 (#0062B3 hover)
    ========================================================================== */
 
-/* 1. Default Dark Palette (Classic & Non-Daily Presets) */
-html:not(.light) :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
-  --gc-adm-canvas: var(--gc-bg, #090d16);
-  --gc-adm-sidebar: var(--gc-surface, #0f172a);
-  --gc-adm-surface: var(--gc-surface, #0f172a);
-  --gc-adm-surface-elevated: var(--gc-surface-elevated, #1e293b);
-  --gc-adm-surface-hover: #25334a;
-  --gc-adm-border: var(--gc-border, #1e293b);
-  --gc-adm-border-strong: #334155;
-  --gc-adm-text: #f1f5f9;
-  --gc-adm-text-muted: #94a3b8;
-  --gc-adm-primary-bg: var(--gc-accent, #0077d9);
-  --gc-adm-primary-hover: var(--gc-accent-hover, #0062b3);
-  --gc-adm-primary-text: #ffffff;
-  --gc-adm-chip-bg: var(--gc-surface-elevated, #1e293b);
-  --gc-adm-chip-border: #334155;
-  --gc-adm-chip-text: #e2e8f0;
-}
-
-/* 2. Default Light Palette (Classic & Non-Daily Presets) */
-html.light :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
-  --gc-adm-canvas: #efefef;
-  --gc-adm-sidebar: #ffffff;
-  --gc-adm-surface: #ffffff;
-  --gc-adm-surface-elevated: #f8fafc;
-  --gc-adm-surface-hover: #eef2f7;
-  --gc-adm-border: #e2e8f0;
-  --gc-adm-border-strong: #cbd5e1;
-  --gc-adm-text: #0f172a;
-  --gc-adm-text-muted: #475569;
-  --gc-adm-primary-bg: var(--gc-accent, #0077d9);
-  --gc-adm-primary-hover: var(--gc-accent-hover, #0062b3);
-  --gc-adm-primary-text: #ffffff;
-  --gc-adm-chip-bg: #f1f5f9;
-  --gc-adm-chip-border: #cbd5e1;
-  --gc-adm-chip-text: #0f172a;
-}
-
-/* 3. Daily Modern Dark Palette (Strict parity with daily-dev dark palette) */
-html[data-style="daily-dev"]:not(.light) :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+/* 1. Daily Modern Dark Palette Tokens */
+html:not(.light) :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   --gc-adm-canvas: #0e1217;
   --gc-adm-sidebar: #15181e;
   --gc-adm-surface: #1c1f26;
+  --gc-adm-inset: #15181e;
   --gc-adm-surface-elevated: #1c1f26;
   --gc-adm-surface-hover: #242832;
   --gc-adm-border: #2d323c;
-  --gc-adm-border-strong: #2d323c;
+  --gc-adm-border-strong: #3b4252;
   --gc-adm-text: #ffffff;
   --gc-adm-text-muted: #a8b3cf;
   --gc-adm-primary-bg: #0077d9;
   --gc-adm-primary-hover: #0062b3;
   --gc-adm-primary-text: #ffffff;
-  --gc-adm-chip-bg: #1c1f26;
+  --gc-adm-chip-bg: #15181e;
   --gc-adm-chip-border: #2d323c;
   --gc-adm-chip-text: #a8b3cf;
 }
 
-/* 4. Daily Modern Light Palette (Strict parity with daily-dev light palette) */
-html[data-style="daily-dev"].light :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
+/* 2. Daily Modern Light Palette Tokens */
+html.light :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   --gc-adm-canvas: #ffffff;
   --gc-adm-sidebar: #f9fafb;
   --gc-adm-surface: #f5f8fc;
+  --gc-adm-inset: #ffffff;
   --gc-adm-surface-elevated: #ffffff;
   --gc-adm-surface-hover: #eef2f7;
   --gc-adm-border: #e2e8f0;
-  --gc-adm-border-strong: #e2e8f0;
+  --gc-adm-border-strong: #cbd5e1;
   --gc-adm-text: #0e1217;
   --gc-adm-text-muted: #525866;
   --gc-adm-primary-bg: #0077d9;
@@ -1779,43 +1749,12 @@ html[data-style="daily-dev"].light :is(.admin-panel-daily, .gc-admin-shell, .gc-
   --gc-adm-chip-text: #525866;
 }
 
-/* Explicit Daily-Dev Overrides for Legacy .admin-panel-daily, .gc-admin-card, .admin-card-box */
-html[data-style="daily-dev"] .admin-panel-daily {
-  background-color: var(--gc-adm-canvas) !important;
-  color: var(--gc-adm-text) !important;
-  border-color: var(--gc-adm-border) !important;
-}
-
-html[data-style="daily-dev"] .admin-panel-daily .gc-admin-card,
-html[data-style="daily-dev"] .admin-panel-daily .admin-card-box,
-html[data-style="daily-dev"] .gc-admin-shell .gc-admin-card,
-html[data-style="daily-dev"] .gc-admin-shell .admin-card-box {
-  background-color: var(--gc-adm-surface) !important;
-  border: 1px solid var(--gc-adm-border) !important;
-  color: var(--gc-adm-text) !important;
-  border-radius: 16px !important;
-  box-shadow: none !important;
-}
-
-html[data-style="daily-dev"] .admin-panel-daily .gc-admin-card:hover,
-html[data-style="daily-dev"] .admin-panel-daily .admin-card-box:hover,
-html[data-style="daily-dev"] .gc-admin-shell .gc-admin-card:hover,
-html[data-style="daily-dev"] .gc-admin-shell .admin-card-box:hover {
-  background-color: var(--gc-adm-surface-hover) !important;
-  border-color: var(--gc-adm-border) !important;
-}
-
-html[data-style="daily-dev"] .admin-panel-daily .gc-admin-header,
-html[data-style="daily-dev"] .admin-panel-daily .gc-admin-tabs-bar {
-  background-color: var(--gc-adm-sidebar) !important;
-  border: 1px solid var(--gc-adm-border) !important;
-}
-
 /* Core Structural Containers */
 html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) {
   background-color: var(--gc-adm-canvas) !important;
   border-color: var(--gc-adm-border) !important;
   color: var(--gc-adm-text) !important;
+  box-shadow: none !important;
 }
 
 html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-container,
@@ -1847,19 +1786,7 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   --tw-ring-shadow: 0 0 #0000 !important;
 }
 
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
-  [class*="shadow-amber"],
-  [class*="shadow-indigo"],
-  [class*="shadow-pink"],
-  [class*="shadow-rose"],
-  [class*="shadow-orange"],
-  [class*="shadow-emerald"],
-  [class*="shadow-sky"],
-  [class*="shadow-blue"],
-  [class*="shadow-purple"],
-  [class*="shadow-cyan"],
-  [class*="shadow-red"]
-) {
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) [class*="shadow-"] {
   box-shadow: none !important;
 }
 
@@ -1867,7 +1794,95 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   animation: none !important;
 }
 
-/* Neutralize ALL Slate & Colored Card/Panel/Alert/Badge Surfaces */
+/* Semantic Role Surfaces (Hierarchy by Position & Depth) */
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
+  .gc-admin-card,
+  .admin-card-box,
+  .gc-admin-stat-card,
+  .gc-admin-toolbar
+) {
+  background-color: var(--gc-adm-surface) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text) !important;
+  box-shadow: none !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) :is(
+  .gc-admin-card-interactive,
+  .gc-admin-stat-card-interactive
+):hover {
+  background-color: var(--gc-adm-surface-hover) !important;
+  border-color: var(--gc-adm-border-strong) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-card-highlight {
+  background-color: var(--gc-adm-surface-hover) !important;
+  border: 1px solid var(--gc-adm-primary-bg) !important;
+  color: var(--gc-adm-text) !important;
+  box-shadow: none !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-card-muted {
+  background-color: var(--gc-adm-sidebar) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text-muted) !important;
+  box-shadow: none !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-inset {
+  background-color: var(--gc-adm-inset) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-code-box {
+  background-color: var(--gc-adm-canvas) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+  color: var(--gc-adm-text) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-divider {
+  border-color: var(--gc-adm-border) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-thumb {
+  background-color: var(--gc-adm-inset) !important;
+  border: 1px solid var(--gc-adm-border) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-notice {
+  background-color: var(--gc-adm-inset) !important;
+  border: 1px solid var(--gc-adm-border-strong) !important;
+  color: var(--gc-adm-text) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-notice-accent {
+  background-color: var(--gc-adm-inset) !important;
+  border: 1px solid var(--gc-adm-primary-bg) !important;
+  color: var(--gc-adm-text) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-text {
+  color: var(--gc-adm-text) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-muted {
+  color: var(--gc-adm-text-muted) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-edit-modal) .gc-admin-accent-text {
+  color: var(--gc-adm-primary-bg) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-toggle-on {
+  color: var(--gc-adm-primary-bg) !important;
+}
+
+html body :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-toggle-off {
+  color: var(--gc-adm-text-muted) !important;
+}
+
+/* Fallback Neutralization for Embedded Child Components (InstagramPipelineDebugger, ImageCDNUpload, Portals) */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   .bg-slate-800,
   .bg-slate-800\/50,
@@ -1881,13 +1896,7 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   .bg-slate-900\/70,
   .bg-slate-900\/80,
   .bg-slate-900\/90,
-  .bg-slate-900\/95,
-  .bg-slate-950\/40,
-  .bg-slate-950\/50,
-  .bg-slate-950\/60,
-  .bg-slate-950\/70,
-  .bg-slate-950\/80,
-  .gc-admin-stat-card
+  .bg-slate-900\/95
 ) {
   background-color: var(--gc-adm-surface) !important;
   border-color: var(--gc-adm-border) !important;
@@ -1896,10 +1905,15 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
 
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   .bg-slate-950,
+  .bg-slate-950\/40,
+  .bg-slate-950\/50,
+  .bg-slate-950\/60,
+  .bg-slate-950\/70,
+  .bg-slate-950\/80,
   .bg-slate-950\/90,
   .bg-slate-950\/95
 ) {
-  background-color: var(--gc-adm-canvas) !important;
+  background-color: var(--gc-adm-inset) !important;
   border-color: var(--gc-adm-border) !important;
   color: var(--gc-adm-text) !important;
 }
@@ -1927,8 +1941,8 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   background-color: var(--gc-adm-surface-hover) !important;
 }
 
-/* Flatten ALL Extra-Colored Non-Button Boxes, Alerts, Badges, Chips, Indicators & Divs */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :not(button):not(a):is(
+/* Flatten Any Legacy Non-Daily Colored Divs / Alerts / Badges inside Embedded Child Views */
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :not(button):not(a):not(.gc-admin-badge-accent):not(.gc-admin-icon-accent):not(.gc-admin-header-badge):is(
   [class*="bg-amber-"],
   [class*="bg-emerald-"],
   [class*="bg-rose-"],
@@ -1945,22 +1959,13 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   [class*="bg-yellow-"],
   [class*="bg-fuchsia-"],
   [class*="bg-lime-"],
-  [class*="bg-green-"],
-  .bg-\[\#0077d9\]
+  [class*="bg-green-"]
 ) {
   background-color: var(--gc-adm-chip-bg) !important;
   border-color: var(--gc-adm-chip-border) !important;
   color: var(--gc-adm-chip-text) !important;
 }
 
-/* Keep tiny status dots monochrome & subtle */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) span.w-2.h-2.rounded-full,
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) span.w-1\.5.h-1\.5.rounded-full {
-  background-color: var(--gc-adm-text-muted) !important;
-  border-color: transparent !important;
-}
-
-/* Neutralize ALL Extra-Colored Borders */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   [class*="border-amber-"],
   [class*="border-emerald-"],
@@ -1984,7 +1989,6 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   border-color: var(--gc-adm-border) !important;
 }
 
-/* Neutralize ALL Text & Icon Colors to Unified Primary/Muted Hierarchy */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   .text-white,
   .text-slate-100,
@@ -2008,8 +2012,7 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   [class*="text-yellow-"],
   [class*="text-fuchsia-"],
   [class*="text-lime-"],
-  [class*="text-green-"],
-  .text-\[\#0077d9\]
+  [class*="text-green-"]
 ) {
   color: var(--gc-adm-text) !important;
 }
@@ -2021,7 +2024,7 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   color: var(--gc-adm-text-muted) !important;
 }
 
-/* Semantic Admin Badges & Icon Containers */
+/* Semantic Badges & Icon Containers */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-meta-badge,
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-tab-counter {
   background-color: var(--gc-adm-chip-bg) !important;
@@ -2029,9 +2032,19 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   color: var(--gc-adm-chip-text) !important;
 }
 
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-badge-accent {
+  background-color: var(--gc-adm-primary-bg) !important;
+  border: 1px solid var(--gc-adm-primary-bg) !important;
+  color: var(--gc-adm-primary-text) !important;
+}
+
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-badge-accent * {
+  color: var(--gc-adm-primary-text) !important;
+}
+
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-icon-surface {
-  background-color: var(--gc-adm-surface-elevated) !important;
-  border: 1px solid var(--gc-adm-border-strong) !important;
+  background-color: var(--gc-adm-inset) !important;
+  border: 1px solid var(--gc-adm-border) !important;
   color: var(--gc-adm-text) !important;
 }
 
@@ -2039,10 +2052,20 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   color: var(--gc-adm-text) !important;
 }
 
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-icon-accent {
+  background-color: var(--gc-adm-primary-bg) !important;
+  border: 1px solid var(--gc-adm-primary-bg) !important;
+  color: var(--gc-adm-primary-text) !important;
+}
+
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) .gc-admin-icon-accent svg {
+  color: var(--gc-adm-primary-text) !important;
+}
+
 /* Unified Sidebar Navigation Tabs */
 html body .gc-admin-shell .btn-admin-sidebar-tab:not(.gc-admin-tab-active) {
   background-color: transparent !important;
-  border-color: transparent !important;
+  border: 1px solid transparent !important;
   color: var(--gc-adm-text-muted) !important;
 }
 
@@ -2059,7 +2082,7 @@ html body .gc-admin-shell .btn-admin-sidebar-tab:not(.gc-admin-tab-active):hover
   color: var(--gc-adm-text) !important;
 }
 
-/* Unified Legacy Solid Colored Buttons -> Primary Style Action */
+/* Fallback Primary Buttons for Embedded Child Views */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
   .bg-\[\#0077d9\],
   .bg-emerald-600,
@@ -2078,6 +2101,7 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   background-color: var(--gc-adm-primary-bg) !important;
   border: 1px solid var(--gc-adm-primary-bg) !important;
   color: var(--gc-adm-primary-text) !important;
+  font-weight: 500 !important;
   box-shadow: none !important;
 }
 
@@ -2118,133 +2142,13 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
   color: var(--gc-adm-primary-text) !important;
 }
 
-/* Unified Secondary, Tinted & Destructive Buttons -> Clean Neutral Control */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+/* Semantic & Neutral Secondary Buttons */
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a, label):is(
   .gc-admin-secondary-btn,
   .gc-admin-header-secondary-btn,
-  .bg-slate-700,
-  .bg-slate-750,
-  .bg-slate-800,
-  .bg-slate-600,
-  .bg-white,
-  [class*="bg-rose-"],
-  [class*="bg-red-"],
-  [class*="bg-amber-500/"],
-  [class*="bg-amber-600/"],
-  [class*="bg-emerald-500/"],
-  [class*="bg-emerald-600/"],
-  [class*="bg-sky-500/"],
-  [class*="bg-sky-600/"],
-  [class*="bg-cyan-500/"],
-  [class*="bg-blue-500/"],
-  [class*="bg-indigo-500/"],
-  [class*="bg-pink-500/"],
-  [class*="bg-purple-500/"],
-  [class*="bg-orange-500/"]
-) {
-  background-color: var(--gc-adm-surface-elevated) !important;
-  border: 1px solid var(--gc-adm-border-strong) !important;
-  color: var(--gc-adm-text) !important;
-  box-shadow: none !important;
-}
-
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
-  .gc-admin-secondary-btn,
-  .gc-admin-header-secondary-btn,
-  .bg-slate-700,
-  .bg-slate-750,
-  .bg-slate-800,
-  .bg-slate-600,
-  .bg-white,
-  [class*="bg-rose-"],
-  [class*="bg-red-"],
-  [class*="bg-amber-500/"],
-  [class*="bg-amber-600/"],
-  [class*="bg-emerald-500/"],
-  [class*="bg-emerald-600/"],
-  [class*="bg-sky-500/"],
-  [class*="bg-sky-600/"],
-  [class*="bg-cyan-500/"],
-  [class*="bg-blue-500/"],
-  [class*="bg-indigo-500/"],
-  [class*="bg-pink-500/"],
-  [class*="bg-purple-500/"],
-  [class*="bg-orange-500/"]
-):hover:not(:disabled) {
-  background-color: var(--gc-adm-surface-hover) !important;
-  border-color: var(--gc-adm-border-strong) !important;
-  color: var(--gc-adm-text) !important;
-}
-
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
-  .gc-admin-secondary-btn,
-  .gc-admin-header-secondary-btn,
-  .bg-slate-700,
-  .bg-slate-750,
-  .bg-slate-800,
-  .bg-slate-600,
-  .bg-white,
-  [class*="bg-rose-"],
-  [class*="bg-red-"],
-  [class*="bg-amber-500/"],
-  [class*="bg-amber-600/"],
-  [class*="bg-emerald-500/"],
-  [class*="bg-emerald-600/"],
-  [class*="bg-sky-500/"],
-  [class*="bg-sky-600/"],
-  [class*="bg-cyan-500/"],
-  [class*="bg-blue-500/"],
-  [class*="bg-indigo-500/"],
-  [class*="bg-pink-500/"],
-  [class*="bg-purple-500/"],
-  [class*="bg-orange-500/"]
-) * {
-  color: var(--gc-adm-text) !important;
-}
-
-/* Explicit Semantic Primary Actions, Active Sidebar Tab & Header Badge (Highest Precedence) */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
-  .gc-admin-primary-btn,
-  .gc-admin-header-primary-btn,
-  .gc-admin-tab-active,
-  .gc-admin-header-badge
-) {
-  background-color: var(--gc-adm-primary-bg) !important;
-  border: 1px solid var(--gc-adm-primary-bg) !important;
-  color: var(--gc-adm-primary-text) !important;
-  box-shadow: none !important;
-}
-
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
-  .gc-admin-primary-btn,
-  .gc-admin-header-primary-btn,
-  .gc-admin-tab-active
-):hover:not(:disabled) {
-  background-color: var(--gc-adm-primary-hover) !important;
-  border-color: var(--gc-adm-primary-hover) !important;
-}
-
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
-  .gc-admin-primary-btn,
-  .gc-admin-header-primary-btn,
-  .gc-admin-tab-active,
-  .gc-admin-header-badge
-) * {
-  color: var(--gc-adm-primary-text) !important;
-}
-
-/* Counter chip inside active tab maintains subtle inverted contrast */
-html body .gc-admin-shell .gc-admin-tab-active .gc-admin-tab-counter {
-  background-color: rgba(128, 128, 128, 0.22) !important;
-  border-color: transparent !important;
-  color: var(--gc-adm-primary-text) !important;
-}
-
-/* Daily Modern Admin Parity: 1px borders, exact surface/hover/muted colors, 500 button weight */
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
-  .gc-admin-secondary-btn,
-  .gc-admin-header-secondary-btn,
+  .gc-admin-subtle-btn,
   .btn-daily-secondary,
+  .btn-restore-json-backup,
   .bg-slate-700,
   .bg-slate-750,
   .bg-slate-800,
@@ -2272,38 +2176,16 @@ html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-
   box-shadow: none !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
-  .gc-admin-secondary-btn,
-  .gc-admin-header-secondary-btn,
-  .btn-daily-secondary,
-  .bg-slate-700,
-  .bg-slate-750,
-  .bg-slate-800,
-  .bg-slate-600,
-  .bg-white,
-  [class*="bg-rose-"],
-  [class*="bg-red-"],
-  [class*="bg-amber-500/"],
-  [class*="bg-amber-600/"],
-  [class*="bg-emerald-500/"],
-  [class*="bg-emerald-600/"],
-  [class*="bg-sky-500/"],
-  [class*="bg-sky-600/"],
-  [class*="bg-cyan-500/"],
-  [class*="bg-blue-500/"],
-  [class*="bg-indigo-500/"],
-  [class*="bg-pink-500/"],
-  [class*="bg-purple-500/"],
-  [class*="bg-orange-500/"]
-) * {
-  color: var(--gc-adm-text-muted) !important;
-  font-weight: 500 !important;
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a, label).gc-admin-subtle-btn {
+  background-color: var(--gc-adm-inset) !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a, label):is(
   .gc-admin-secondary-btn,
   .gc-admin-header-secondary-btn,
+  .gc-admin-subtle-btn,
   .btn-daily-secondary,
+  .btn-restore-json-backup,
   .bg-slate-700,
   .bg-slate-750,
   .bg-slate-800,
@@ -2325,14 +2207,16 @@ html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-
   [class*="bg-orange-500/"]
 ):hover:not(:disabled) {
   background-color: var(--gc-adm-surface-hover) !important;
-  border-color: var(--gc-adm-border) !important;
+  border-color: var(--gc-adm-border-strong) !important;
   color: var(--gc-adm-text) !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a):is(
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(button, a, label):is(
   .gc-admin-secondary-btn,
   .gc-admin-header-secondary-btn,
+  .gc-admin-subtle-btn,
   .btn-daily-secondary,
+  .btn-restore-json-backup,
   .bg-slate-700,
   .bg-slate-750,
   .bg-slate-800,
@@ -2352,50 +2236,65 @@ html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell, .gc-admin-
   [class*="bg-pink-500/"],
   [class*="bg-purple-500/"],
   [class*="bg-orange-500/"]
-):hover:not(:disabled) * {
-  color: var(--gc-adm-text) !important;
+) * {
+  color: inherit !important;
+  font-weight: 500 !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) :is(
+/* Explicit Semantic Primary Actions, Active Sidebar Tab & Header Badge (Highest Precedence) */
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   .gc-admin-primary-btn,
   .gc-admin-header-primary-btn,
   .gc-admin-tab-active,
+  .gc-admin-header-badge,
   .btn-daily-primary
 ) {
   background-color: var(--gc-adm-primary-bg) !important;
   border: 1px solid var(--gc-adm-primary-bg) !important;
   color: var(--gc-adm-primary-text) !important;
   font-weight: 500 !important;
+  box-shadow: none !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) :is(
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
   .gc-admin-primary-btn,
   .gc-admin-header-primary-btn,
   .gc-admin-tab-active,
   .btn-daily-primary
-) * {
-  color: var(--gc-adm-primary-text) !important;
-  font-weight: 500 !important;
+):hover:not(:disabled) {
+  background-color: var(--gc-adm-primary-hover) !important;
+  border-color: var(--gc-adm-primary-hover) !important;
 }
 
-html[data-style="daily-dev"] :is(.admin-panel-daily, .gc-admin-shell) .gc-admin-tab-active .gc-admin-tab-counter {
-  background-color: rgba(255, 255, 255, 0.2) !important;
-  border-color: transparent !important;
-  color: #ffffff !important;
+html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
+  .gc-admin-primary-btn,
+  .gc-admin-header-primary-btn,
+  .gc-admin-tab-active,
+  .gc-admin-header-badge,
+  .btn-daily-primary
+) * {
+  color: var(--gc-adm-primary-text) !important;
+}
+
+/* Modal Backdrop using Daily Modern Dark Canvas */
+html body .gc-admin-modal-backdrop {
+  background-color: rgba(14, 18, 23, 0.82) !important;
 }
 
 /* Unified Form Controls inside Admin */
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
+  .gc-admin-input,
   input:not([type="checkbox"]):not([type="radio"]),
   textarea,
   select
 ) {
   background-color: var(--gc-adm-canvas) !important;
-  border-color: var(--gc-adm-border-strong) !important;
+  border-color: var(--gc-adm-border) !important;
   color: var(--gc-adm-text) !important;
 }
 
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(
+  .gc-admin-input,
   input:not([type="checkbox"]):not([type="radio"]),
   textarea,
   select
@@ -2406,6 +2305,12 @@ html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc
 
 html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) :is(input, textarea)::placeholder {
   color: var(--gc-adm-text-muted) !important;
+}
+
+html body :is(.gc-admin-shell, .gc-admin-edit-modal) .gc-admin-input-addon {
+  background-color: var(--gc-adm-inset) !important;
+  border-color: var(--gc-adm-border) !important;
+  color: var(--gc-adm-primary-bg) !important;
 }
 
 /* Admin Panel Typography Scale (+1 step for all texts except buttons & sidebar menus, +25% line-height) */

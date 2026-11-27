@@ -9,8 +9,8 @@ export interface SiteStyleOption {
 }
 
 export const SITE_STYLES: SiteStyleOption[] = [
-  { id: 'classic', label: 'کلاسیک گیک‌کلاب (فعلی)', description: 'استایل استاندارد آبی و اسلیت' },
-  { id: 'daily-dev', label: 'دیلی مدرن (الهام از daily.dev)', description: 'کارت‌های تمیز و فشرده با کنتراست کربنی و دکمه‌های ظریف' },
+  { id: 'daily-dev', label: 'دیلی مدرن (پیش‌فرض)', description: 'کارت‌های تمیز و فشرده با کنتراست کربنی و دکمه‌های ظریف' },
+  { id: 'classic', label: 'کلاسیک گیک‌کلاب', description: 'استایل استاندارد آبی و اسلیت' },
   { id: 'emerald-tech', label: 'زمردی مدرن', description: 'تم سبز زمردی با پس‌زمینه عمیق' },
   { id: 'royal-amethyst', label: 'کهکشانی بنفش', description: 'تم بنفش ابسیدین با کنتراست بالا' },
   { id: 'warm-graphite', label: 'گرافیت گرم', description: 'تم گرم کاغذی و ذغالی' }
@@ -222,6 +222,22 @@ export interface UserProfile {
   hasCompletedRegistration?: boolean;
 }
 
+export interface ApifyApiKeyEntry {
+  id: string;
+  label?: string;
+  token: string;
+  actorId?: string;
+  enabled?: boolean;
+  status?: 'active' | 'exhausted' | 'invalid' | 'unknown';
+  lastError?: string;
+  exhaustedAt?: string;
+  lastUsedAt?: string;
+  username?: string;
+  remainingCreditUsd?: number;
+  monthlyUsageUsd?: number;
+  maxMonthlyUsageUsd?: number;
+}
+
 export interface SiteAdminSettings {
   requireContentApproval: boolean;
   notifyOnPending?: boolean;
@@ -235,6 +251,7 @@ export interface SiteAdminSettings {
   bannedDomains?: string[];
   enableAutoModeration?: boolean;
   apifyApiToken?: string;
+  apifyApiTokens?: ApifyApiKeyEntry[];
   apifyActorId?: string;
   enableApifyInstagram?: boolean;
   composioApiKey?: string;

@@ -37,7 +37,8 @@ import {
   Layers,
   Edit3,
   Link2,
-  Tag
+  Tag,
+  MessageSquarePlus
 } from 'lucide-react';
 import {
   UserProfile,
@@ -49,7 +50,8 @@ import {
   SITE_CATEGORIES,
   getContentScore,
   getUserOwnedContents,
-  getUserReputationStats
+  getUserReputationStats,
+  FeedbackItem
 } from '../../types/content';
 import { ImageCDNUpload } from '../common/ImageCDNUpload';
 import {
@@ -69,10 +71,12 @@ interface ProfileModalProps {
   onMarkMessageRead: (messageId: string) => void;
   profileComments: ProfileComment[];
   onAddProfileComment: (text: string) => void;
+  onSubmitFeedback?: (feedback: Omit<FeedbackItem, 'id' | 'createdAt' | 'status'>) => void;
   onOpenArticle?: (item: ContentItem) => void;
   onOpenComments?: (item: ContentItem) => void;
   onEditContent?: (contentId: string, updates: Partial<ContentItem>, customSuccessMsg?: string) => Promise<boolean> | boolean | void;
-  initialTab?: 'settings' | 'my_contents' | 'inbox' | 'guestbook';
+  initialTab?: 'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback';
+  isFullPage?: boolean;
 }
 
 // Preset avatars for quick selection using zero-request SVG Data URIs
@@ -97,12 +101,39 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onMarkMessageRead,
   profileComments,
   onAddProfileComment,
+  onSubmitFeedback,
   onOpenArticle,
   onOpenComments,
   onEditContent,
-  initialTab
+  initialTab,
+  isFullPage = false
 }) => {
-  const [activeTab, setActiveTab] = useState<'settings' | 'my_contents' | 'inbox' | 'guestbook'>(initialTab || 'my_contents');
+  const [activeTab, setActiveTab] = useState<'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback'>(initialTab || 'my_contents');
+
+  // Feedback form state
+  const [feedbackType, setFeedbackType] = useState<FeedbackItem['type']>('suggestion');
+  const [feedbackTitle, setFeedbackTitle] = useState('');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
+
+  const handleFeedbackSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!feedbackTitle.trim() || !feedbackMessage.trim() || !onSubmitFeedback) return;
+    onSubmitFeedback({
+      senderName: user.displayName,
+      senderEmail: user.email || undefined,
+      isGuest: false,
+      type: feedbackType,
+      title: feedbackTitle.trim(),
+      message: feedbackMessage.trim()
+    });
+    setFeedbackSubmitted(true);
+    setTimeout(() => {
+      setFeedbackSubmitted(false);
+      setFeedbackTitle('');
+      setFeedbackMessage('');
+    }, 2500);
+  };
 
   React.useEffect(() => {
     if (isOpen && initialTab) {
@@ -150,6 +181,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [editError, setEditError] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const safeInbox: InboxMessage[] = Array.isArray(inbox) ? inbox : [];
+  const safeProfileComments: ProfileComment[] = Array.isArray(profileComments)
+    ? profileComments
+    : profileComments && typeof profileComments === 'object'
+    ? Object.values(profileComments as Record<string, ProfileComment[]>)
+        .flat()
+        .filter((item): item is ProfileComment => Boolean(item && typeof item === 'object'))
+    : [];
 
   // Derive user's shared contents (supports UID, sharedBy, displayName, username)
   const userContents = getUserOwnedContents(contents, user, { activeOnly: false }).filter(
@@ -269,7 +309,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setNewCommentText('');
   };
 
-  const unreadCount = inbox.filter((m) => !m.read).length;
+  const unreadCount = safeInbox.filter((m) => !m.read).length;
 
   const getPlatformIcon = (platform: Platform) => {
     switch (platform) {
@@ -287,15 +327,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     }
   };
 
-  return (
-    <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200"
-      onClick={onClose}
-    >
+  const renderInnerContent = () => (
+    <>
       <div 
-        className="w-full max-w-3xl bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden animate-in zoom-in-95 duration-200"
-        onClick={(e) => e.stopPropagation()}
-      >
+      className={`w-full ${isFullPage ? 'max-w-none' : 'max-w-3xl'} bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl flex flex-col ${isFullPage ? '' : 'max-h-[92vh]'} overflow-hidden animate-in zoom-in-95 duration-200`}
+      onClick={(e) => e.stopPropagation()}
+    >
         {/* Top Header */}
         <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90 gap-3">
           <div className="flex items-center gap-3">
@@ -406,10 +443,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             }`}
           >
             <MessageSquare className="w-4 h-4" />
-            دیدگاه‌های دیواری
+            دفترچه یادداشت
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-mono">
-              {profileComments.length}
+              {safeProfileComments.length}
             </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('feedback')}
+            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
+              activeTab === 'feedback'
+                ? 'border-indigo-500 text-indigo-400 font-bold'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MessageSquarePlus className="w-4 h-4" />
+            انتقادات و پیشنهادات
           </button>
         </div>
 
@@ -960,16 +1009,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between text-xs text-slate-400 px-1 mb-2">
                     <span>صندوق پیام‌های ورودی از مدیریت و سایر کاربران</span>
-                    <span>{inbox.length} پیام</span>
+                    <span>{safeInbox.length} پیام</span>
                   </div>
 
-                  {inbox.length === 0 ? (
+                  {safeInbox.length === 0 ? (
                     <div className="text-center py-12 text-slate-400 bg-slate-800/30 rounded-2xl border border-slate-800">
                       <Inbox className="w-8 h-8 mx-auto mb-2 opacity-50" />
                       صندوق پیام‌های شما در حال حاضر خالی است.
                     </div>
                   ) : (
-                    inbox.map((msg) => (
+                    safeInbox.map((msg) => (
                       <div
                         key={msg.id}
                         onClick={() => {
@@ -1082,15 +1131,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               {/* Comments list */}
               <div className="space-y-3 pt-2">
                 <h4 className="text-xs font-bold text-slate-300">
-                  پیام‌های ثبت شده روی دیوار پروفایل ({profileComments.length}):
+                  پیام‌های ثبت شده روی دیوار پروفایل ({safeProfileComments.length}):
                 </h4>
 
-                {profileComments.length === 0 ? (
+                {safeProfileComments.length === 0 ? (
                   <div className="text-center py-8 text-slate-400 bg-slate-800/20 rounded-2xl border border-slate-800 text-xs">
                     هنوز پیامی روی پروفایل ثبت نشده است.
                   </div>
                 ) : (
-                  profileComments.map((pc) => (
+                  safeProfileComments.map((pc) => (
                     <div
                       key={pc.id}
                       className="p-3.5 rounded-2xl bg-slate-800/50 border border-slate-800 space-y-1.5"
@@ -1124,6 +1173,83 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   ))
                 )}
               </div>
+            </div>
+          )}
+
+          {/* 5. Feedback Tab */}
+          {activeTab === 'feedback' && (
+            <div className="space-y-6 max-w-xl mx-auto py-2">
+              <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 text-xs text-slate-300 leading-relaxed">
+                دیدگاه، ایده، پیشنهاد یا گزارش باگ خود را مستقیماً از طریق این بخش برای تیم مدیریت گیک‌کلاب ارسال کنید.
+              </div>
+
+              {feedbackSubmitted ? (
+                <div className="p-8 text-center space-y-3 bg-slate-800/40 rounded-3xl border border-slate-700">
+                  <div className="w-14 h-14 rounded-full bg-emerald-500/20 text-emerald-400 mx-auto flex items-center justify-center border border-emerald-500/30">
+                    <CheckCircle2 className="w-8 h-8" />
+                  </div>
+                  <h4 className="text-base font-bold text-white">با تشکر از پیام ارزشمند شما!</h4>
+                  <p className="text-xs text-slate-300 leading-relaxed max-w-sm mx-auto">
+                    پیام شما با موفقیت در سیستم ثبت گردید و توسط تیم مدیریت بررسی خواهد شد.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleFeedbackSubmit} className="space-y-4 bg-slate-800/30 p-5 sm:p-6 rounded-3xl border border-slate-800">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      { id: 'suggestion', label: 'پیشنهاد قابلیت' },
+                      { id: 'critique', label: 'انتقاد و بازخورد' },
+                      { id: 'bug', label: 'گزارش باگ' },
+                      { id: 'other', label: 'سایر موارد' }
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setFeedbackType(t.id as any)}
+                        className={`p-2.5 rounded-xl text-xs font-bold transition border cursor-pointer text-center ${
+                          feedbackType === t.id
+                            ? 'bg-indigo-600 border-indigo-500 text-white shadow-lg'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-750'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">موضوع / عنوان پیام *</label>
+                    <input
+                      type="text"
+                      required
+                      value={feedbackTitle}
+                      onChange={(e) => setFeedbackTitle(e.target.value)}
+                      placeholder="عنوان خلاصه پیام..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1.5">متن کامل پیام *</label>
+                    <textarea
+                      required
+                      rows={4}
+                      value={feedbackMessage}
+                      onChange={(e) => setFeedbackMessage(e.target.value)}
+                      placeholder="توضیحات، جزئیات یا پیشنهاد خود را اینجا بنویسید..."
+                      className="w-full p-3.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/50 resize-y leading-relaxed"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 transition cursor-pointer active:scale-95"
+                  >
+                    <Send className="w-4 h-4" />
+                    ارسال دیدگاه به مدیریت
+                  </button>
+                </form>
+              )}
             </div>
           )}
         </div>
@@ -1321,6 +1447,23 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </div>
         </div>
       )}
+    </>
+  );
+
+  if (isFullPage) {
+    return (
+      <div className="w-full flex flex-col space-y-4 animate-in fade-in duration-200 pb-12" dir="rtl">
+        {renderInnerContent()}
+      </div>
+    );
+  }
+
+  return (
+    <div 
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-md animate-in fade-in duration-200"
+      onClick={onClose}
+    >
+      {renderInnerContent()}
     </div>
   );
 };

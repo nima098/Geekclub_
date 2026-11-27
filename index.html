@@ -1,28 +1,27 @@
 <!doctype html>
-<html lang="fa" dir="rtl">
+<html lang="fa" dir="rtl" data-style="daily-dev">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>گیک کلاب - اشتراک و مرور محتوا</title>
     <script>
-      // Instant inline theme restoration to prevent Dark/Light mode flash (FOUC)
+      // Instant inline theme & default style restoration to prevent Dark/Light & style flash (FOUC)
       (function() {
         try {
           var saved = localStorage.getItem('geekclub_theme_v1');
+          var savedStyle = localStorage.getItem('geekclub_style_v2') || 'daily-dev';
+          document.documentElement.setAttribute('data-style', savedStyle);
+          var isDaily = savedStyle === 'daily-dev';
           if (saved === 'light') {
             document.documentElement.classList.add('light');
             document.documentElement.classList.remove('dark');
-            document.documentElement.style.backgroundColor = '#efefef';
-            document.documentElement.style.color = '#0f172a';
+            document.documentElement.style.backgroundColor = isDaily ? '#ffffff' : '#efefef';
+            document.documentElement.style.color = isDaily ? '#0e1217' : '#0f172a';
           } else {
             document.documentElement.classList.add('dark');
             document.documentElement.classList.remove('light');
-            document.documentElement.style.backgroundColor = '#090d16';
-            document.documentElement.style.color = '#f8fafc';
-          }
-          var savedStyle = localStorage.getItem('geekclub_style_v1');
-          if (savedStyle) {
-            document.documentElement.setAttribute('data-style', savedStyle);
+            document.documentElement.style.backgroundColor = isDaily ? '#0e1217' : '#090d16';
+            document.documentElement.style.color = isDaily ? '#ffffff' : '#f8fafc';
           }
         } catch (e) {}
       })();

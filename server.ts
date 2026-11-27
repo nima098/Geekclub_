@@ -1288,6 +1288,411 @@ async function runApifyActorWithAutoInput(
   throw lastErr || new Error('Apify actor execution failed after input schema retries');
 }
 
+interface ApifyApiKeyEntry {
+  id: string;
+  label?: string;
+  token: string;
+  actorId?: string;
+  enabled?: boolean;
+  status?: 'active' | 'exhausted' | 'invalid' | 'unknown';
+  lastError?: string;
+  exhaustedAt?: string;
+  lastUsedAt?: string;
+  username?: string;
+  remainingCreditUsd?: number;
+  monthlyUsageUsd?: number;
+  maxMonthlyUsageUsd?: number;
+}
+
+const apifyRuntimeCooldown = new Map<string, { status: 'exhausted' | 'invalid'; at: number; reason: string }>();
+const APIFY_EXHAUSTED_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+function maskApifyToken(token: string): string {
+  const t = String(token || '').trim();
+  if (!t) return '';
+  if (t.length <= 12) return t.slice(0, 4) + '***';
+  return t.slice(0, 8) + '...' + t.slice(-4);
+}
+
+function getConfiguredApifyEntries(dbInput?: any): ApifyApiKeyEntry[] {
+  const db = dbInput || loadDatabase();
+  const entries: ApifyApiKeyEntry[] = [];
+  const seenTokens = new Set<string>();
+
+  const pushEntry = (raw: Partial<ApifyApiKeyEntry> & { token?: string }) => {
+    const cleanToken = String(raw.token || '').trim();
+    if (!cleanToken || seenTokens.has(cleanToken)) return;
+    seenTokens.add(cleanToken);
+    entries.push({
+      id: String(raw.id || `apify-${entries.length + 1}`),
+      label: raw.label ? String(raw.label) : `API ${entries.length + 1}`,
+      token: cleanToken,
+      actorId: raw.actorId ? String(raw.actorId).trim() : undefined,
+      enabled: raw.enabled !== false,
+      status: raw.status || 'unknown',
+      lastError: raw.lastError,
+      exhaustedAt: raw.exhaustedAt,
+      lastUsedAt: raw.lastUsedAt,
+      username: raw.username,
+      remainingCreditUsd: raw.remainingCreditUsd,
+      monthlyUsageUsd: raw.monthlyUsageUsd,
+      maxMonthlyUsageUsd: raw.maxMonthlyUsageUsd
+    });
+  };
+
+  if (Array.isArray(db.settings?.apifyApiTokens)) {
+    for (const item of db.settings.apifyApiTokens) {
+      if (item && typeof item === 'object' && item.token) {
+        pushEntry(item);
+      }
+    }
+  }
+
+  const settingToken = String(db.settings?.apifyApiToken || db.settings?.apifyToken || '').trim();
+  if (settingToken) {
+    pushEntry({
+      id: 'legacy-primary',
+      label: 'API اصلی (تنظیمات)',
+      token: settingToken,
+      enabled: true,
+      status: 'unknown'
+    });
+  }
+
+  const envToken = String(process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || '').trim();
+  if (envToken) {
+    pushEntry({
+      id: 'env-token',
+      label: 'ENV Token',
+      token: envToken,
+      enabled: true,
+      status: 'unknown'
+    });
+  }
+
+  return entries;
+}
+
+function getOrderedApifyCandidates(
+  dbInput?: any,
+  options: { includeFallbackExhausted?: boolean } = {}
+): ApifyApiKeyEntry[] {
+  const entries = getConfiguredApifyEntries(dbInput).filter((e) => e.enabled !== false && e.token);
+  const now = Date.now();
+  const healthy: ApifyApiKeyEntry[] = [];
+  const cooldownExpired: ApifyApiKeyEntry[] = [];
+  const exhaustedFallback: ApifyApiKeyEntry[] = [];
+
+  for (const entry of entries) {
+    const memState = apifyRuntimeCooldown.get(entry.token);
+    const effectiveStatus = memState?.status || entry.status || 'unknown';
+    const exhaustedTime = memState?.at || (entry.exhaustedAt ? Date.parse(entry.exhaustedAt) : 0) || 0;
+
+    if (effectiveStatus === 'invalid') {
+      continue;
+    }
+
+    if (effectiveStatus === 'exhausted') {
+      if (exhaustedTime > 0 && now - exhaustedTime > APIFY_EXHAUSTED_COOLDOWN_MS) {
+        cooldownExpired.push(entry);
+      } else if (options.includeFallbackExhausted) {
+        exhaustedFallback.push(entry);
+      }
+      continue;
+    }
+
+    healthy.push(entry);
+  }
+
+  return [...healthy, ...cooldownExpired, ...exhaustedFallback];
+}
+
+function classifyApifyError(err: any, datasetErrorText?: string): {
+  kind: 'exhausted' | 'invalid' | 'rate_limit' | 'other';
+  reason: string;
+} {
+  const status = err?.response?.status;
+  const errType = String(err?.response?.data?.error?.type || '').toLowerCase();
+  const rawMsg = String(
+    datasetErrorText ||
+    err?.response?.data?.error?.message ||
+    err?.message ||
+    ''
+  );
+  const lowerMsg = rawMsg.toLowerCase();
+
+  if (
+    status === 401 ||
+    errType.includes('invalid-token') ||
+    errType.includes('user-or-token-not-found') ||
+    /invalid.?token|token.?not.?found|unauthorized/i.test(lowerMsg)
+  ) {
+    return { kind: 'invalid', reason: rawMsg || `Unauthorized (${status || 401})` };
+  }
+
+  if (
+    status === 402 ||
+    errType.includes('not-enough-credits') ||
+    errType.includes('monthly-usage') ||
+    errType.includes('usage-limit') ||
+    errType.includes('platform-feature-disabled') ||
+    (status === 403 && /credit|usage|limit|quota|exceeded|payment|billing|plan|subscription|disabled|suspended/i.test(lowerMsg)) ||
+    /not.?enough.?credit|out.?of.?credit|monthly.?usage|usage.?limit|hard.?limit|exceeded.*limit|limit.*exceeded|quota.*exceeded|billing|payment.?required/i.test(lowerMsg)
+  ) {
+    return { kind: 'exhausted', reason: rawMsg || `Quota/Credit exhausted (${status || 'limit'})` };
+  }
+
+  if (
+    status === 429 ||
+    errType.includes('rate-limit') ||
+    errType.includes('actor-is-already-running-limit') ||
+    /too many requests|concurrent|rate.?limit|max.*runs/i.test(lowerMsg)
+  ) {
+    return { kind: 'rate_limit', reason: rawMsg || `Rate/Concurrency limit (${status || 429})` };
+  }
+
+  if (status === 403) {
+    return { kind: 'exhausted', reason: rawMsg || 'Forbidden (403)' };
+  }
+
+  return { kind: 'other', reason: rawMsg || 'Unknown Apify error' };
+}
+
+function markApifyTokenStatus(
+  token: string,
+  status: 'active' | 'exhausted' | 'invalid',
+  reason?: string,
+  extraMeta?: { username?: string; remainingCreditUsd?: number; monthlyUsageUsd?: number; maxMonthlyUsageUsd?: number }
+): void {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return;
+
+  const nowIso = new Date().toISOString();
+  if (status === 'active') {
+    apifyRuntimeCooldown.delete(cleanToken);
+  } else {
+    apifyRuntimeCooldown.set(cleanToken, { status, at: Date.now(), reason: reason || status });
+  }
+
+  try {
+    const db = loadDatabase();
+    if (!db.settings) db.settings = {};
+    let changed = false;
+
+    if (Array.isArray(db.settings.apifyApiTokens)) {
+      db.settings.apifyApiTokens = db.settings.apifyApiTokens.map((entry: any) => {
+        if (entry && String(entry.token || '').trim() === cleanToken) {
+          changed = true;
+          return {
+            ...entry,
+            status,
+            lastError: status === 'active' ? undefined : (reason || entry.lastError),
+            exhaustedAt: status === 'exhausted' ? nowIso : (status === 'active' ? undefined : entry.exhaustedAt),
+            lastUsedAt: status === 'active' ? nowIso : entry.lastUsedAt,
+            ...(extraMeta?.username ? { username: extraMeta.username } : {}),
+            ...(typeof extraMeta?.remainingCreditUsd === 'number' ? { remainingCreditUsd: extraMeta.remainingCreditUsd } : {}),
+            ...(typeof extraMeta?.monthlyUsageUsd === 'number' ? { monthlyUsageUsd: extraMeta.monthlyUsageUsd } : {}),
+            ...(typeof extraMeta?.maxMonthlyUsageUsd === 'number' ? { maxMonthlyUsageUsd: extraMeta.maxMonthlyUsageUsd } : {})
+          };
+        }
+        return entry;
+      });
+    }
+
+    if (changed) {
+      saveDatabase(db);
+    }
+  } catch (e) {
+    console.warn('[Apify Pool] Failed to persist token status:', (e as any)?.message);
+  }
+}
+
+async function testSingleApifyToken(token: string, actorId?: string): Promise<{
+  ok: boolean;
+  status: 'active' | 'exhausted' | 'invalid';
+  username?: string;
+  email?: string;
+  plan?: string;
+  actorId: string;
+  monthlyUsageUsd?: number;
+  maxMonthlyUsageUsd?: number;
+  remainingCreditUsd?: number;
+  message: string;
+}> {
+  const cleanToken = String(token || '').trim();
+  const activeActor = normalizeApifyActorId(actorId || 'apify~instagram-scraper');
+  if (!cleanToken) {
+    return { ok: false, status: 'invalid', actorId: activeActor, message: 'توکن Apify وارد نشده است.' };
+  }
+
+  try {
+    const userRes = await axios.get(`https://api.apify.com/v2/users/me?token=${encodeURIComponent(cleanToken)}`, { timeout: 10000 });
+    const userData = userRes.data?.data || {};
+    let monthlyUsageUsd: number | undefined;
+    let maxMonthlyUsageUsd: number | undefined;
+    let remainingCreditUsd: number | undefined;
+
+    try {
+      const limitsRes = await axios.get(`https://api.apify.com/v2/users/me/limits?token=${encodeURIComponent(cleanToken)}`, { timeout: 6000 });
+      const limitsData = limitsRes.data?.data || {};
+      const currentUsage = Number(limitsData?.current?.monthlyUsageUsd);
+      const maxUsage = Number(limitsData?.limits?.maxMonthlyUsageUsd);
+      if (Number.isFinite(currentUsage)) monthlyUsageUsd = Number(currentUsage.toFixed(4));
+      if (Number.isFinite(maxUsage) && maxUsage > 0) {
+        maxMonthlyUsageUsd = Number(maxUsage.toFixed(4));
+        if (typeof monthlyUsageUsd === 'number') {
+          remainingCreditUsd = Number(Math.max(0, maxMonthlyUsageUsd - monthlyUsageUsd).toFixed(4));
+        }
+      }
+    } catch {}
+
+    const isCreditDepleted = typeof maxMonthlyUsageUsd === 'number' &&
+      maxMonthlyUsageUsd > 0 &&
+      typeof monthlyUsageUsd === 'number' &&
+      monthlyUsageUsd >= maxMonthlyUsageUsd;
+
+    if (isCreditDepleted) {
+      const exhaustedMsg = `اعتبار ماهانه حساب (${userData.username || 'کاربر'}) به پایان رسیده است ($${monthlyUsageUsd}/$${maxMonthlyUsageUsd}).`;
+      markApifyTokenStatus(cleanToken, 'exhausted', exhaustedMsg, {
+        username: userData.username,
+        monthlyUsageUsd,
+        maxMonthlyUsageUsd,
+        remainingCreditUsd: 0
+      });
+      return {
+        ok: false,
+        status: 'exhausted',
+        username: userData.username,
+        email: userData.email,
+        plan: userData.plan?.id || 'Limit Exceeded',
+        actorId: activeActor,
+        monthlyUsageUsd,
+        maxMonthlyUsageUsd,
+        remainingCreditUsd: 0,
+        message: exhaustedMsg
+      };
+    }
+
+    markApifyTokenStatus(cleanToken, 'active', undefined, {
+      username: userData.username,
+      monthlyUsageUsd,
+      maxMonthlyUsageUsd,
+      remainingCreditUsd
+    });
+
+    const creditNote = typeof remainingCreditUsd === 'number'
+      ? ` (اعتبار باقی‌مانده: $${remainingCreditUsd.toFixed(2)})`
+      : '';
+
+    return {
+      ok: true,
+      status: 'active',
+      username: userData.username,
+      email: userData.email,
+      plan: userData.plan?.id || 'Active',
+      actorId: activeActor,
+      monthlyUsageUsd,
+      maxMonthlyUsageUsd,
+      remainingCreditUsd,
+      message: `اتصال به حساب کاربری Apify (${userData.username || 'کاربر'}) با موفقیت تایید شد.${creditNote}`
+    };
+  } catch (err: any) {
+    const classified = classifyApifyError(err);
+    const status = classified.kind === 'exhausted' ? 'exhausted' : 'invalid';
+    markApifyTokenStatus(cleanToken, status, classified.reason);
+    return {
+      ok: false,
+      status,
+      actorId: activeActor,
+      message: status === 'exhausted'
+        ? `اعتبار این توکن به پایان رسیده یا مسدود شده است: ${classified.reason}`
+        : `خطا در اعتبارسنجی توکن Apify: ${classified.reason}`
+    };
+  }
+}
+
+async function runApifyWithFailover(
+  defaultActorId: string,
+  targetUrl: string,
+  options: { timeoutSec?: number; resultsLimit?: number; isProfileUrl?: boolean } = {}
+): Promise<{
+  items: any[];
+  usedEntry: ApifyApiKeyEntry | null;
+  actorId: string;
+  logs: string[];
+}> {
+  const db = loadDatabase();
+  const candidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: false });
+  const logs: string[] = [];
+
+  if (candidates.length === 0) {
+    // Last-resort check if all tokens were exhausted earlier (in case user topped up on Apify)
+    const fallbackCandidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: true });
+    if (fallbackCandidates.length === 0) {
+      throw new Error('هیچ توکن فعالی برای Apify تنظیم نشده است.');
+    }
+    candidates.push(...fallbackCandidates);
+    logs.push(`[Apify Pool] All primary tokens were marked exhausted; retrying ${fallbackCandidates.length} fallback token(s).`);
+  }
+
+  let lastErr: any = null;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const entry = candidates[i];
+    const actorId = normalizeApifyActorId(entry.actorId || defaultActorId || 'apify~instagram-scraper');
+    const masked = maskApifyToken(entry.token);
+    logs.push(`[Apify Pool] Trying token #${i + 1} (${entry.label || entry.id}, ${masked}) with actor ${actorId}...`);
+
+    try {
+      const items = await runApifyActorWithAutoInput(actorId, entry.token, targetUrl, options);
+
+      // Some Apify actors return HTTP 200 with [{ error: "..." }] on quota/credit issues
+      if (Array.isArray(items) && items.length > 0 && items[0]?.error) {
+        const dsErrText = typeof items[0].error === 'string' ? items[0].error : JSON.stringify(items[0].error);
+        const dsClass = classifyApifyError(null, dsErrText);
+        if (dsClass.kind === 'exhausted' || dsClass.kind === 'invalid' || dsClass.kind === 'rate_limit') {
+          logs.push(`[Apify Pool Failover] Token #${i + 1} (${masked}) returned error item (${dsClass.kind}): ${dsClass.reason}`);
+          if (dsClass.kind === 'exhausted' || dsClass.kind === 'invalid') {
+            markApifyTokenStatus(entry.token, dsClass.kind, dsClass.reason);
+          }
+          lastErr = new Error(dsClass.reason);
+          continue;
+        }
+      }
+
+      markApifyTokenStatus(entry.token, 'active');
+      logs.push(`[Apify Pool] Token #${i + 1} (${masked}) succeeded.`);
+      return { items, usedEntry: entry, actorId, logs };
+    } catch (err: any) {
+      lastErr = err;
+      const classified = classifyApifyError(err);
+      logs.push(`[Apify Pool Failover] Token #${i + 1} (${masked}) failed (${classified.kind}): ${classified.reason}`);
+      console.warn(`[Apify Failover] Token #${i + 1} (${entry.label || masked}) failed [${classified.kind}]: ${classified.reason}`);
+
+      if (classified.kind === 'exhausted') {
+        markApifyTokenStatus(entry.token, 'exhausted', classified.reason);
+        continue;
+      }
+      if (classified.kind === 'invalid') {
+        markApifyTokenStatus(entry.token, 'invalid', classified.reason);
+        continue;
+      }
+      if (classified.kind === 'rate_limit') {
+        // Temporary concurrency/rate limit - switch to next key without marking exhausted in DB
+        continue;
+      }
+
+      // On other failures (network/actor crash), still failover if another token exists
+      if (i < candidates.length - 1) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr || new Error('تمامی توکن‌های Apify با خطا مواجه شدند یا اعتبار آن‌ها به پایان رسیده است.');
+}
+
 async function extractMetadataForUrlInternal(cleanUrl: string): Promise<ExtractedMetaResult> {
 
   // 1. YouTube metadata extraction & cover download + CDN transfer
@@ -1468,17 +1873,11 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
     };
   }
 
-// Helper to fetch Instagram post details and media files using Apify API
+// Helper to fetch Instagram post details and media files using Apify API (with multi-token automatic failover)
 async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMetaResult | null> {
   const db = loadDatabase();
-  const token = String(
-    process.env.APIFY_API_TOKEN ||
-    process.env.APIFY_TOKEN ||
-    db.settings?.apifyApiToken ||
-    db.settings?.apifyToken ||
-    ''
-  ).trim();
-  const actorId = normalizeApifyActorId(
+  const candidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: true });
+  const defaultActorId = normalizeApifyActorId(
     process.env.APIFY_ACTOR_ID ||
     db.settings?.apifyActorId ||
     'apify~instagram-scraper'
@@ -1506,18 +1905,21 @@ async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMe
     ? `https://www.instagram.com/${isReelUrl ? 'reel' : 'p'}/${shortcode}/`
     : resolvedUrl.split('?')[0];
 
-  console.log(`[Apify Pipeline] Checking Instagram URL via Apify: ${cleanDirectUrl} (shortcode: ${shortcode || 'unknown'})`);
-  if (!token) {
-    console.warn(`[Apify Pipeline Notice] APIFY_API_TOKEN is not configured in process.env or settings. Falling back to multi-tier extraction.`);
+  console.log(`[Apify Pipeline] Checking Instagram URL via Apify: ${cleanDirectUrl} (shortcode: ${shortcode || 'unknown'}, pool size: ${candidates.length})`);
+  if (candidates.length === 0) {
+    console.warn(`[Apify Pipeline Notice] No Apify API tokens are configured in process.env or settings. Falling back to multi-tier extraction.`);
     return null;
   }
 
   try {
-    console.log(`[Apify Pipeline] Executing Apify actor ${actorId} for ${cleanDirectUrl}...`);
-    const items = await runApifyActorWithAutoInput(actorId, token, cleanDirectUrl, {
+    console.log(`[Apify Pipeline] Executing Apify failover pipeline (default actor: ${defaultActorId}) for ${cleanDirectUrl}...`);
+    const { items, usedEntry, actorId } = await runApifyWithFailover(defaultActorId, cleanDirectUrl, {
       timeoutSec: 42,
       resultsLimit: 1
     });
+    if (usedEntry) {
+      console.log(`[Apify Pipeline] Active token used: ${usedEntry.label || usedEntry.id} (${maskApifyToken(usedEntry.token)}) | actor: ${actorId}`);
+    }
     if (Array.isArray(items) && items.length > 0 && !items[0]?.error) {
       const item = items[0];
       console.log(`[Apify Pipeline SUCCESS] Dataset item received for ${instagramUrl}:`, {
@@ -2068,9 +2470,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
   // 3. Instagram metadata extraction
   if (cleanUrl.includes('instagram.com') || cleanUrl.includes('instagr.am')) {
     const db = loadDatabase();
-    const hasApifyToken = Boolean(
-      (process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || db.settings?.apifyApiToken || db.settings?.apifyToken || '').trim()
-    );
+    const hasApifyToken = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
 
     // If Apify is configured, prioritize Apify extraction with full 85s timeout (actor run + batch media download)
     if (hasApifyToken) {
@@ -3158,9 +3558,10 @@ app.post('/api/database/backup-drive', requireAdminAuth, async (req: Request, re
 // Apify Diagnostic & Testing Endpoints
 app.get('/api/debug/apify', requireAdminAuth, async (_req: Request, res: Response) => {
   const db = loadDatabase();
-  const envToken = process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || '';
-  const settingToken = db.settings?.apifyApiToken || '';
-  const token = envToken || settingToken;
+  const allEntries = getConfiguredApifyEntries(db);
+  const activeCandidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: false });
+  const primaryEntry = activeCandidates[0] || allEntries[0] || null;
+  const token = primaryEntry?.token || '';
   const actorId = process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper';
 
   let apiReachable = false;
@@ -3170,7 +3571,7 @@ app.get('/api/debug/apify', requireAdminAuth, async (_req: Request, res: Respons
 
   if (token) {
     try {
-      const resp = await axios.get(`https://api.apify.com/v2/users/me?token=${token}`, { timeout: 8000 });
+      const resp = await axios.get(`https://api.apify.com/v2/users/me?token=${encodeURIComponent(token)}`, { timeout: 8000 });
       if (resp.data && resp.data.data) {
         apiReachable = true;
         userProfile = resp.data.data;
@@ -3179,20 +3580,35 @@ app.get('/api/debug/apify', requireAdminAuth, async (_req: Request, res: Respons
       apiError = err.response?.data?.error?.message || err.message || 'Failed to connect to Apify API';
     }
 
-    // Query active / running runs on Apify
+    // Query active / running runs on Apify across primary token
     try {
-      const runsResp = await axios.get(`https://api.apify.com/v2/actor-runs?status=RUNNING&limit=10&token=${token}`, { timeout: 6000 });
+      const runsResp = await axios.get(`https://api.apify.com/v2/actor-runs?status=RUNNING&limit=10&token=${encodeURIComponent(token)}`, { timeout: 6000 });
       if (runsResp.data?.data?.items) {
         activeRuns = runsResp.data.data.items;
       }
     } catch {}
   }
 
+  const exhaustedCount = allEntries.filter((e) => (apifyRuntimeCooldown.get(e.token)?.status || e.status) === 'exhausted').length;
+
   return res.json({
     success: true,
-    configured: Boolean(token),
-    tokenSource: envToken ? 'environment (ENV)' : (settingToken ? 'database settings' : 'none'),
-    tokenMasked: token ? token.substring(0, 6) + '...' + token.substring(token.length - 4) : '',
+    configured: allEntries.length > 0,
+    totalTokensCount: allEntries.length,
+    activeTokensCount: activeCandidates.length,
+    exhaustedTokensCount: exhaustedCount,
+    tokensSummary: allEntries.map((e, idx) => ({
+      index: idx + 1,
+      id: e.id,
+      label: e.label,
+      masked: maskApifyToken(e.token),
+      enabled: e.enabled !== false,
+      status: apifyRuntimeCooldown.get(e.token)?.status || e.status || 'unknown',
+      username: e.username,
+      remainingCreditUsd: e.remainingCreditUsd
+    })),
+    tokenSource: primaryEntry?.id === 'env-token' ? 'environment (ENV)' : (allEntries.length > 0 ? 'database settings' : 'none'),
+    tokenMasked: maskApifyToken(token),
     actorId,
     apiReachable,
     userProfile,
@@ -3200,35 +3616,38 @@ app.get('/api/debug/apify', requireAdminAuth, async (_req: Request, res: Respons
     activeRuns: activeRuns.map(r => ({ id: r.id, actId: r.actId, startedAt: r.startedAt })),
     apiError,
     message: apiReachable 
-      ? `ارتباط با Apify API برقرار است (تعداد اجرای فعال هم‌زمان: ${activeRuns.length} از ۵)` 
-      : (token ? 'توکن تنظیم شده است اما ارتباط با Apify API ناموفق بود: ' + apiError : 'توکن Apify تنظیم نشده است.')
+      ? `ارتباط با Apify API برقرار است (${activeCandidates.length} توکن فعال از ${allEntries.length} | اجرای هم‌زمان: ${activeRuns.length} از ۵)` 
+      : (allEntries.length > 0 ? 'توکن تنظیم شده است اما ارتباط با Apify API ناموفق بود: ' + apiError : 'توکن Apify تنظیم نشده است.')
   });
 });
 
-// Abort all stuck/running Actor runs on Apify
+// Abort all stuck/running Actor runs on Apify across all configured tokens
 app.post('/api/debug/apify-abort-all', requireAdminAuth, async (_req: Request, res: Response) => {
   const db = loadDatabase();
-  const token = process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || db.settings?.apifyApiToken;
+  const entries = getConfiguredApifyEntries(db);
 
-  if (!token) {
+  if (entries.length === 0) {
     return res.status(400).json({ success: false, message: 'توکن Apify تنظیم نشده است.' });
   }
 
   try {
-    const runsResp = await axios.get(`https://api.apify.com/v2/actor-runs?status=RUNNING&limit=20&token=${token}`, { timeout: 8000 });
-    const runs = runsResp.data?.data?.items || [];
-
     let abortedCount = 0;
-    for (const r of runs) {
+    for (const entry of entries) {
       try {
-        await axios.post(`https://api.apify.com/v2/actor-runs/${r.id}/abort?token=${token}`, {}, { timeout: 5000 });
-        abortedCount++;
+        const runsResp = await axios.get(`https://api.apify.com/v2/actor-runs?status=RUNNING&limit=20&token=${encodeURIComponent(entry.token)}`, { timeout: 8000 });
+        const runs = runsResp.data?.data?.items || [];
+        for (const r of runs) {
+          try {
+            await axios.post(`https://api.apify.com/v2/actor-runs/${r.id}/abort?token=${encodeURIComponent(entry.token)}`, {}, { timeout: 5000 });
+            abortedCount++;
+          } catch {}
+        }
       } catch {}
     }
 
     return res.json({
       success: true,
-      message: `تعداد ${abortedCount} پردازش معلق در Apify متوقف و صف ۵ ظرفیتی آزاد گردید.`,
+      message: `تعداد ${abortedCount} پردازش معلق در Apify متوقف و صف ظرفیت آزاد گردید.`,
       abortedCount
     });
   } catch (err: any) {
@@ -3246,17 +3665,17 @@ app.post('/api/debug/apify-test', requireAdminAuth, async (req: Request, res: Re
 
   try {
     const db = loadDatabase();
-    const token = process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || db.settings?.apifyApiToken;
+    const candidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: true });
     const actorId = process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper';
 
-    logs.push(`[Apify Test] Token configured: ${Boolean(token)}`);
-    logs.push(`[Apify Test] Actor ID: ${actorId}`);
+    logs.push(`[Apify Test] Configured tokens pool: ${candidates.length}`);
+    logs.push(`[Apify Test] Default Actor ID: ${actorId}`);
 
-    if (!token) {
+    if (candidates.length === 0) {
       return res.status(400).json({
         success: false,
         logs,
-        error: 'توکن Apify تنظیم نشده است. لطفاً توکن API را در تنظیمات یا متغیرهای محیطی وارد کنید.'
+        error: 'توکن Apify تنظیم نشده است. لطفاً حداقل یک توکن API را در تنظیمات یا متغیرهای محیطی وارد کنید.'
       });
     }
 
@@ -3279,12 +3698,13 @@ app.post('/api/debug/apify-test', requireAdminAuth, async (req: Request, res: Re
     const normalizedActorId = normalizeApifyActorId(actorId);
     const cleanDirectUrl = `https://www.instagram.com/p/${shortcode}/`;
     logs.push(`[Apify Test] Normalized target URL: ${cleanDirectUrl} (Shortcode: ${shortcode}, Actor: ${normalizedActorId})`);
-    logs.push(`[Apify Test] Requesting endpoint: https://api.apify.com/v2/acts/${normalizedActorId}/run-sync-get-dataset-items`);
 
-    const items = await runApifyActorWithAutoInput(normalizedActorId, token, cleanDirectUrl, {
+    const failoverRes = await runApifyWithFailover(normalizedActorId, cleanDirectUrl, {
       timeoutSec: 30,
       resultsLimit: 1
     });
+    logs.push(...failoverRes.logs);
+    const items = failoverRes.items;
     const durationMs = Date.now() - startTime;
     logs.push(`[Apify Test] Response received in ${durationMs}ms. Items count: ${Array.isArray(items) ? items.length : 'non-array'}`);
 
@@ -3294,6 +3714,7 @@ app.post('/api/debug/apify-test', requireAdminAuth, async (req: Request, res: Re
         success: true,
         durationMs,
         logs,
+        usedTokenLabel: failoverRes.usedEntry?.label || failoverRes.usedEntry?.id,
         item: items[0],
         message: 'استخراج داده از Apify با موفقیت انجام شد.'
       });
@@ -3323,10 +3744,11 @@ app.post('/api/debug/apify-test', requireAdminAuth, async (req: Request, res: Re
 });
 
 // 2.85. ALL /api/debug-instagram-pipeline - Full Instagram Pipeline Debugger
-app.all('/api/debug-instagram-pipeline', async (req: Request, res: Response) => {
+app.all('/api/debug-instagram-pipeline', requireAdminAuth, async (req: Request, res: Response) => {
   const targetUrl = (req.method === 'POST' ? req.body?.url : req.query?.url) || 'https://www.instagram.com/reel/DC2G5oMoQ-Y/';
   const db = loadDatabase();
-  const apifyToken = req.body?.apifyToken || req.query?.apifyToken || process.env.APIFY_API_TOKEN || db.settings?.apifyApiToken || null;
+  const primaryPoolToken = getOrderedApifyCandidates(db, { includeFallbackExhausted: false })[0]?.token || null;
+  const apifyToken = req.body?.apifyToken || req.query?.apifyToken || primaryPoolToken || process.env.APIFY_API_TOKEN || db.settings?.apifyApiToken || null;
   const apifyActor = req.body?.apifyActor || req.query?.apifyActor || process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || null;
   const cdnEndpoint = req.body?.cdnEndpoint || req.query?.cdnEndpoint || process.env.CDN_ENDPOINT || 'https://upc.geekclub.ir/s1/upload.php';
   const cdnToken = req.body?.cdnToken || req.query?.cdnToken || process.env.CDN_SECRET || db.settings?.cdnSecret || null;
@@ -3350,36 +3772,82 @@ app.all('/api/debug-instagram-pipeline', async (req: Request, res: Response) => 
   }
 });
 
+// Test single Apify token OR batch-test all configured tokens (Admin Protected)
 app.post('/api/test-apify', requireAdminAuth, async (req: Request, res: Response) => {
-  const { token, actorId } = req.body || {};
+  const { token, actorId, testAll, tokens } = req.body || {};
   const db = loadDatabase();
-  const activeToken = token || process.env.APIFY_API_TOKEN || db.settings?.apifyApiToken;
-  const activeActor = actorId || process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper';
+  const defaultActor = actorId || process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper';
 
+  if (testAll) {
+    const targetList: Array<{ id?: string; token: string; actorId?: string; label?: string }> =
+      Array.isArray(tokens) && tokens.length > 0
+        ? tokens.filter((t: any) => t && String(t.token || '').trim())
+        : getConfiguredApifyEntries(db);
+
+    if (targetList.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'هیچ توکن Apify برای تست وجود ندارد.'
+      });
+    }
+
+    const results = await Promise.all(
+      targetList.map(async (item, idx) => {
+        const check = await testSingleApifyToken(item.token, item.actorId || defaultActor);
+        return {
+          id: item.id || `apify-${idx + 1}`,
+          label: item.label || `API ${idx + 1}`,
+          masked: maskApifyToken(item.token),
+          ...check
+        };
+      })
+    );
+
+    const activeCount = results.filter((r) => r.ok).length;
+    const exhaustedCount = results.filter((r) => r.status === 'exhausted').length;
+    return res.json({
+      success: activeCount > 0,
+      message: `${activeCount} توکن فعال و آماده استفاده از مجموع ${results.length} توکن${exhaustedCount > 0 ? ` (${exhaustedCount} توکن بدون اعتبار)` : ''}.`,
+      results,
+      activeCount,
+      exhaustedCount
+    });
+  }
+
+  const activeToken = token || getOrderedApifyCandidates(db, { includeFallbackExhausted: true })[0]?.token;
   if (!activeToken) {
     return res.status(400).json({ success: false, message: 'توکن Apify وارد نشده است.' });
   }
 
-  try {
-    const resp = await axios.get(`https://api.apify.com/v2/users/me?token=${activeToken}`, { timeout: 8000 });
-    if (resp.data && resp.data.data) {
-      return res.json({
-        success: true,
-        message: 'اتصال با Apify با موفقیت برقرار شد و توکن معتبر است.',
-        data: {
-          username: resp.data.data.username,
-          email: resp.data.data.email,
-          actorId: activeActor
-        }
-      });
-    }
-    return res.status(400).json({ success: false, message: 'توکن Apify توسط سرور Apify تایید نشد.' });
-  } catch (err: any) {
-    return res.status(400).json({
-      success: false,
-      message: 'خطا در ارتباط با سرور Apify: ' + (err.response?.data?.error?.message || err.message)
+  const result = await testSingleApifyToken(activeToken, defaultActor);
+  if (result.ok) {
+    return res.json({
+      success: true,
+      message: result.message,
+      data: {
+        username: result.username,
+        email: result.email,
+        actorId: result.actorId,
+        plan: result.plan,
+        status: result.status,
+        monthlyUsageUsd: result.monthlyUsageUsd,
+        maxMonthlyUsageUsd: result.maxMonthlyUsageUsd,
+        remainingCreditUsd: result.remainingCreditUsd
+      }
     });
   }
+
+  return res.status(400).json({
+    success: false,
+    message: result.message,
+    data: {
+      status: result.status,
+      username: result.username,
+      monthlyUsageUsd: result.monthlyUsageUsd,
+      maxMonthlyUsageUsd: result.maxMonthlyUsageUsd,
+      remainingCreditUsd: result.remainingCreditUsd
+    }
+  });
 });
 
 // 3. POST /api/contents/:id/reaction - Like or Dislike
@@ -3503,42 +3971,6 @@ app.post('/api/comments/:contentId/:commentId/like', (req: Request, res: Respons
   res.json({ success: true, data: target });
 });
 
-// 7. POST /api/test-apify - Test Apify API Token & Actor configuration (Admin Protected)
-app.post('/api/test-apify', requireAdminAuth, async (req: Request, res: Response) => {
-  const { token, actorId } = req.body;
-  const db = loadDatabase();
-  const testToken = token || process.env.APIFY_API_TOKEN || db.settings?.apifyApiToken;
-  const testActor = actorId || process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper';
-
-  if (!testToken) {
-    return res.status(400).json({
-      success: false,
-      message: 'توکن امنیتی Apify (APIFY_API_TOKEN) وارد نشده است.'
-    });
-  }
-
-  try {
-    const userRes = await axios.get(`https://api.apify.com/v2/users/me?token=${testToken}`, { timeout: 10000 });
-    const userData = userRes.data?.data || {};
-
-    return res.json({
-      success: true,
-      message: `اتصال به حساب کاربری Apify (${userData.username || 'کاربر'}) با موفقیت تایید شد.`,
-      data: {
-        username: userData.username,
-        email: userData.email,
-        actorId: testActor,
-        plan: userData.plan?.id || 'Active'
-      }
-    });
-  } catch (err: any) {
-    return res.status(400).json({
-      success: false,
-      message: 'خطا در اعتبارسنجی توکن Apify: ' + (err.response?.data?.error?.message || err.message)
-    });
-  }
-});
-
 // 8. GET & POST /api/site-settings - Global site & API settings persistence
 app.get('/api/site-settings', async (req: Request, res: Response) => {
   const db = loadDatabase();
@@ -3548,8 +3980,11 @@ app.get('/api/site-settings', async (req: Request, res: Response) => {
 
   if (!isAdmin) {
     delete settings.apifyApiToken;
+    delete settings.apifyApiTokens;
     delete settings.apifyToken;
     delete settings.adminKey;
+    delete settings.cdnSecret;
+    delete settings.composioApiKey;
   }
 
   res.json({ success: true, data: settings });
@@ -3561,6 +3996,43 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   if (typeof incoming.apifyApiToken === 'string') incoming.apifyApiToken = incoming.apifyApiToken.trim();
   if (typeof incoming.apifyToken === 'string') incoming.apifyToken = incoming.apifyToken.trim();
   if (typeof incoming.apifyActorId === 'string') incoming.apifyActorId = incoming.apifyActorId.trim() || 'apify~instagram-scraper';
+  if (Array.isArray(incoming.apifyApiTokens)) {
+    const normalizedList: ApifyApiKeyEntry[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < incoming.apifyApiTokens.length; i++) {
+      const row = incoming.apifyApiTokens[i];
+      if (!row || typeof row !== 'object') continue;
+      const cleanToken = String(row.token || '').trim();
+      if (!cleanToken || seen.has(cleanToken)) continue;
+      seen.add(cleanToken);
+      const prevEntry = Array.isArray(db.settings?.apifyApiTokens)
+        ? db.settings.apifyApiTokens.find((p: any) => String(p?.token || '').trim() === cleanToken)
+        : null;
+      // If token changed or was re-enabled manually, reset runtime cooldown if needed
+      const status = row.status || prevEntry?.status || 'unknown';
+      if (status === 'active' || status === 'unknown') {
+        apifyRuntimeCooldown.delete(cleanToken);
+      }
+      normalizedList.push({
+        id: String(row.id || `apify-${i + 1}`),
+        label: row.label ? String(row.label).trim() : `API ${normalizedList.length + 1}`,
+        token: cleanToken,
+        actorId: row.actorId ? String(row.actorId).trim() : undefined,
+        enabled: row.enabled !== false,
+        status,
+        lastError: row.lastError,
+        exhaustedAt: row.exhaustedAt,
+        lastUsedAt: row.lastUsedAt,
+        username: row.username,
+        remainingCreditUsd: typeof row.remainingCreditUsd === 'number' ? row.remainingCreditUsd : undefined,
+        monthlyUsageUsd: typeof row.monthlyUsageUsd === 'number' ? row.monthlyUsageUsd : undefined,
+        maxMonthlyUsageUsd: typeof row.maxMonthlyUsageUsd === 'number' ? row.maxMonthlyUsageUsd : undefined
+      });
+    }
+    incoming.apifyApiTokens = normalizedList;
+    const primaryActive = normalizedList.find((t) => t.enabled !== false && t.status !== 'exhausted' && t.status !== 'invalid') || normalizedList.find((t) => t.enabled !== false);
+    incoming.apifyApiToken = primaryActive ? primaryActive.token : '';
+  }
   if (typeof incoming.cdnSecret === 'string') incoming.cdnSecret = incoming.cdnSecret.trim();
   if (typeof incoming.cdnEndpoint === 'string') incoming.cdnEndpoint = incoming.cdnEndpoint.trim();
   db.settings = { ...(db.settings || {}), ...incoming };
@@ -4043,13 +4515,13 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
       const needed = Math.max(30, pageNum * PAGE_SIZE);
       let cached = sourceFeedCache.get(cacheKey);
       if (!cached || Date.now() - cached.fetchedAt > 10 * 60_000 || cached.items.length < pageNum * PAGE_SIZE) {
-        const apifyToken = String(process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || db.settings?.apifyApiToken || db.settings?.apifyToken || '').trim();
+        const hasApifyPool = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
         const actorId = normalizeApifyActorId(process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper');
         const items: BatchSourceFeedItem[] = [];
         let sourceName = `@${uname}`;
 
-        if (apifyToken) {
-          const rawPosts = await runApifyActorWithAutoInput(actorId, apifyToken, resolved.normalizedUrl, {
+        if (hasApifyPool) {
+          const { items: rawPosts } = await runApifyWithFailover(actorId, resolved.normalizedUrl, {
             timeoutSec: 55,
             resultsLimit: needed,
             isProfileUrl: true
@@ -4461,19 +4933,19 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
     }
   }
 
-  // 2. Multi-tier Fallback Scraper Pipeline (Apify / Bridge)
+  // 2. Multi-tier Fallback Scraper Pipeline (Apify Failover Pool / Bridge)
   if (fetchedPosts.length === 0) {
-    const apifyToken = String(process.env.APIFY_API_TOKEN || process.env.APIFY_TOKEN || db.settings?.apifyApiToken || db.settings?.apifyToken || '').trim();
-    if (apifyToken) {
+    const hasApifyPool = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
+    if (hasApifyPool) {
       try {
         const actorId = normalizeApifyActorId(process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper');
-        console.log(`[Composio Scraper] Ingesting posts for @${cleanUsername} via Apify scraper (${actorId})...`);
-        fetchedPosts = await runApifyActorWithAutoInput(
+        console.log(`[Composio Scraper] Ingesting posts for @${cleanUsername} via Apify failover pool (${actorId})...`);
+        const failoverRes = await runApifyWithFailover(
           actorId,
-          apifyToken,
           `https://www.instagram.com/${cleanUsername}/`,
           { timeoutSec: 40, resultsLimit: 6, isProfileUrl: true }
         );
+        fetchedPosts = failoverRes.items;
         console.log(`[Composio Scraper SUCCESS] Received ${fetchedPosts.length} posts for @${cleanUsername}`);
       } catch (err: any) {
         console.warn(`[Composio Scraper Warning] Scraper pipeline failed for @${cleanUsername}:`, err.message);

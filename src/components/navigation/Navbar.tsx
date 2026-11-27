@@ -4,7 +4,8 @@ import {
   MessageSquarePlus,
   Sun,
   Moon,
-  Rss
+  Rss,
+  User
 } from 'lucide-react';
 import { UserProfile } from '../../types/content';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -210,56 +211,19 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </div>
                   
                   <div className="p-2 space-y-1">
-                    {/* 1. Edit Profile / User Settings */}
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        onOpenProfileModal('settings');
-                      }}
-                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                    >
-                      <span>ویرایش نمایه و اطلاعات کاربری</span>
-                    </button>
-
-                    {/* 2. Inbox & Notifications */}
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        onOpenProfileModal('inbox');
-                      }}
-                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                    >
-                      <span>صندوق پیام‌ها و اعلانات</span>
-                      {unreadInboxCount > 0 && (
-                        <span className="gc-user-menu-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
-                          {unreadInboxCount} جدید
-                        </span>
-                      )}
-                    </button>
-
-                    {/* 3. My Submitted Content */}
+                    {/* 1. My User Profile Page / Dashboard */}
                     <button
                       onClick={() => {
                         setShowProfileMenu(false);
                         onOpenProfileModal('my_contents');
                       }}
-                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
+                      className="gc-user-menu-item w-full text-right px-3 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between transition cursor-pointer bg-indigo-600/15 text-indigo-300 hover:bg-indigo-600/25 border border-indigo-500/30"
                     >
-                      <span>محتواهای ارسالی من</span>
+                      <span>صفحه کاربری و داشبورد من</span>
+                      <User className="w-3.5 h-3.5 text-indigo-400" />
                     </button>
 
-                    {/* 4. Guestbook & Comments */}
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        onOpenProfileModal('guestbook');
-                      }}
-                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                    >
-                      <span>دفترچه یادبود و نظرات</span>
-                    </button>
-
-                    {/* 5. Bookmarked / Saved Items */}
+                    {/* 2. Bookmarked / Saved Items */}
                     <button
                       onClick={() => {
                         setShowProfileMenu(false);
@@ -277,18 +241,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       )}
                     </button>
 
-                    {/* 6. Feedback & Suggestions */}
-                    <button
-                      onClick={() => {
-                        setShowProfileMenu(false);
-                        onOpenFeedbackModal();
-                      }}
-                      className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                    >
-                      <span>ثبت انتقادات و پیشنهادات</span>
-                    </button>
-
-                    {/* 7. Theme Toggle */}
+                    {/* 3. Theme Toggle */}
                     <button
                       onClick={() => {
                         onToggleTheme();

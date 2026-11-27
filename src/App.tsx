@@ -296,45 +296,46 @@ export default function App() {
     }
   });
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('geekclub_theme_v1', theme);
-      const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-      if (theme === 'light') {
-        document.documentElement.classList.add('light');
-        document.documentElement.classList.remove('dark');
-        document.documentElement.style.backgroundColor = '#efefef';
-        document.documentElement.style.color = '#0f172a';
-        if (metaThemeColor) metaThemeColor.setAttribute('content', '#efefef');
-      } else {
-        document.documentElement.classList.add('dark');
-        document.documentElement.classList.remove('light');
-        document.documentElement.style.backgroundColor = '#090d16';
-        document.documentElement.style.color = '#f8fafc';
-        if (metaThemeColor) metaThemeColor.setAttribute('content', '#090d16');
-      }
-    } catch {
-      // ignore
-    }
-  }, [theme]);
-
-  const handleToggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  };
-
-  // Site Visual Style Preset (Preserves 'classic' by default)
+  // Site Visual Style Preset (Always defaults to 'daily-dev')
   const [siteStyle, setSiteStyle] = useState<SiteStyleId>(() => {
     try {
-      const saved = localStorage.getItem('geekclub_style_v1') as SiteStyleId | null;
-      return saved && SITE_STYLES.some((s) => s.id === saved) ? saved : 'classic';
+      const saved = localStorage.getItem('geekclub_style_v2') as SiteStyleId | null;
+      return saved && SITE_STYLES.some((s) => s.id === saved) ? saved : 'daily-dev';
     } catch {
-      return 'classic';
+      return 'daily-dev';
     }
   });
 
   useEffect(() => {
     try {
-      localStorage.setItem('geekclub_style_v1', siteStyle);
+      localStorage.setItem('geekclub_theme_v1', theme);
+      const isDaily = siteStyle === 'daily-dev';
+      const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+      if (theme === 'light') {
+        document.documentElement.classList.add('light');
+        document.documentElement.classList.remove('dark');
+        document.documentElement.style.backgroundColor = isDaily ? '#ffffff' : '#efefef';
+        document.documentElement.style.color = isDaily ? '#0e1217' : '#0f172a';
+        if (metaThemeColor) metaThemeColor.setAttribute('content', isDaily ? '#ffffff' : '#efefef');
+      } else {
+        document.documentElement.classList.add('dark');
+        document.documentElement.classList.remove('light');
+        document.documentElement.style.backgroundColor = isDaily ? '#0e1217' : '#090d16';
+        document.documentElement.style.color = isDaily ? '#ffffff' : '#f8fafc';
+        if (metaThemeColor) metaThemeColor.setAttribute('content', isDaily ? '#0e1217' : '#090d16');
+      }
+    } catch {
+      // ignore
+    }
+  }, [theme, siteStyle]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  };
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('geekclub_style_v2', siteStyle);
       document.documentElement.setAttribute('data-style', siteStyle);
     } catch {
       // ignore
@@ -364,6 +365,7 @@ export default function App() {
   const [isUsernameModalOpen, setIsUsernameModalOpen] = useState(false);
   const [isDomainHelpModalOpen, setIsDomainHelpModalOpen] = useState(false);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isProfilePageOpen, setIsProfilePageOpen] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<'settings' | 'my_contents' | 'inbox' | 'guestbook'>('my_contents');
   const [activeCommentsItem, setActiveCommentsItem] = useState<ContentItem | null>(null);
   const [activeArticleItem, setActiveArticleItem] = useState<ContentItem | null>(null);
@@ -377,18 +379,30 @@ export default function App() {
   const [inbox, setInbox] = useState<InboxMessage[]>(() => {
     try {
       const saved = localStorage.getItem('geekclub_inbox_v1');
-      return saved ? JSON.parse(saved) : INITIAL_INBOX;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_INBOX;
+      return Array.isArray(parsed) ? parsed : INITIAL_INBOX;
     } catch {
       return INITIAL_INBOX;
     }
   });
 
+  const normalizeProfileCommentsList = (raw: unknown): ProfileComment[] => {
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === 'object') {
+      return Object.values(raw as Record<string, ProfileComment[]>)
+        .flat()
+        .filter((item): item is ProfileComment => Boolean(item && typeof item === 'object'));
+    }
+    return [];
+  };
+
   const [profileComments, setProfileComments] = useState<ProfileComment[]>(() => {
     try {
       const saved = localStorage.getItem('geekclub_prof_comments_v1');
-      return saved ? JSON.parse(saved) : INITIAL_PROFILE_COMMENTS;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_PROFILE_COMMENTS;
+      return normalizeProfileCommentsList(parsed);
     } catch {
-      return INITIAL_PROFILE_COMMENTS;
+      return normalizeProfileCommentsList(INITIAL_PROFILE_COMMENTS);
     }
   });
 
@@ -404,6 +418,13 @@ export default function App() {
       const urlParams = new URLSearchParams(window.location.search);
       const hasAdminParam = urlParams.has('admin');
       const hasAdminHash = window.location.hash.toLowerCase() === '#admin' || window.location.pathname.endsWith('/admin');
+
+      const isProfilePath = window.location.pathname.startsWith('/profile') || window.location.hash.toLowerCase() === '#profile';
+      if (isProfilePath) {
+        setIsProfilePageOpen(true);
+      } else {
+        setIsProfilePageOpen(false);
+      }
 
       if (hasAdminParam || hasAdminHash) {
         if (user && (user.email?.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase() || user.isAdmin)) {
@@ -468,7 +489,8 @@ export default function App() {
   const [feedbackList, setFeedbackList] = useState<FeedbackItem[]>(() => {
     try {
       const saved = localStorage.getItem('geekclub_feedback_v1');
-      return saved ? JSON.parse(saved) : INITIAL_FEEDBACK;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_FEEDBACK;
+      return Array.isArray(parsed) ? parsed : INITIAL_FEEDBACK;
     } catch {
       return INITIAL_FEEDBACK;
     }
@@ -500,13 +522,23 @@ export default function App() {
     }
   }, [siteSettings]);
 
-  // Registered Users list
+  // Registered Users list (deduplicated by uid)
   const [usersList, setUsersList] = useState<UserProfile[]>(() => {
+    const dedupeByUid = (list: UserProfile[]) => {
+      const map = new Map<string, UserProfile>();
+      for (const item of list) {
+        if (item && item.uid && !map.has(item.uid)) {
+          map.set(item.uid, item);
+        }
+      }
+      return Array.from(map.values());
+    };
     try {
       const saved = localStorage.getItem('geekclub_users_list_v1');
-      return saved ? JSON.parse(saved) : INITIAL_REGISTERED_USERS;
+      const parsed = saved ? JSON.parse(saved) : INITIAL_REGISTERED_USERS;
+      return Array.isArray(parsed) ? dedupeByUid(parsed) : dedupeByUid(INITIAL_REGISTERED_USERS);
     } catch {
-      return INITIAL_REGISTERED_USERS;
+      return dedupeByUid(INITIAL_REGISTERED_USERS);
     }
   });
 
@@ -1292,7 +1324,7 @@ export default function App() {
       text,
       createdAt: 'همین الان'
     };
-    setProfileComments((prev) => [newComment, ...prev]);
+    setProfileComments((prev) => [newComment, ...(Array.isArray(prev) ? prev : normalizeProfileCommentsList(prev))]);
     addToast('success', 'پیام شما روی دیوار پروفایل با موفقیت ثبت شد.');
   };
 
@@ -1494,6 +1526,7 @@ export default function App() {
 
   const handleGoHome = () => {
     setSinglePostId(null);
+    setIsProfilePageOpen(false);
     handleResetFilters();
     window.history.pushState({}, '', '/');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1625,7 +1658,9 @@ export default function App() {
         isLoggingIn={isLoggingInWithGoogle}
         onOpenProfileModal={(tab) => {
           if (tab) setProfileModalTab(tab);
-          setIsProfileModalOpen(true);
+          setIsProfilePageOpen(true);
+          window.history.pushState({}, '', '/profile');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
         onOpenRSSModal={isAdmin ? () => setIsRSSModalOpen(true) : undefined}
@@ -1646,35 +1681,61 @@ export default function App() {
         onToggleTheme={handleToggleTheme}
         onGoHome={handleGoHome}
       />
-      {/* Main Content Area: Right Sidebar (FilterBar) + Left Feed Area */}
-      <main className="w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1 flex flex-col lg:flex-row gap-6 items-start" dir="rtl">
-        {/* Right Sidebar (Search, Platforms, Categories, Sort, View Modes) */}
-        <FilterBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          selectedPlatform={selectedPlatform}
-          onPlatformChange={setSelectedPlatform}
-          selectedCategory={selectedCategory}
-          onCategoryChange={setSelectedCategory}
-          sortOption={sortOption}
-          onSortChange={setSortOption}
-          viewMode={viewMode}
-          onViewModeChange={setViewMode}
-          totalFilteredCount={filteredContents.length}
-          totalCount={contents.length}
-          onResetFilters={handleResetFilters}
-          activeFilterCount={activeFilterCount}
-          showSavedOnly={showSavedOnly}
-          onToggleSavedOnly={() => setShowSavedOnly(!showSavedOnly)}
-          savedCount={savedCount}
-          isAdmin={isAdmin}
-          showTrashOnly={showTrashOnly}
-          onToggleTrashOnly={() => setShowTrashOnly(!showTrashOnly)}
-          trashCount={trashCount}
-        />
+      {/* Main Content Area: Right Sidebar (FilterBar) + Left Feed Area or Full Profile Page */}
+      <main className="w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1 flex flex-col items-start" dir="rtl">
+        {isProfilePageOpen && user ? (
+          <div className="w-full max-w-5xl mx-auto">
+            <ProfileModal
+              isOpen={true}
+              isFullPage={true}
+              onClose={() => {
+                setIsProfilePageOpen(false);
+                window.history.pushState({}, '', '/');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              user={user}
+              contents={contents}
+              initialTab={profileModalTab}
+              onUpdateUser={handleUpdateUser}
+              inbox={inbox}
+              onMarkMessageRead={handleMarkMessageRead}
+              profileComments={profileComments}
+              onAddProfileComment={handleAddProfileComment}
+              onSubmitFeedback={handleSubmitFeedback}
+              onOpenArticle={(item) => setActiveArticleItem(item)}
+              onOpenComments={(item) => setActiveCommentsItem(item)}
+              onEditContent={handleEditContent}
+            />
+          </div>
+        ) : (
+          <div className="w-full flex flex-col lg:flex-row gap-6 items-start">
+            {/* Right Sidebar (Search, Platforms, Categories, Sort, View Modes) */}
+            <FilterBar
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              selectedPlatform={selectedPlatform}
+              onPlatformChange={setSelectedPlatform}
+              selectedCategory={selectedCategory}
+              onCategoryChange={setSelectedCategory}
+              sortOption={sortOption}
+              onSortChange={setSortOption}
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              totalFilteredCount={filteredContents.length}
+              totalCount={contents.length}
+              onResetFilters={handleResetFilters}
+              activeFilterCount={activeFilterCount}
+              showSavedOnly={showSavedOnly}
+              onToggleSavedOnly={() => setShowSavedOnly(!showSavedOnly)}
+              savedCount={savedCount}
+              isAdmin={isAdmin}
+              showTrashOnly={showTrashOnly}
+              onToggleTrashOnly={() => setShowTrashOnly(!showTrashOnly)}
+              trashCount={trashCount}
+            />
 
-        {/* Left Area: Main Feed Content & Grid */}
-        <div className="feed-main-container flex-1 min-w-0 w-full space-y-6">
+            {/* Left Area: Main Feed Content & Grid */}
+            <div className="feed-main-container flex-1 min-w-0 w-full space-y-6">
           {/* Single Post Permalink Banner */}
           {singlePostId && (
             <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 border border-indigo-500/40 shadow-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-right">
@@ -1801,7 +1862,9 @@ export default function App() {
               </button>
             </div>
           )}
-        </div>
+            </div>
+          </div>
+        )}
       </main>
 
       {/* Footer */}
@@ -1824,31 +1887,33 @@ export default function App() {
                   className="site-brand-icon-img w-full h-full object-contain rounded-md"
                 />
               </span>
-              <span>گیک کلاب (GeekClub)</span>
+              <span>گیک کلاب</span>
             </a>
             <span>- پلتفرم اشتراک محتوای مناسب گیک‌ها</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 sm:gap-6">
-            <div className="footer-style-switcher flex items-center gap-2 bg-slate-800/70 light:bg-slate-200/80 border border-slate-700/70 light:border-slate-300 rounded-xl px-2.5 py-1.5">
-              <Palette className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-              <label htmlFor="footerStyleSelect" className="text-[11px] font-bold text-slate-300 light:text-slate-700 whitespace-nowrap">
-                انتخاب استایل:
-              </label>
-              <select
-                id="footerStyleSelect"
-                value={siteStyle}
-                onChange={(e) => setSiteStyle(e.target.value as SiteStyleId)}
-                className="footer-style-select bg-transparent text-slate-100 light:text-slate-900 font-bold text-xs outline-none cursor-pointer"
-                title="تغییر تم و استایل بصری سایت با حفظ استایل فعلی"
-              >
-                {SITE_STYLES.map((styleOpt) => (
-                  <option key={styleOpt.id} value={styleOpt.id} className="bg-slate-900 text-slate-100">
-                    {styleOpt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isAdmin && (
+              <div className="footer-style-switcher flex items-center gap-2 bg-slate-800/70 light:bg-slate-200/80 border border-slate-700/70 light:border-slate-300 rounded-xl px-2.5 py-1.5">
+                <Palette className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                <label htmlFor="footerStyleSelect" className="text-[11px] font-bold text-slate-300 light:text-slate-700 whitespace-nowrap">
+                  انتخاب استایل:
+                </label>
+                <select
+                  id="footerStyleSelect"
+                  value={siteStyle}
+                  onChange={(e) => setSiteStyle(e.target.value as SiteStyleId)}
+                  className="footer-style-select bg-transparent text-slate-100 light:text-slate-900 font-bold text-xs outline-none cursor-pointer"
+                  title="تغییر تم و استایل بصری سایت با حفظ استایل فعلی"
+                >
+                  {SITE_STYLES.map((styleOpt) => (
+                    <option key={styleOpt.id} value={styleOpt.id} className="bg-slate-900 text-slate-100">
+                      {styleOpt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <button
               onClick={() => setIsFeedbackModalOpen(true)}
@@ -1956,6 +2021,7 @@ export default function App() {
           onMarkMessageRead={handleMarkMessageRead}
           profileComments={profileComments}
           onAddProfileComment={handleAddProfileComment}
+          onSubmitFeedback={handleSubmitFeedback}
           onOpenArticle={(item) => setActiveArticleItem(item)}
           onOpenComments={(item) => setActiveCommentsItem(item)}
           onEditContent={handleEditContent}

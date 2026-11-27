@@ -57,7 +57,12 @@ import {
   Award,
   Link2,
   Tag,
-  Save
+  Save,
+  Plus,
+  ArrowUp,
+  ArrowDown,
+  EyeOff,
+  Key
 } from 'lucide-react';
 import { 
   signInWithGoogleDrive, 
@@ -71,6 +76,7 @@ import {
   UserProfile, 
   InboxMessage, 
   SiteAdminSettings,
+  ApifyApiKeyEntry,
   Platform,
   Category,
   SITE_CATEGORIES,
@@ -503,6 +509,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
     if (activeTab === 'contents') {
       fetchPanelContents();
+    } else if (activeTab === 'settings') {
+      syncApifyFromServer();
     } else if (activeTab === 'diagnostic') {
       if (!diagnosticReport) handleRunDiagnostic();
       if (!apifyDiagnosticReport) handleRunApifyDiagnostic();
@@ -949,34 +957,238 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
-  // Apify Configuration state
-  const [apifyToken, setApifyToken] = useState(() => siteSettings.apifyApiToken || '');
+  // Apify Configuration state (Multi-token pool with automatic failover)
+  const normalizeTokensFromSettings = (s: SiteAdminSettings): ApifyApiKeyEntry[] => {
+    if (Array.isArray(s.apifyApiTokens) && s.apifyApiTokens.length > 0) {
+      return s.apifyApiTokens.map((t, idx) => ({
+        id: t.id || `apify-${idx + 1}`,
+        label: t.label || `API ${idx + 1}`,
+        token: t.token || '',
+        actorId: t.actorId || undefined,
+        enabled: t.enabled !== false,
+        status: t.status || 'unknown',
+        lastError: t.lastError,
+        exhaustedAt: t.exhaustedAt,
+        lastUsedAt: t.lastUsedAt,
+        username: t.username,
+        remainingCreditUsd: t.remainingCreditUsd,
+        monthlyUsageUsd: t.monthlyUsageUsd,
+        maxMonthlyUsageUsd: t.maxMonthlyUsageUsd
+      }));
+    }
+    if (s.apifyApiToken && s.apifyApiToken.trim()) {
+      return [
+        {
+          id: 'apify-1',
+          label: 'API اصلی (اول)',
+          token: s.apifyApiToken.trim(),
+          enabled: true,
+          status: 'unknown'
+        }
+      ];
+    }
+    return [];
+  };
+
+  const [apifyTokens, setApifyTokens] = useState<ApifyApiKeyEntry[]>(() => normalizeTokensFromSettings(siteSettings));
   const [apifyActor, setApifyActor] = useState(() => siteSettings.apifyActorId || 'apify~instagram-scraper');
-  const [isTestingApify, setIsTestingApify] = useState(false);
+  const [newApifyLabel, setNewApifyLabel] = useState('');
+  const [newApifyToken, setNewApifyToken] = useState('');
+  const [revealedApifyIds, setRevealedApifyIds] = useState<Record<string, boolean>>({});
+  const [testingTokenId, setTestingTokenId] = useState<string | null>(null);
   const [apifyTestResult, setApifyTestResult] = useState<{ ok: boolean; message: string; details?: string } | null>(null);
   const [apifySaveSuccess, setApifySaveSuccess] = useState(false);
 
-  const handleTestApify = async () => {
-    setIsTestingApify(true);
+  const syncApifyFromServer = async () => {
+    try {
+      const res = await fetch(`/api/site-settings?_t=${Date.now()}`, {
+        headers: await getAdminHeaders()
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      const remote = json?.data as SiteAdminSettings | undefined;
+      if (remote) {
+        const list = normalizeTokensFromSettings(remote);
+        if (list.length > 0) setApifyTokens(list);
+        if (remote.apifyActorId) setApifyActor(remote.apifyActorId);
+        onUpdateSiteSettings({
+          ...siteSettings,
+          ...remote
+        });
+      }
+    } catch {}
+  };
+
+  const persistApifySettings = async (
+    tokensList: ApifyApiKeyEntry[],
+    actorIdValue: string,
+    options?: { showSavedBanner?: boolean }
+  ) => {
+    const cleanedList = tokensList
+      .map((t, idx) => ({
+        ...t,
+        id: t.id || `apify-${Date.now()}-${idx}`,
+        label: (t.label || '').trim() || `API ${idx + 1}`,
+        token: (t.token || '').trim(),
+        actorId: t.actorId?.trim() || undefined,
+        enabled: t.enabled !== false
+      }))
+      .filter((t) => Boolean(t.token));
+
+    const cleanActor = (actorIdValue || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
+    const primaryToken =
+      cleanedList.find((t) => t.enabled !== false && t.status !== 'exhausted' && t.status !== 'invalid')?.token ||
+      cleanedList.find((t) => t.enabled !== false)?.token ||
+      '';
+
+    setApifyTokens(cleanedList);
+    setApifyActor(cleanActor);
+
+    onUpdateSiteSettings({
+      ...siteSettings,
+      apifyApiToken: primaryToken,
+      apifyApiTokens: cleanedList,
+      apifyActorId: cleanActor,
+      enableApifyInstagram: cleanedList.length > 0
+    });
+
+    try {
+      const res = await fetch('/api/site-settings', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify({
+          apifyApiToken: primaryToken,
+          apifyApiTokens: cleanedList,
+          apifyActorId: cleanActor,
+          enableApifyInstagram: cleanedList.length > 0
+        })
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setApifyTestResult({
+          ok: false,
+          message: errBody.error || `خطا در ذخیره تنظیمات Apify روی سرور (کد ${res.status})`,
+          details: 'لطفاً با کلید ادمین معتبر وارد شوید و مجدداً ذخیره کنید.'
+        });
+        return false;
+      }
+      if (options?.showSavedBanner !== false) {
+        setApifySaveSuccess(true);
+        setTimeout(() => setApifySaveSuccess(false), 2500);
+      }
+      return true;
+    } catch (err: any) {
+      setApifyTestResult({
+        ok: false,
+        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات Apify',
+        details: err?.message
+      });
+      return false;
+    }
+  };
+
+  const handleAddApifyToken = async () => {
+    const cleanToken = newApifyToken.trim();
+    if (!cleanToken) {
+      setApifyTestResult({
+        ok: false,
+        message: 'لطفاً توکن جدید Apify را وارد کنید.'
+      });
+      return;
+    }
+    if (apifyTokens.some((t) => t.token.trim() === cleanToken)) {
+      setApifyTestResult({
+        ok: false,
+        message: 'این توکن قبلاً در لیست اضافه شده است.'
+      });
+      return;
+    }
+
+    const nextIdx = apifyTokens.length + 1;
+    const newEntry: ApifyApiKeyEntry = {
+      id: `apify-${Date.now()}`,
+      label: newApifyLabel.trim() || `API ${nextIdx}`,
+      token: cleanToken,
+      enabled: true,
+      status: 'unknown'
+    };
+
+    const nextList = [...apifyTokens, newEntry];
+    setNewApifyLabel('');
+    setNewApifyToken('');
+    setApifyTestResult(null);
+    await persistApifySettings(nextList, apifyActor);
+  };
+
+  const handleRemoveApifyToken = async (id: string) => {
+    const nextList = apifyTokens.filter((t) => t.id !== id);
+    await persistApifySettings(nextList, apifyActor);
+  };
+
+  const handleMoveApifyToken = async (idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= apifyTokens.length) return;
+    const copy = [...apifyTokens];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    await persistApifySettings(copy, apifyActor);
+  };
+
+  const handleToggleApifyTokenEnabled = async (id: string) => {
+    const nextList = apifyTokens.map((t) =>
+      t.id === id ? { ...t, enabled: t.enabled === false } : t
+    );
+    await persistApifySettings(nextList, apifyActor);
+  };
+
+  const handleUpdateApifyTokenField = (id: string, patch: Partial<ApifyApiKeyEntry>) => {
+    setApifyTokens((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, ...patch } : t))
+    );
+  };
+
+  const handleTestSingleApifyToken = async (entry: ApifyApiKeyEntry) => {
+    setTestingTokenId(entry.id);
     setApifyTestResult(null);
     try {
       const res = await fetch('/api/test-apify', {
         method: 'POST',
         headers: await getAdminHeaders(),
-        body: JSON.stringify({ token: apifyToken, actorId: apifyActor })
+        body: JSON.stringify({ token: entry.token, actorId: entry.actorId || apifyActor })
       });
       const data = await res.json();
+      const nextStatus: ApifyApiKeyEntry['status'] = res.ok && data.success
+        ? 'active'
+        : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
+
+      const nextList = apifyTokens.map((t) =>
+        t.id === entry.id
+          ? {
+              ...t,
+              status: nextStatus,
+              username: data.data?.username || t.username,
+              remainingCreditUsd: typeof data.data?.remainingCreditUsd === 'number' ? data.data.remainingCreditUsd : t.remainingCreditUsd,
+              monthlyUsageUsd: typeof data.data?.monthlyUsageUsd === 'number' ? data.data.monthlyUsageUsd : t.monthlyUsageUsd,
+              maxMonthlyUsageUsd: typeof data.data?.maxMonthlyUsageUsd === 'number' ? data.data.maxMonthlyUsageUsd : t.maxMonthlyUsageUsd,
+              lastError: res.ok && data.success ? undefined : data.message
+            }
+          : t
+      );
+      await persistApifySettings(nextList, apifyActor, { showSavedBanner: false });
+
       if (res.ok && data.success) {
         setApifyTestResult({
           ok: true,
-          message: data.message,
+          message: `[${entry.label || entry.id}] ${data.message}`,
           details: `شناسه کاربری: ${data.data?.username || 'تایید شده'} | اکتور: ${data.data?.actorId}`
         });
       } else {
         setApifyTestResult({
           ok: false,
-          message: data.message || 'خطا در اتصال به Apify',
-          details: 'لطفاً از صحت توکن API در apify.com اطمینان حاصل فرمایید.'
+          message: `[${entry.label || entry.id}] ${data.message || 'خطا در اتصال به Apify'}`,
+          details: nextStatus === 'exhausted'
+            ? 'در صورت تنظیم APIهای پشتیبان، سیستم به صورت خودکار از توکن‌های بعدی استفاده خواهد کرد.'
+            : 'لطفاً از صحت توکن API در apify.com اطمینان حاصل فرمایید.'
         });
       }
     } catch (err: any) {
@@ -986,50 +1198,68 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         details: err.message
       });
     } finally {
-      setIsTestingApify(false);
+      setTestingTokenId(null);
+    }
+  };
+
+  const handleTestAllApifyTokens = async () => {
+    if (apifyTokens.length === 0) {
+      setApifyTestResult({
+        ok: false,
+        message: 'ابتدا حداقل یک توکن Apify اضافه کنید.'
+      });
+      return;
+    }
+    setTestingTokenId('ALL');
+    setApifyTestResult(null);
+    try {
+      const res = await fetch('/api/test-apify', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify({
+          testAll: true,
+          tokens: apifyTokens,
+          actorId: apifyActor
+        })
+      });
+      const data = await res.json();
+      if (Array.isArray(data.results)) {
+        const resultMap = new Map<string, any>(data.results.map((r: any) => [r.id, r]));
+        const nextList = apifyTokens.map((t) => {
+          const matched = resultMap.get(t.id);
+          if (!matched) return t;
+          return {
+            ...t,
+            status: matched.status || (matched.ok ? 'active' : 'invalid'),
+            username: matched.username || t.username,
+            remainingCreditUsd: typeof matched.remainingCreditUsd === 'number' ? matched.remainingCreditUsd : t.remainingCreditUsd,
+            monthlyUsageUsd: typeof matched.monthlyUsageUsd === 'number' ? matched.monthlyUsageUsd : t.monthlyUsageUsd,
+            maxMonthlyUsageUsd: typeof matched.maxMonthlyUsageUsd === 'number' ? matched.maxMonthlyUsageUsd : t.maxMonthlyUsageUsd,
+            lastError: matched.ok ? undefined : matched.message
+          };
+        });
+        await persistApifySettings(nextList, apifyActor, { showSavedBanner: false });
+      }
+      setApifyTestResult({
+        ok: Boolean(data.success),
+        message: data.message || 'بررسی توکن‌ها انجام شد.',
+        details: data.activeCount > 0
+          ? `آماده استفاده خودکار: ${data.activeCount} توکن فعال`
+          : 'هیچ توکن فعالی یافت نشد. لطفاً توکن جدید با اعتبار اضافه کنید.'
+      });
+    } catch (err: any) {
+      setApifyTestResult({
+        ok: false,
+        message: 'خطا در برقراری ارتباط با سرور تست',
+        details: err.message
+      });
+    } finally {
+      setTestingTokenId(null);
     }
   };
 
   const handleSaveApifySettings = async () => {
-    const cleanToken = apifyToken.trim();
-    const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
-    setApifyToken(cleanToken);
-    setApifyActor(cleanActor);
-
-    onUpdateSiteSettings({
-      ...siteSettings,
-      apifyApiToken: cleanToken,
-      apifyActorId: cleanActor,
-      enableApifyInstagram: true
-    });
-    try {
-      const res = await fetch('/api/site-settings', {
-        method: 'POST',
-        headers: await getAdminHeaders(),
-        body: JSON.stringify({
-          apifyApiToken: cleanToken,
-          apifyActorId: cleanActor,
-          enableApifyInstagram: true
-        })
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        setApifyTestResult({
-          ok: false,
-          message: errBody.error || `خطا در ذخیره توکن Apify روی سرور (کد ${res.status})`,
-          details: 'لطفاً با کلید ادمین معتبر وارد شوید و مجدداً ذخیره کنید.'
-        });
-        return;
-      }
-      setApifySaveSuccess(true);
-      setTimeout(() => setApifySaveSuccess(false), 2500);
-    } catch (err: any) {
-      setApifyTestResult({
-        ok: false,
-        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات Apify',
-        details: err?.message
-      });
-    }
+    await persistApifySettings(apifyTokens, apifyActor, { showSavedBanner: true });
   };
 
   const handleSaveCdnSettings = async () => {
@@ -1237,6 +1467,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  // Deduplicate users by uid to prevent React duplicate-key warnings
+  const uniqueUsersList = React.useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    for (const u of usersList) {
+      if (u && u.uid && !map.has(u.uid)) {
+        map.set(u.uid, u);
+      }
+    }
+    return Array.from(map.values());
+  }, [usersList]);
+
   if (!isOpen) return null;
 
   // Current authoritative contents for the admin panel
@@ -1248,8 +1489,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const trashCount = currentContents.filter((c) => c.isDeleted || c.isArchived).length;
   const pendingFeedbackCount = feedbackList.filter((f) => f.status === 'pending').length;
 
-  const autoApprovedUsersCount = usersList.filter((u) => u.autoApproveContent || u.isAdmin).length;
-  const needApprovalUsersCount = usersList.filter((u) => !u.autoApproveContent && !u.isAdmin).length;
+  const autoApprovedUsersCount = uniqueUsersList.filter((u) => u.autoApproveContent || u.isAdmin).length;
+  const needApprovalUsersCount = uniqueUsersList.filter((u) => !u.autoApproveContent && !u.isAdmin).length;
 
   // Filtered contents
   const filteredContents = currentContents.filter((c) => {
@@ -1272,7 +1513,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   });
 
   // Filtered users
-  const filteredUsers = usersList.filter((u) => {
+  const filteredUsers = uniqueUsersList.filter((u) => {
     if (userFilter === 'auto_approved' && (!u.autoApproveContent && !u.isAdmin)) return false;
     if (userFilter === 'need_approval' && (u.autoApproveContent || u.isAdmin)) return false;
     if (userFilter === 'admins' && !u.isAdmin) return false;
@@ -1318,23 +1559,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   return (
     <div 
-      className="gc-admin-shell fixed inset-0 z-50 w-screen h-screen bg-slate-950 flex flex-col overflow-hidden animate-in fade-in duration-200"
+      className="gc-admin-shell fixed inset-0 z-50 w-screen h-screen flex flex-col overflow-hidden animate-in fade-in duration-200"
       dir="rtl"
       onClick={onClose}
     >
       <div 
-        className="gc-admin-container w-full h-full bg-slate-900 flex flex-col overflow-hidden"
+        className="gc-admin-container w-full h-full flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Fullscreen Top Header */}
-        <div className="gc-admin-header-bar px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/95 backdrop-blur-md shrink-0">
+        <div className="gc-admin-header-bar px-4 sm:px-6 lg:px-8 py-3.5 sm:py-4 border-b flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3">
             <div className="gc-admin-header-badge w-10 h-10 sm:w-11 sm:h-11 rounded-2xl flex items-center justify-center shrink-0">
               <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm sm:text-lg font-black text-slate-100">
+                <h3 className="text-sm sm:text-lg font-black gc-admin-text">
                   پنل مدیریت و نظارت کل گیک کلاب
                 </h3>
                 <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
@@ -1344,7 +1585,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   3dsaz1990@gmail.com
                 </span>
               </div>
-              <p className="text-xs text-slate-300 hidden sm:block mt-0.5">
+              <p className="text-xs gc-admin-muted hidden sm:block mt-0.5">
                 مدیریت انتشار، نظارت بر پست‌های معلق، سطوح دسترسی کاربران، تنظیمات و سطل بازیافت
               </p>
             </div>
@@ -1355,17 +1596,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             <button
               type="button"
               onClick={toggleBrowserFullscreen}
-              className="gc-admin-header-secondary-btn px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-100 hover:text-white border border-slate-700/60 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+              className="gc-admin-header-secondary-btn px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
               title={isBrowserFullscreen ? 'خروج از حالت تمام‌صفحه مرورگر' : 'ورود به حالت تمام‌صفحه مرورگر'}
             >
               {isBrowserFullscreen ? (
                 <>
-                  <Minimize2 className="w-4 h-4 text-white" />
+                  <Minimize2 className="w-4 h-4" />
                   <span className="hidden md:inline">کوچک‌نمایی</span>
                 </>
               ) : (
                 <>
-                  <Maximize2 className="w-4 h-4 text-white" />
+                  <Maximize2 className="w-4 h-4" />
                   <span className="hidden md:inline">تمام‌صفحه مرورگر</span>
                 </>
               )}
@@ -1375,7 +1616,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="gc-admin-header-primary-btn px-3.5 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center gap-2 shadow-md transition cursor-pointer active:scale-95"
+              className="gc-admin-header-primary-btn px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95"
               title="بستن پنل و بازگشت به صفحه اصلی سایت"
             >
               <Home className="w-4 h-4" />
@@ -1390,7 +1631,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           {/* Vertical Right Sidebar Nav */}
           <nav 
             id="admin-sidebar-nav" 
-            className="w-full md:w-64 sm:w-72 bg-slate-900/95 border-b md:border-b-0 md:border-l border-slate-800 p-3 sm:p-4 space-y-1.5 shrink-0 overflow-y-auto admin-sidebar-nav"
+            className="w-full md:w-64 sm:w-72 border-b md:border-b-0 md:border-l p-3 sm:p-4 space-y-1.5 shrink-0 overflow-y-auto admin-sidebar-nav"
             dir="rtl"
           >
             <button
@@ -1398,9 +1639,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-dashboard"
               onClick={() => setActiveTab('dashboard')}
               className={`btn-admin-sidebar-tab admin-tab-btn-dashboard w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'dashboard'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'dashboard' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1414,9 +1653,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-contents"
               onClick={() => setActiveTab('contents')}
               className={`btn-admin-sidebar-tab admin-tab-btn-contents w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'contents'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'contents' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1430,9 +1667,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-batch-import"
               onClick={() => setActiveTab('batch_import')}
               className={`btn-admin-sidebar-tab admin-tab-btn-batch-import w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'batch_import'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'batch_import' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1446,9 +1681,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="composio-tab-btn"
               onClick={() => setActiveTab('composio')}
               className={`btn-admin-sidebar-tab composio-tab-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'composio'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'composio' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1462,9 +1695,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-users"
               onClick={() => setActiveTab('users')}
               className={`btn-admin-sidebar-tab admin-tab-btn-users w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'users'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'users' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1478,9 +1709,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-database"
               onClick={() => setActiveTab('database')}
               className={`btn-admin-sidebar-tab admin-tab-btn-database w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'database'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'database' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1494,9 +1723,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-diagnostic"
               onClick={() => setActiveTab('diagnostic')}
               className={`btn-admin-sidebar-tab admin-tab-btn-diagnostic w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'diagnostic'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'diagnostic' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1510,9 +1737,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-instagram-debug"
               onClick={() => setActiveTab('instagram_debug')}
               className={`btn-admin-sidebar-tab admin-tab-btn-instagram-debug w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'instagram_debug'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'instagram_debug' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1526,9 +1751,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-settings"
               onClick={() => setActiveTab('settings')}
               className={`btn-admin-sidebar-tab admin-tab-btn-settings w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'settings'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'settings' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1542,9 +1765,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-feedback"
               onClick={() => setActiveTab('feedback')}
               className={`btn-admin-sidebar-tab admin-tab-btn-feedback w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'feedback'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'feedback' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1558,9 +1779,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               id="admin-tab-btn-broadcast"
               onClick={() => setActiveTab('broadcast')}
               className={`btn-admin-sidebar-tab admin-tab-btn-broadcast w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'broadcast'
-                  ? 'gc-admin-tab-active font-bold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/80 border border-transparent'
+                activeTab === 'broadcast' ? 'gc-admin-tab-active font-bold' : ''
               }`}
             >
               <div className="flex items-center gap-2.5">
@@ -1571,7 +1790,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           </nav>
 
           {/* Tab Content Area */}
-          <div className="gc-admin-main-pane flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 bg-slate-950/40">
+          <div className="gc-admin-main-pane flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
             <div className="max-w-7xl mx-auto w-full">
 
             {/* 1. Dashboard Tab */}
@@ -1579,10 +1798,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               <div className="space-y-6">
                 {/* Metric Cards Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-                  <div className="gc-admin-stat-card p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-400 block">محتواهای فعال و منتشرشده</span>
-                    <div className="text-2xl sm:text-3xl font-black text-white tabular-nums">{activeCount}</div>
-                    <span className="text-[11px] text-slate-400 block">نمایش عمومی در سایت</span>
+                  <div className="gc-admin-stat-card p-4 rounded-2xl space-y-1.5">
+                    <span className="text-xs font-semibold gc-admin-muted block">محتواهای فعال و منتشرشده</span>
+                    <div className="text-2xl sm:text-3xl font-black gc-admin-text tabular-nums">{activeCount}</div>
+                    <span className="text-[11px] gc-admin-muted block">نمایش عمومی در سایت</span>
                   </div>
 
                   <div 
@@ -1590,44 +1809,48 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       setActiveTab('contents');
                       setContentFilter('pending');
                     }}
-                    className="gc-admin-stat-card p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 space-y-1.5 cursor-pointer hover:bg-slate-750 transition"
+                    className={`gc-admin-stat-card gc-admin-stat-card-interactive p-4 rounded-2xl space-y-1.5 cursor-pointer transition ${
+                      pendingCount > 0 ? 'gc-admin-card-highlight' : ''
+                    }`}
                   >
-                    <span className="text-xs font-semibold text-slate-400 block">در انتظار تایید ادمین</span>
-                    <div className="text-2xl sm:text-3xl font-black text-white tabular-nums">{pendingCount}</div>
-                    <span className="text-[11px] text-slate-400 block">بررسی و تایید انتشار ←</span>
+                    <span className="text-xs font-semibold gc-admin-muted block">در انتظار تایید ادمین</span>
+                    <div className={`text-2xl sm:text-3xl font-black tabular-nums ${pendingCount > 0 ? 'gc-admin-accent-text' : 'gc-admin-text'}`}>{pendingCount}</div>
+                    <span className="text-[11px] gc-admin-muted block">بررسی و تایید انتشار ←</span>
                   </div>
 
-                  <div className="gc-admin-stat-card p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 space-y-1.5">
-                    <span className="text-xs font-semibold text-slate-400 block">سطل بازیافت (حذف نرم)</span>
-                    <div className="text-2xl sm:text-3xl font-black text-white tabular-nums">{trashCount}</div>
-                    <span className="text-[11px] text-slate-400 block">قابل بازگردانی مجدد</span>
+                  <div className="gc-admin-stat-card p-4 rounded-2xl space-y-1.5">
+                    <span className="text-xs font-semibold gc-admin-muted block">سطل بازیافت (حذف نرم)</span>
+                    <div className="text-2xl sm:text-3xl font-black gc-admin-text tabular-nums">{trashCount}</div>
+                    <span className="text-[11px] gc-admin-muted block">قابل بازگردانی مجدد</span>
                   </div>
 
                   <div 
                     onClick={() => setActiveTab('users')}
-                    className="gc-admin-stat-card p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 space-y-1.5 cursor-pointer hover:bg-slate-750 transition"
+                    className="gc-admin-stat-card gc-admin-stat-card-interactive p-4 rounded-2xl space-y-1.5 cursor-pointer transition"
                   >
-                    <span className="text-xs font-semibold text-slate-400 block">کاربران ثبت‌نام شده</span>
-                    <div className="text-2xl sm:text-3xl font-black text-white tabular-nums">{usersList.length}</div>
-                    <span className="text-[11px] text-slate-400 block">
+                    <span className="text-xs font-semibold gc-admin-muted block">کاربران ثبت‌نام شده</span>
+                    <div className="text-2xl sm:text-3xl font-black gc-admin-text tabular-nums">{usersList.length}</div>
+                    <span className="text-[11px] gc-admin-muted block">
                       {autoApprovedUsersCount} کاربر با انتشار مستقیم
                     </span>
                   </div>
                 </div>
 
                 {/* Main Quick Toggle: Content Approval Mode */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="gc-admin-card p-5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div className="space-y-2">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <ShieldAlert className="w-5 h-5" />
-                      <h4 className="text-sm font-bold text-slate-100">
+                      <ShieldAlert className="w-5 h-5 gc-admin-accent-text shrink-0" />
+                      <h4 className="text-sm font-bold gc-admin-text">
                         وضعیت تأیید محتوا قبل از انتشار در سایت
                       </h4>
-                      <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-md">
+                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        siteSettings.requireContentApproval ? 'gc-admin-badge-accent' : 'gc-admin-meta-badge'
+                      }`}>
                         {siteSettings.requireContentApproval ? 'تایید دستی فعال است' : 'انتشار مستقیم و آزاد'}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300 leading-relaxed max-w-2xl">
+                    <p className="text-xs gc-admin-muted leading-relaxed max-w-2xl">
                       {siteSettings.requireContentApproval
                         ? 'محتوای ارسالی توسط اعضای عادی سایت نیازمند بررسی و تأیید در پنل مدیریت است، به جز کاربرانی که در تب «مدیریت کاربران» دسترسی انتشار مستقیم دارند.'
                         : 'تمامی محتواهای ثبت‌شده توسط تمام کاربران بلافاصله و بدون وقفه در سایت منتشر می‌شوند.'}
@@ -1661,21 +1884,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
 
                 {/* Composio Instagram Quick Access Banner Card */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="gc-admin-card p-5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5">
-                    <div className="gc-admin-icon-surface w-11 h-11 rounded-xl flex items-center justify-center shrink-0">
+                    <div className="gc-admin-icon-accent w-11 h-11 rounded-xl flex items-center justify-center shrink-0">
                       <Instagram className="w-5 h-5" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-sm sm:text-base font-black text-slate-100">
+                        <h4 className="text-sm sm:text-base font-black gc-admin-text">
                           همگام‌سازی و اتصال اینستاگرام Composio.dev
                         </h4>
                         <span className="gc-admin-meta-badge text-[10px] font-mono font-bold px-2 py-0.5 rounded-md">
                           @esmaeelgray
                         </span>
                       </div>
-                      <p className="text-xs text-slate-300 mt-0.5">
+                      <p className="text-xs gc-admin-muted mt-0.5">
                         استخراج خودکار پست‌ها و ریلزهای اکانت esmaeelgray و انتشار فوری با اکانت ادمین
                       </p>
                     </div>
@@ -1704,19 +1927,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
 
                 {/* Quick Actions & Guidelines */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 space-y-3">
-                  <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4" />
+                <div className="gc-admin-card p-5 rounded-2xl space-y-3">
+                  <h4 className="text-sm font-bold gc-admin-text flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 gc-admin-accent-text" />
                     راهنمای مدیریت دسترسی‌ها و محتوا
                   </h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-300 leading-relaxed">
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750 space-y-1.5">
-                      <span className="font-bold text-slate-100 text-xs block">کاربران با انتشار مستقیم</span>
-                      <p className="text-slate-300">شما می‌توانید در تب <strong className="text-white">«مدیریت کاربران»</strong>، به نویسندگان معتمد، تیم تحریریه یا کاربران ویژه، دسترسی <strong className="text-white">انتشار مستقیم بدون تایید</strong> اعطا کنید تا حتی در زمان فعال بودن تایید محتوا، پست‌هایشان فوراً پخش شود.</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs leading-relaxed">
+                    <div className="gc-admin-inset p-3.5 rounded-xl space-y-1.5">
+                      <span className="font-bold gc-admin-text text-xs block">کاربران با انتشار مستقیم</span>
+                      <p className="gc-admin-muted">شما می‌توانید در تب <strong className="gc-admin-text">«مدیریت کاربران»</strong>، به نویسندگان معتمد، تیم تحریریه یا کاربران ویژه، دسترسی <strong className="gc-admin-text">انتشار مستقیم بدون تایید</strong> اعطا کنید تا حتی در زمان فعال بودن تایید محتوا، پست‌هایشان فوراً پخش شود.</p>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750 space-y-1.5">
-                      <span className="font-bold text-slate-100 text-xs block">سطل بازیافت محتوا</span>
-                      <p className="text-slate-300">هر محتوایی که توسط مدیر یا منتشرکننده حذف شود، در حافظه سیستم باقی می‌ماند و در تب <strong className="text-white">«مدیریت محتوا»</strong> قابل بازیابی است.</p>
+                    <div className="gc-admin-inset p-3.5 rounded-xl space-y-1.5">
+                      <span className="font-bold gc-admin-text text-xs block">سطل بازیافت محتوا</span>
+                      <p className="gc-admin-muted">هر محتوایی که توسط مدیر یا منتشرکننده حذف شود، در حافظه سیستم باقی می‌ماند و در تب <strong className="gc-admin-text">«مدیریت محتوا»</strong> قابل بازیابی است.</p>
                     </div>
                   </div>
                 </div>
@@ -1727,7 +1950,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {activeTab === 'contents' && (
               <div className="space-y-4">
                 {/* Filter controls */}
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-800/80 p-3.5 rounded-2xl border border-slate-700/80">
+                <div className="gc-admin-toolbar flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl">
                   <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
                     <button
                       type="button"
@@ -1735,7 +1958,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         contentFilter === 'all'
                           ? 'gc-admin-primary-btn font-bold'
-                          : 'gc-admin-secondary-btn'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       همه ({currentContents.length})
@@ -1746,7 +1969,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         contentFilter === 'active'
                           ? 'gc-admin-primary-btn font-bold'
-                          : 'gc-admin-secondary-btn'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       فعال‌ها ({activeCount})
@@ -1757,7 +1980,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                         contentFilter === 'pending'
                           ? 'gc-admin-primary-btn font-bold'
-                          : 'gc-admin-secondary-btn'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       <Clock className="w-3.5 h-3.5" />
@@ -1769,7 +1992,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         contentFilter === 'trash'
                           ? 'gc-admin-primary-btn font-bold'
-                          : 'gc-admin-secondary-btn'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       سطل بازیافت ({trashCount})
@@ -1779,15 +2002,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       type="button"
                       onClick={fetchPanelContents}
                       disabled={isRefreshingContents}
-                      className="p-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white transition cursor-pointer shrink-0"
+                      className="gc-admin-subtle-btn p-1.5 rounded-xl transition cursor-pointer shrink-0"
                       title="تازه‌سازی فوری لیست محتواها و سطل زباله از سرور"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingContents ? 'animate-spin text-white' : 'text-white'}`} />
+                      <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingContents ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
 
                   <div className="relative w-full sm:w-64">
-                    <Search className="w-3.5 h-3.5 absolute right-3 top-3 text-slate-400" />
+                    <Search className="w-3.5 h-3.5 absolute right-3 top-3 gc-admin-muted" />
                     <input
                       type="text"
                       id="contentSearchInput"
@@ -1795,17 +2018,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       value={contentSearch}
                       onChange={(e) => setContentSearch(e.target.value)}
                       placeholder="جستجو در عنوان یا نویسنده..."
-                      className="w-full pr-8 pl-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      className="gc-admin-input w-full pr-8 pl-3 py-2 rounded-xl border text-xs focus:outline-none"
                     />
                   </div>
                 </div>
 
                 {/* Trash Quick Restore Banner */}
                 {contentFilter === 'trash' && trashCount > 0 && (
-                  <div className="p-3.5 rounded-2xl bg-slate-900 border border-rose-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs shadow-md">
-                    <div className="flex items-center gap-2.5 text-white">
-                      <Trash2 className="w-4 h-4 text-white shrink-0" />
-                      <span>تعداد <strong className="text-white font-mono bg-rose-600 px-2 py-0.5 rounded">{trashCount}</strong> محتوا در سطل بازیافت قرار دارد.</span>
+                  <div className="gc-admin-notice p-3.5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5 gc-admin-text">
+                      <Trash2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                      <span>تعداد <strong className="gc-admin-badge-accent font-mono px-2 py-0.5 rounded">{trashCount}</strong> محتوا در سطل بازیافت قرار دارد.</span>
                     </div>
                     <button
                       type="button"
@@ -1819,9 +2042,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           prev.map((c) => ({ ...c, isDeleted: false, isArchived: false, deletedAt: undefined }))
                         );
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95 shrink-0"
+                      className="gc-admin-primary-btn px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95 shrink-0"
                     >
-                      <RotateCcw className="w-3.5 h-3.5 text-white" />
+                      <RotateCcw className="w-3.5 h-3.5" />
                       بازگردانی تمامی محتواها به فید
                     </button>
                   </div>
@@ -1830,7 +2053,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 {/* Contents Table / List */}
                 <div className="space-y-3">
                   {filteredContents.length === 0 ? (
-                    <div className="text-center py-12 text-slate-300 bg-slate-800/80 rounded-2xl border border-slate-700/80 shadow-md text-xs font-medium">
+                    <div className="gc-admin-card text-center py-12 gc-admin-muted rounded-2xl text-xs font-medium">
                       {contentFilter === 'trash' ? 'سطل بازیافت خالی است (هیچ محتوای حذف‌شده‌ای یافت نشد).' : 'محتوایی در این بخش یافت نشد.'}
                     </div>
                   ) : (
@@ -1840,12 +2063,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       return (
                       <div
                         key={item.id}
-                        className={`p-4 rounded-2xl border shadow-md transition flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
+                        className={`p-4 rounded-2xl transition flex flex-col md:flex-row items-start md:items-center justify-between gap-4 ${
                           item.approvalStatus === 'pending'
-                            ? 'bg-slate-900 border-amber-500/80 ring-1 ring-amber-500/50'
+                            ? 'gc-admin-card-highlight'
                             : (item.isDeleted || item.isArchived)
-                            ? 'bg-slate-900 border-rose-800/80 opacity-90'
-                            : 'bg-slate-800/80 border-slate-700/80'
+                            ? 'gc-admin-card-muted opacity-90'
+                            : 'gc-admin-card'
                         }`}
                       >
                         <div className="flex items-start sm:items-center gap-3">
@@ -1854,48 +2077,42 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             alt={item.title}
                             loading="lazy"
                             decoding="async"
-                            className="w-16 h-16 rounded-xl object-cover shrink-0 ring-1 ring-slate-700"
+                            className="gc-admin-thumb w-16 h-16 rounded-xl object-cover shrink-0"
                             onError={(e) => handleImageError(e, getPlatformFallbackImage(item.platform), item.platform, item.id)}
                           />
                           <div className="space-y-1.5">
                             <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-xs sm:text-sm font-bold text-slate-100 line-clamp-1 max-w-sm sm:max-w-md">
+                              <span className="text-xs sm:text-sm font-bold gc-admin-text line-clamp-1 max-w-sm sm:max-w-md">
                                 {item.title}
                               </span>
                               {item.approvalStatus === 'pending' && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 flex items-center gap-1">
-                                  <Clock className="w-3 h-3 text-slate-950" />
+                                <span className="gc-admin-badge-accent text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
+                                  <Clock className="w-3 h-3" />
                                   نیازمند بررسی و تأیید مدیر
                                 </span>
                               )}
                               {(item.isDeleted || item.isArchived) && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white">
+                                <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                                   در سطل بازیافت
                                 </span>
                               )}
                               {!(item.isDeleted || item.isArchived) && item.approvalStatus !== 'pending' && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600 text-white">
+                                <span className="gc-admin-badge-accent text-[10px] font-bold px-2 py-0.5 rounded-full">
                                   فعال در فید
                                 </span>
                               )}
                               <span
-                                className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full dir-ltr ${
-                                  itemScore > 0
-                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                    : itemScore < 0
-                                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                      : 'bg-slate-700 text-slate-200'
-                                }`}
+                                className="gc-admin-meta-badge text-[10px] font-mono font-bold px-2 py-0.5 rounded-full dir-ltr"
                                 title={`امتیاز محتوا: ${item.likesCount || 0} لایک منهای ${item.dislikesCount || 0} دیس‌لایک`}
                               >
                                 امتیاز: {itemScore > 0 ? `+${itemScore}` : itemScore}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-3 text-[11px] text-slate-300 flex-wrap">
-                              <span>مالک / منتشرکننده: <strong className="text-white">{ownerLabel}</strong></span>
-                              <span>پلتفرم: <strong className="text-white">{item.platform}</strong></span>
-                              <span>دسته‌بندی: <strong className="bg-[#0077d9] text-white px-1.5 py-0.2 rounded">{item.category}</strong></span>
+                            <div className="flex items-center gap-3 text-[11px] gc-admin-muted flex-wrap">
+                              <span>مالک / منتشرکننده: <strong className="gc-admin-text">{ownerLabel}</strong></span>
+                              <span>پلتفرم: <strong className="gc-admin-text">{item.platform}</strong></span>
+                              <span>دسته‌بندی: <strong className="gc-admin-badge-accent px-1.5 py-0.5 rounded">{item.category}</strong></span>
                               <span>{item.publishedAt}</span>
                             </div>
                           </div>
@@ -1907,7 +2124,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             type="button"
                             id={`btn-admin-edit-content-${item.id}`}
                             onClick={() => openAdminEditModal(item)}
-                            className="btn-admin-edit-content px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                            className="btn-admin-edit-content gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                             title="ویرایش جزییات یا انتقال مالکیت این محتوا به کاربر دیگر"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -1918,18 +2135,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             <>
                               <button
                                 onClick={() => onApproveContent(item.id)}
-                                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+                                className="gc-admin-primary-btn px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
                                 title="تأیید و انتشار عمومی در سایت"
                               >
-                                <Check className="w-4 h-4 text-white" />
+                                <Check className="w-4 h-4" />
                                 تأیید و انتشار
                               </button>
                               <button
                                 onClick={() => onRejectContent(item.id)}
-                                className="px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                                className="gc-admin-subtle-btn px-3 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
                                 title="عدم تأیید محتوا"
                               >
-                                <X className="w-4 h-4 text-white" />
+                                <X className="w-4 h-4" />
                                 رد محتوا
                               </button>
                             </>
@@ -1939,18 +2156,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             <>
                               <button
                                 onClick={() => handleRestoreItem(item.id)}
-                                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                                className="gc-admin-primary-btn px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition cursor-pointer active:scale-95"
                                 title="بازگردانی به فید عمومی سایت"
                               >
-                                <RotateCcw className="w-3.5 h-3.5 text-white" />
+                                <RotateCcw className="w-3.5 h-3.5" />
                                 بازگردانی به فید
                               </button>
                               <button
                                 onClick={() => handlePermDeleteItem(item.id)}
-                                className="p-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white transition cursor-pointer active:scale-95"
+                                className="gc-admin-subtle-btn p-2 rounded-xl transition cursor-pointer active:scale-95"
                                 title="حذف کامل از دیتابیس"
                               >
-                                <Trash2 className="w-4 h-4 text-white" />
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             </>
                           )}
@@ -1958,10 +2175,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           {!(item.isDeleted || item.isArchived) && item.approvalStatus !== 'pending' && (
                             <button
                               onClick={() => onToggleSoftDelete(item.id, true)}
-                              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                              className="gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
                               title="پنهان‌سازی از فید و انتقال به سطل بازیافت"
                             >
-                              <Trash2 className="w-3.5 h-3.5 text-white" />
+                              <Trash2 className="w-3.5 h-3.5" />
                               انتقال به سطل بازیافت
                             </button>
                           )}
@@ -1970,10 +2187,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             href={item.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
+                            className="gc-admin-subtle-btn p-2 rounded-xl transition"
                             title="مشاهده لینک اصلی"
                           >
-                            <ExternalLink className="w-4 h-4 text-white" />
+                            <ExternalLink className="w-4 h-4" />
                           </a>
                         </div>
                       </div>
@@ -1987,16 +2204,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 2.5. Admin Batch Source Importer Tab (10 items per page) */}
             {activeTab === 'batch_import' && (
               <div id="admin-batch-import-panel" className="space-y-5 max-w-5xl mx-auto">
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center gap-3 border-b border-slate-700 pb-3">
-                    <div className="p-2.5 rounded-xl bg-sky-600 text-white shadow-md">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
+                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
                       <Globe className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="text-sm sm:text-base font-bold text-slate-100">
+                      <h4 className="text-sm sm:text-base font-bold gc-admin-text">
                         استخراج و درون‌ریزی دسته‌ای از منابع خارجی
                       </h4>
-                      <p className="text-xs text-slate-300 mt-0.5">
+                      <p className="text-xs gc-admin-muted mt-0.5">
                         وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.
                       </p>
                     </div>
@@ -2004,12 +2221,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     <div className="md:col-span-3">
-                      <label className="block text-[11px] font-bold text-slate-300 mb-1">نوع منبع</label>
+                      <label className="block text-[11px] font-bold gc-admin-muted mb-1">نوع منبع</label>
                       <select
                         id="batchSourceTypeSelect"
                         value={batchSourceType}
                         onChange={(e) => setBatchSourceType(e.target.value as any)}
-                        className="w-full px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+                        className="gc-admin-input w-full px-3 py-2.5 rounded-xl border text-xs focus:outline-none"
                       >
                         <option value="auto">تشخیص خودکار از آدرس</option>
                         <option value="website">وب‌سایت / وبلاگ / RSS</option>
@@ -2021,7 +2238,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
 
                     <div className="md:col-span-6">
-                      <label className="block text-[11px] font-bold text-slate-300 mb-1">آدرس منبع یا آیدی کانال / پیج</label>
+                      <label className="block text-[11px] font-bold gc-admin-muted mb-1">آدرس منبع یا آیدی کانال / پیج</label>
                       <input
                         type="text"
                         id="batchSourceUrlInput"
@@ -2034,7 +2251,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           }
                         }}
                         placeholder="https://t.me/channel یا youtube.com/@channel یا aparat.com/user یا آدرس سایت..."
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 font-mono dir-ltr text-left placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500/50"
+                        className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono dir-ltr text-left focus:outline-none"
                       />
                     </div>
 
@@ -2044,7 +2261,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="btn-fetch-batch-source"
                         onClick={() => handleFetchBatchPage(1)}
                         disabled={isFetchingBatch || !batchSourceUrl.trim()}
-                        className="btn-fetch-batch-source w-full py-2.5 px-4 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 transition shadow-md cursor-pointer"
+                        className="btn-fetch-batch-source gc-admin-primary-btn w-full py-2.5 px-4 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                       >
                         <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
                         <span>{isFetchingBatch ? 'در حال دریافت...' : 'دریافت لیست ۱۰ تایی'}</span>
@@ -2053,14 +2270,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
 
                   {batchError && (
-                    <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-300 text-xs font-bold">
-                      {batchError}
+                    <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                      <span>{batchError}</span>
                     </div>
                   )}
 
                   {batchSuccessMsg && (
-                    <div className="p-3 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <div className="gc-admin-notice-accent p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
                       <span>{batchSuccessMsg}</span>
                     </div>
                   )}
@@ -2068,19 +2286,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                 {/* Batch Results Toolbar & List */}
                 {batchItems.length > 0 && (
-                  <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
+                  <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                     {/* Meta & Target Owner / Category Toolbar */}
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-700">
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b gc-admin-divider">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-xs font-black text-white">
+                        <span className="text-xs font-black gc-admin-text">
                           منبع: {batchMeta.sourceName || batchSourceUrl}
                         </span>
                         {batchMeta.platform && (
-                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 font-mono uppercase">
+                          <span className="gc-admin-badge-accent text-[10px] px-2 py-0.5 rounded-full font-mono uppercase">
                             {batchMeta.platform}
                           </span>
                         )}
-                        <span className="text-[11px] text-slate-300 font-mono">
+                        <span className="text-[11px] gc-admin-muted font-mono">
                           صفحه {batchPage} • {batchItems.length} مورد بارگزاری شده
                           {batchMeta.totalCount ? ` از ${batchMeta.totalCount}` : ''}
                         </span>
@@ -2091,11 +2309,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="batchImportOwnerSelect"
                           value={batchOwnerUid}
                           onChange={(e) => setBatchOwnerUid(e.target.value)}
-                          className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                          className="gc-admin-input px-3 py-1.5 rounded-xl border text-xs"
                           title="ثبت مالکیت محتواها به نام کاربر"
                         >
                           <option value="">مالک پیش‌فرض (ادمین / منبع)</option>
-                          {usersList.map((u) => (
+                          {uniqueUsersList.map((u) => (
                             <option key={u.uid} value={u.uid}>
                               {u.displayName} (@{u.username})
                             </option>
@@ -2106,7 +2324,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="batchImportCategorySelect"
                           value={batchCategoryOverride}
                           onChange={(e) => setBatchCategoryOverride(e.target.value as any)}
-                          className="px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                          className="gc-admin-input px-3 py-1.5 rounded-xl border text-xs"
                           title="تعیین دسته‌بندی موارد اضافه‌شده"
                         >
                           <option value="auto">دسته‌بندی خودکار</option>
@@ -2125,7 +2343,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               batchSelectedUrls.size < batchItems.filter((it) => !it.alreadyExists).length
                             )
                           }
-                          className="btn-batch-select-all px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer"
+                          className="btn-batch-select-all gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                         >
                           {batchSelectedUrls.size > 0 ? 'لغو انتخاب همه' : 'انتخاب همه موارد جدید'}
                         </button>
@@ -2135,7 +2353,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="btn-batch-import-selected"
                           onClick={handleRunBatchImport}
                           disabled={isImportingBatch || batchSelectedUrls.size === 0}
-                          className="btn-batch-import-selected px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer"
+                          className="btn-batch-import-selected gc-admin-primary-btn px-4 py-1.5 rounded-xl disabled:opacity-50 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                         >
                           <FilePlus2 className="w-4 h-4" />
                           <span>
@@ -2155,12 +2373,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           <div
                             key={`${it.url}-${idx}`}
                             onClick={() => !it.alreadyExists && handleToggleBatchItem(it.url)}
-                            className={`p-3 rounded-xl border transition flex items-center justify-between gap-3 ${
+                            className={`p-3 rounded-xl transition flex items-center justify-between gap-3 ${
                               it.alreadyExists
-                                ? 'bg-slate-900/40 border-slate-800 opacity-65'
+                                ? 'gc-admin-card-muted opacity-65'
                                 : checked
-                                  ? 'bg-sky-950/30 border-sky-500/50 cursor-pointer'
-                                  : 'bg-slate-900/80 border-slate-700/80 hover:border-slate-600 cursor-pointer'
+                                  ? 'gc-admin-card-highlight cursor-pointer'
+                                  : 'gc-admin-inset gc-admin-card-interactive cursor-pointer'
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -2170,14 +2388,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 disabled={Boolean(it.alreadyExists)}
                                 onChange={() => handleToggleBatchItem(it.url)}
                                 onClick={(e) => e.stopPropagation()}
-                                className="w-4 h-4 rounded accent-sky-500 cursor-pointer shrink-0"
+                                className="w-4 h-4 rounded accent-[#0077d9] cursor-pointer shrink-0"
                               />
                               <img
                                 src={resolveCoverImageUrl(it.thumbnail, it.platform || batchMeta.platform || 'article', 'admin')}
                                 alt={it.title}
                                 loading="lazy"
                                 decoding="async"
-                                className="w-16 h-12 rounded-lg object-cover bg-slate-800 shrink-0"
+                                className="gc-admin-thumb w-16 h-12 rounded-lg object-cover shrink-0"
                                 onError={(e) =>
                                   handleImageError(
                                     e,
@@ -2188,17 +2406,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               />
                               <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-xs font-bold text-slate-100 line-clamp-1">{it.title}</span>
+                                  <span className="text-xs font-bold gc-admin-text line-clamp-1">{it.title}</span>
                                   {it.alreadyExists && (
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-600/30 text-emerald-300 border border-emerald-500/40">
+                                    <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                                       قبلاً در سایت ثبت شده
                                     </span>
                                   )}
                                 </div>
                                 {it.description && (
-                                  <p className="text-[11px] text-slate-400 line-clamp-1">{it.description}</p>
+                                  <p className="text-[11px] gc-admin-muted line-clamp-1">{it.description}</p>
                                 )}
-                                <div className="flex items-center gap-3 text-[10px] text-slate-400 font-mono">
+                                <div className="flex items-center gap-3 text-[10px] gc-admin-muted font-mono">
                                   <span>{it.publishedAt || 'جدید'}</span>
                                   {it.readingOrWatchTime && <span>• {it.readingOrWatchTime}</span>}
                                   <span className="truncate max-w-xs dir-ltr">{it.url}</span>
@@ -2211,7 +2429,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
-                              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white shrink-0"
+                              className="gc-admin-subtle-btn p-2 rounded-lg shrink-0"
                               title="باز کردن در منبع"
                             >
                               <ExternalLink className="w-4 h-4" />
@@ -2222,20 +2440,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
 
                     {/* 10-per-page Pagination Controls */}
-                    <div className="pt-3 border-t border-slate-700 flex items-center justify-between gap-3">
+                    <div className="pt-3 border-t gc-admin-divider flex items-center justify-between gap-3">
                       <button
                         type="button"
                         id="btn-batch-prev-page"
                         disabled={isFetchingBatch || batchPage <= 1}
                         onClick={() => handleFetchBatchPage(Math.max(1, batchPage - 1))}
-                        className="btn-batch-prev-page px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        className="btn-batch-prev-page gc-admin-subtle-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                       >
                         <ChevronRight className="w-4 h-4" />
                         <span>صفحه قبلی</span>
                       </button>
 
-                      <span className="text-xs font-bold text-slate-300">
-                        صفحه <span className="font-mono text-white px-1.5">{batchPage}</span> (لیست ۱۰ تایی)
+                      <span className="text-xs font-bold gc-admin-muted">
+                        صفحه <span className="font-mono gc-admin-text px-1.5">{batchPage}</span> (لیست ۱۰ تایی)
                       </span>
 
                       <button
@@ -2243,7 +2461,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="btn-batch-next-page"
                         disabled={isFetchingBatch || !batchMeta.hasMore}
                         onClick={() => handleFetchBatchPage(batchPage + 1)}
-                        className="btn-batch-next-page px-4 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer shadow"
+                        className="btn-batch-next-page gc-admin-primary-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                       >
                         <span>{isFetchingBatch ? 'در حال بارگذاری...' : 'صفحه بعدی (۱۰ مورد بعدی)'}</span>
                         <ChevronLeft className="w-4 h-4" />
@@ -2257,14 +2475,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 3. User Management & Direct Publishing Tab */}
             {activeTab === 'users' && (
               <div className="space-y-5">
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-slate-800/80 p-3.5 rounded-2xl border border-slate-700/80 shadow-md">
+                <div className="gc-admin-toolbar flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl">
                   <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
                     <button
                       onClick={() => setUserFilter('all')}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         userFilter === 'all'
-                          ? 'bg-[#0077d9] text-white shadow-sm font-bold'
-                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                          ? 'gc-admin-primary-btn font-bold'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       همه کاربران ({usersList.length})
@@ -2273,19 +2491,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       onClick={() => setUserFilter('auto_approved')}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
                         userFilter === 'auto_approved'
-                          ? 'bg-emerald-600 text-white shadow-sm font-bold'
-                          : 'bg-slate-800 text-slate-200 hover:text-white'
+                          ? 'gc-admin-primary-btn font-bold'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
-                      <UserCheck className="w-3.5 h-3.5 text-white" />
+                      <UserCheck className="w-3.5 h-3.5" />
                       انتشار مستقیم ({autoApprovedUsersCount})
                     </button>
                     <button
                       onClick={() => setUserFilter('need_approval')}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         userFilter === 'need_approval'
-                          ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                          : 'bg-slate-800 text-slate-200 hover:text-white'
+                          ? 'gc-admin-primary-btn font-bold'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       نیازمند تایید ({needApprovalUsersCount})
@@ -2294,8 +2512,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       onClick={() => setUserFilter('admins')}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
                         userFilter === 'admins'
-                          ? 'bg-amber-600 text-slate-950 font-bold shadow-sm'
-                          : 'bg-slate-800 text-slate-300 hover:text-white'
+                          ? 'gc-admin-primary-btn font-bold'
+                          : 'gc-admin-subtle-btn'
                       }`}
                     >
                       مدیران سیستم ({usersList.filter((u) => u.isAdmin).length})
@@ -2303,7 +2521,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
 
                   <div className="relative w-full sm:w-64">
-                    <Search className="w-3.5 h-3.5 absolute right-3 top-3 text-slate-400" />
+                    <Search className="w-3.5 h-3.5 absolute right-3 top-3 gc-admin-muted" />
                     <input
                       type="text"
                       id="userSearchInput"
@@ -2311,21 +2529,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
                       placeholder="جستجو بر اساس نام، نام کاربری یا ایمیل..."
-                      className="w-full pr-8 pl-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      className="gc-admin-input w-full pr-8 pl-3 py-2 rounded-xl border text-xs focus:outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md flex items-center gap-3 text-xs text-slate-200">
-                  <Sparkles className="w-4 h-4 text-white shrink-0" />
-                  <span>
-                    <strong>نکته مهم:</strong> کاربرانی که سوییچ <em>«انتشار مستقیم (بدون تایید)»</em> برای آن‌ها فعال باشد، محتوای اشتراک‌گذاری‌شده‌شان بلافاصله و بدون نیاز به تایید ادمین روی سایت قرار می‌گیرد.
+                <div className="gc-admin-notice p-3.5 rounded-2xl flex items-center gap-3 text-xs">
+                  <Sparkles className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                  <span className="gc-admin-muted">
+                    <strong className="gc-admin-text">نکته مهم:</strong> کاربرانی که سوییچ <em>«انتشار مستقیم (بدون تایید)»</em> برای آن‌ها فعال باشد، محتوای اشتراک‌گذاری‌شده‌شان بلافاصله و بدون نیاز به تایید ادمین روی سایت قرار می‌گیرد.
                   </span>
                 </div>
 
                 <div className="space-y-3">
                   {filteredUsers.length === 0 ? (
-                    <div className="text-center py-12 text-slate-300 bg-slate-800/80 rounded-2xl border border-slate-700/80 shadow-md text-xs font-medium">
+                    <div className="gc-admin-card text-center py-12 gc-admin-muted rounded-2xl text-xs font-medium">
                       هیچ کاربری با این مشخصات یافت نشد.
                     </div>
                   ) : (
@@ -2335,7 +2553,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       return (
                         <div
                           key={u.uid}
-                          className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md hover:border-slate-600 transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                          className="gc-admin-card p-4 rounded-2xl transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
                         >
                           <div className="flex items-center gap-3.5">
                             <img
@@ -2343,56 +2561,50 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               alt={u.displayName}
                               loading="lazy"
                               decoding="async"
-                              className="w-12 h-12 rounded-2xl object-cover ring-2 ring-slate-700 shadow-md"
+                              className="gc-admin-thumb w-12 h-12 rounded-2xl object-cover shrink-0"
                               onError={(e) => handleImageError(e, getPlatformFallbackImage('avatar'), 'avatar')}
                             />
                             <div className="space-y-1">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <h5 className="text-sm font-bold text-slate-100">
+                                <h5 className="text-sm font-bold gc-admin-text">
                                   {u.displayName}
                                 </h5>
-                                <span className="text-[11px] font-mono text-white bg-[#0077d9] px-2 py-0.5 rounded-md dir-ltr font-bold">
+                                <span className="gc-admin-badge-accent text-[11px] font-mono px-2 py-0.5 rounded-md dir-ltr font-bold">
                                   @{u.username}
                                 </span>
                                 {u.isAdmin && (
-                                  <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500 text-slate-950 flex items-center gap-1">
-                                    <Crown className="w-3 h-3 text-slate-950" />
+                                  <span className="gc-admin-badge-accent text-[10px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                                    <Crown className="w-3 h-3" />
                                     مدیر ارشد
                                   </span>
                                 )}
                                 <span
-                                  className={`text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 border dir-ltr ${
-                                    userRep.netScore > 0
-                                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                      : userRep.netScore < 0
-                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                                        : 'bg-slate-900 text-slate-300 border-slate-700'
-                                  }`}
+                                  className="gc-admin-meta-badge text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1 dir-ltr"
                                   title={`امتیاز کل کاربر از ${userRep.totalContents} محتوای فعال (${userRep.totalLikes} لایک منهای ${userRep.totalDislikes} دیس‌لایک)`}
                                 >
-                                  <Award className="w-3 h-3 text-amber-400" />
+                                  <Award className="w-3 h-3 gc-admin-accent-text" />
                                   {userRep.netScore > 0 ? `+${userRep.netScore}` : userRep.netScore}
                                 </span>
-                                <span className="text-[10px] text-slate-300 bg-slate-900 px-2 py-0.5 rounded-md border border-slate-700">
+                                <span className="gc-admin-meta-badge text-[10px] px-2 py-0.5 rounded-md">
                                   {userRep.totalContents} محتوا
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-3 text-xs text-slate-300 flex-wrap">
+                              <div className="flex items-center gap-3 text-xs gc-admin-muted flex-wrap">
                                 <span className="font-mono dir-ltr">{u.email}</span>
                                 <span>• عضویت: {u.joinedAt || 'عضو جدید'}</span>
-                                {u.role && <span className="text-white">({u.role})</span>}
+                                {u.role && <span className="gc-admin-text">({u.role})</span>}
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-3 mr-auto sm:mr-0 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-800">
+                          <div className="flex items-center gap-3 mr-auto sm:mr-0 w-full sm:w-auto justify-between sm:justify-end border-t sm:border-t-0 pt-2 sm:pt-0 gc-admin-divider">
                             <div className="text-right">
-                              <span className="text-[11px] block font-bold text-slate-200">
+                              <span className="text-[11px] block font-bold gc-admin-text">
                                 وضعیت تایید محتوا:
                               </span>
                               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md inline-block ${
-                                isDirectPublishing ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-slate-950'
+                                isDirectPublishing ? 'gc-admin-badge-accent' : 'gc-admin-meta-badge'
                               }`}>
                                 {isDirectPublishing ? '✓ انتشار مستقیم و آزاد' : '⏳ نیازمند بررسی ادمین'}
                               </span>
@@ -2405,10 +2617,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   autoApproveContent: !u.autoApproveContent
                                 });
                               }}
-                              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer shadow-sm ${
+                              className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition active:scale-95 cursor-pointer ${
                                 u.autoApproveContent
-                                  ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                                  : 'bg-slate-700 hover:bg-slate-600 text-white border border-slate-600'
+                                  ? 'gc-admin-primary-btn'
+                                  : 'gc-admin-subtle-btn'
                               }`}
                               title={
                                 u.autoApproveContent
@@ -2418,12 +2630,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             >
                               {u.autoApproveContent ? (
                                 <>
-                                  <CheckCircle2 className="w-4 h-4 text-white" />
+                                  <CheckCircle2 className="w-4 h-4" />
                                   <span>بدون نیاز به تایید</span>
                                 </>
                               ) : (
                                 <>
-                                  <Clock className="w-4 h-4 text-white" />
+                                  <Clock className="w-4 h-4" />
                                   <span>نیازمند تایید</span>
                                 </>
                               )}
@@ -2440,67 +2652,67 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 4. Database & Backups Tab */}
             {activeTab === 'database' && (
               <div className="space-y-6 max-w-4xl mx-auto">
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center gap-3 border-b border-slate-700 pb-3">
-                    <div className="p-2.5 rounded-xl bg-cyan-600 text-white shadow-md">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
+                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
                       <Database className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+                      <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
                         وضعیت پایداری دیتابیس و همگام‌سازی دوگانه
-                        <span className="bg-emerald-600 text-white text-[10px] px-2 py-0.5 rounded-full font-bold">JSON + Firestore</span>
+                        <span className="gc-admin-badge-accent text-[10px] px-2 py-0.5 rounded-full font-bold">JSON + Firestore</span>
                       </h4>
-                      <p className="text-xs text-slate-300">ذخیره‌سازی هم‌زمان داده‌ها روی دیسک سرور و لایه ابری</p>
+                      <p className="text-xs gc-admin-muted">ذخیره‌سازی هم‌زمان داده‌ها روی دیسک سرور و لایه ابری</p>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750">
-                      <span className="text-[11px] text-slate-400 block mb-1">حجم دیتابیس</span>
-                      <span className="text-lg font-mono font-bold text-slate-100">{dbStats?.fileSizeFormatted || '...'}</span>
+                    <div className="gc-admin-inset p-3.5 rounded-xl">
+                      <span className="text-[11px] gc-admin-muted block mb-1">حجم دیتابیس</span>
+                      <span className="text-lg font-mono font-bold gc-admin-text">{dbStats?.fileSizeFormatted || '...'}</span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750">
-                      <span className="text-[11px] text-slate-400 block mb-1">کل پست‌ها</span>
-                      <span className="text-xl font-mono font-bold text-slate-100">{dbStats?.contentsCount ?? contents.length}</span>
+                    <div className="gc-admin-inset p-3.5 rounded-xl">
+                      <span className="text-[11px] gc-admin-muted block mb-1">کل پست‌ها</span>
+                      <span className="text-xl font-mono font-bold gc-admin-text">{dbStats?.contentsCount ?? contents.length}</span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750">
-                      <span className="text-[11px] text-slate-400 block mb-1">بک‌آپ‌های محلی</span>
-                      <span className="text-xl font-mono font-bold text-[#0077d9]">{dbStats?.backupFilesCount ?? 0}</span>
+                    <div className="gc-admin-inset p-3.5 rounded-xl">
+                      <span className="text-[11px] gc-admin-muted block mb-1">بک‌آپ‌های محلی</span>
+                      <span className="text-xl font-mono font-bold gc-admin-accent-text">{dbStats?.backupFilesCount ?? 0}</span>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-750">
-                      <span className="text-[11px] text-slate-400 block mb-1">حفاظت بازیابی</span>
-                      <span className="text-xs font-bold text-emerald-400 block mt-1">✓ فعال</span>
+                    <div className="gc-admin-inset p-3.5 rounded-xl">
+                      <span className="text-[11px] gc-admin-muted block mb-1">حفاظت بازیابی</span>
+                      <span className="text-xs font-bold gc-admin-accent-text block mt-1">✓ فعال</span>
                     </div>
                   </div>
                 </div>
 
                 {/* PostgreSQL Migration Card */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-sky-600 text-white shadow-md">
+                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
                         <Database className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
                           پایگاه داده PostgreSQL
                           <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                            diagnosticReport?.postgres?.connected ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-slate-950'
+                            diagnosticReport?.postgres?.connected ? 'gc-admin-badge-accent' : 'gc-admin-meta-badge'
                           }`}>
                             {diagnosticReport?.postgres?.connected ? 'PostgreSQL فعال' : 'حالت JSON Store'}
                           </span>
                         </h4>
-                        <p className="text-xs text-slate-300">همگام‌سازی و انتقال به ساختار رابطه‌ای سرور</p>
+                        <p className="text-xs gc-admin-muted">همگام‌سازی و انتقال به ساختار رابطه‌ای سرور</p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="gc-admin-inset p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <span className="text-xs font-bold text-slate-200 block">
+                      <span className="text-xs font-bold gc-admin-text block">
                         {diagnosticReport?.postgres?.connected ? '✓ متصل به PostgreSQL' : 'آماده اتصال به DATABASE_URL'}
                       </span>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] gc-admin-muted">
                         {diagnosticReport?.postgres?.connected
                           ? `پینگ: ${diagnosticReport.postgres.pingMs}ms`
                           : 'داده‌ها در حال حاضر از JSON Store و Cloud تامین می‌شوند.'}
@@ -2511,36 +2723,44 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       type="button"
                       onClick={handleMigrateToPostgres}
                       disabled={isMigratingPostgres}
-                      className="px-4 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center gap-2 transition cursor-pointer shadow-md active:scale-95 shrink-0"
+                      className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95 shrink-0"
                     >
                       <RefreshCw className={`w-4 h-4 ${isMigratingPostgres ? 'animate-spin' : ''}`} />
                       {isMigratingPostgres ? 'در حال همگام‌سازی...' : 'مهاجرت به PostgreSQL'}
                     </button>
                   </div>
+
+                  {postgresMigrationMessage && (
+                    <div className={`p-3 rounded-xl text-xs font-bold ${
+                      postgresMigrationMessage.success ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                    }`}>
+                      {postgresMigrationMessage.text}
+                    </div>
+                  )}
                 </div>
 
                 {/* Google Drive Backup Card */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-blue-600 text-white shadow-md">
+                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
                         <Cloud className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-100">
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text">
                           پشتیبان‌گیری خودکار Google Drive
                         </h4>
-                        <p className="text-xs text-slate-300">ارسال فایل‌های اسنپ‌شات دیتابیس به درایو ادمین</p>
+                        <p className="text-xs gc-admin-muted">ارسال فایل‌های اسنپ‌شات دیتابیس به درایو ادمین</p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  <div className="gc-admin-inset p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                     <div className="space-y-1">
-                      <span className="text-xs font-bold text-slate-200 block">
+                      <span className="text-xs font-bold gc-admin-text block">
                         {driveUser ? `متصل به ${driveUser.email}` : 'عدم اتصال به گوگل درایو'}
                       </span>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] gc-admin-muted">
                         {lastDriveUploadTime ? `آخرین آپلود: ${lastDriveUploadTime}` : 'آماده اتصال'}
                       </p>
                     </div>
@@ -2550,7 +2770,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         type="button"
                         onClick={handleConnectDrive}
                         disabled={isConnectingDrive}
-                        className="px-4 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center gap-2 transition cursor-pointer shadow-md active:scale-95 shrink-0"
+                        className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95 shrink-0"
                       >
                         <Cloud className="w-4 h-4" />
                         اتصال به Google Drive
@@ -2560,44 +2780,52 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         type="button"
                         onClick={handleUploadDriveNow}
                         disabled={isUploadingDrive}
-                        className="px-4 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center gap-2 transition cursor-pointer shadow-md active:scale-95 shrink-0"
+                        className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95 shrink-0"
                       >
                         <CloudUpload className="w-4 h-4" />
                         ارسال آنی به درایو
                       </button>
                     )}
                   </div>
+
+                  {driveSyncMessage && (
+                    <div className={`p-3 rounded-xl text-xs font-bold ${
+                      driveSyncMessage.success ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                    }`}>
+                      {driveSyncMessage.text}
+                    </div>
+                  )}
                 </div>
 
                 {/* Import & Export Backups */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 space-y-3 flex flex-col justify-between">
+                    <div className="gc-admin-inset p-4 rounded-xl space-y-3 flex flex-col justify-between">
                       <div>
-                        <h5 className="text-xs font-bold text-slate-100 flex items-center gap-1.5 mb-1">
-                          <Download className="w-4 h-4 text-[#0077d9]" />
+                        <h5 className="text-xs font-bold gc-admin-text flex items-center gap-1.5 mb-1">
+                          <Download className="w-4 h-4 gc-admin-accent-text" />
                           دانلود نسخه کامل دیتابیس
                         </h5>
-                        <p className="text-[11px] text-slate-400">فایل جامع JSON کلیه محتواها و کاربران</p>
+                        <p className="text-[11px] gc-admin-muted">فایل جامع JSON کلیه محتواها و کاربران</p>
                       </div>
                       <button
                         type="button"
                         onClick={handleExportBackup}
                         disabled={isExportingDb}
-                        className="px-4 py-2 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md active:scale-95 w-full"
+                        className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer active:scale-95 w-full"
                       >
                         <Download className="w-4 h-4" />
                         دانلود JSON
                       </button>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 space-y-3 flex flex-col justify-between">
+                    <div className="gc-admin-inset p-4 rounded-xl space-y-3 flex flex-col justify-between">
                       <div>
-                        <h5 className="text-xs font-bold text-slate-100 flex items-center gap-1.5 mb-1">
-                          <Upload className="w-4 h-4 text-cyan-400" />
+                        <h5 className="text-xs font-bold gc-admin-text flex items-center gap-1.5 mb-1">
+                          <Upload className="w-4 h-4 gc-admin-accent-text" />
                           بازیابی از فایل پشتیبان
                         </h5>
-                        <p className="text-[11px] text-slate-400">آپلود فایل JSON قبلی جهت بازسازی سریع</p>
+                        <p className="text-[11px] gc-admin-muted">آپلود فایل JSON قبلی جهت بازسازی سریع</p>
                       </div>
                       <div>
                         <input
@@ -2610,7 +2838,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         />
                         <label
                           htmlFor="backupFileInput"
-                          className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shadow-md active:scale-95 w-full btn-restore-json-backup"
+                          className="gc-admin-subtle-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer active:scale-95 w-full btn-restore-json-backup"
                         >
                           <Upload className="w-4 h-4" />
                           انتخاب و آپلود JSON
@@ -2618,6 +2846,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       </div>
                     </div>
                   </div>
+
+                  {importMessage && (
+                    <div className={`p-3 rounded-xl text-xs font-bold ${
+                      importMessage.success ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                    }`}>
+                      {importMessage.text}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2625,17 +2861,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 5. Diagnostic Tab */}
             {activeTab === 'diagnostic' && (
               <div className="space-y-6 max-w-4xl mx-auto">
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-700 pb-3">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b gc-admin-divider pb-3">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-md">
+                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
                         <ShieldCheck className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                        <h4 className="text-base font-bold gc-admin-text flex items-center gap-2">
                           پایش خودکار سلامت سرور و سیستم
                         </h4>
-                        <p className="text-xs text-slate-300">بررسی سلامت دیتابیس، کش، CDN و سطل زباله</p>
+                        <p className="text-xs gc-admin-muted">بررسی سلامت دیتابیس، کش، CDN و سطل زباله</p>
                       </div>
                     </div>
 
@@ -2643,7 +2879,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       type="button"
                       onClick={handleRunFullSystemCheck}
                       disabled={isCheckingDiagnostic}
-                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 transition cursor-pointer shadow-md active:scale-95 shrink-0"
+                      className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95 shrink-0"
                     >
                       <RefreshCw className={`w-4 h-4 ${isCheckingDiagnostic ? 'animate-spin' : ''}`} />
                       اجرای چک‌آپ کامل
@@ -2651,10 +2887,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
 
                   {fullDiagReport && (
-                    <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 space-y-3">
+                    <div className="gc-admin-inset p-4 rounded-xl space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-slate-100">امتیاز سلامت سیستم:</span>
-                        <span className="text-xl font-bold font-mono text-emerald-400">
+                        <span className="text-sm font-bold gc-admin-text">امتیاز سلامت سیستم:</span>
+                        <span className="text-xl font-bold font-mono gc-admin-accent-text">
                           {fullDiagReport.healthScore ?? 100}%
                         </span>
                       </div>
@@ -2665,17 +2901,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 {/* 5-Stage Instagram Pipeline Debugger */}
                 <InstagramPipelineDebugger />
 
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-2">
-                    <h5 className="text-xs font-bold text-slate-100 flex items-center gap-2">
-                      <Inbox className="w-4 h-4 text-rose-400" />
+                <div className="gc-admin-card p-5 rounded-2xl space-y-3">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-2">
+                    <h5 className="text-xs font-bold gc-admin-text flex items-center gap-2">
+                      <Inbox className="w-4 h-4 gc-admin-accent-text" />
                       لاگ‌های زنده سیستم ({systemLogsList.length})
                     </h5>
                     <button
                       type="button"
                       onClick={handleClearLogs}
                       disabled={systemLogsList.length === 0}
-                      className="text-xs text-rose-400 hover:underline cursor-pointer"
+                      className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-xs cursor-pointer disabled:opacity-40"
                     >
                       پاکسازی
                     </button>
@@ -2683,10 +2919,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                   <div className="max-h-60 overflow-y-auto space-y-2 font-mono text-[11px]">
                     {systemLogsList.length === 0 ? (
-                      <div className="text-center py-6 text-slate-400 font-sans text-xs">هیچ خطایی ثبت نشده است.</div>
+                      <div className="text-center py-6 gc-admin-muted font-sans text-xs">هیچ خطایی ثبت نشده است.</div>
                     ) : (
                       systemLogsList.map((log) => (
-                        <div key={log.id} className="p-2 rounded-lg bg-slate-900 border border-slate-750 text-slate-300">
+                        <div key={log.id} className="gc-admin-code-box p-2 rounded-lg">
                           [{log.level?.toUpperCase()}] {log.message}
                         </div>
                       ))
@@ -2706,25 +2942,25 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 6. Settings Tab */}
             {activeTab === 'settings' && (
               <div className="max-w-2xl mx-auto space-y-6">
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center gap-3 border-b border-slate-700 pb-3">
-                    <div className="p-2.5 rounded-xl bg-[#0077d9] text-white shadow-md">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
+                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
                       <Settings className="w-6 h-6" />
                     </div>
                     <div>
-                      <h4 className="text-sm sm:text-base font-bold text-slate-100">
+                      <h4 className="text-sm sm:text-base font-bold gc-admin-text">
                         تنظیمات نظارت و انتشار محتوا
                       </h4>
-                      <p className="text-xs text-slate-300">کنترل پیش‌فرض نحوه تایید و انتشار پست‌های کاربران</p>
+                      <p className="text-xs gc-admin-muted">کنترل پیش‌فرض نحوه تایید و انتشار پست‌های کاربران</p>
                     </div>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 flex items-center justify-between gap-4">
+                  <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
                     <div>
-                      <span className="text-xs sm:text-sm font-bold text-slate-100 block">
+                      <span className="text-xs sm:text-sm font-bold gc-admin-text block">
                         فعال‌سازی تأیید محتوا پیش از انتشار عمومی
                       </span>
-                      <p className="text-[11px] text-slate-300 mt-0.5">
+                      <p className="text-[11px] gc-admin-muted mt-0.5">
                         در صورت فعال بودن، پست‌های کاربران عادی پس از بررسی ادمین در سایت قرار می‌گیرند.
                       </p>
                     </div>
@@ -2735,20 +2971,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         ...siteSettings,
                         requireContentApproval: !siteSettings.requireContentApproval
                       })}
-                      className={`p-1 text-2xl transition cursor-pointer ${
-                        siteSettings.requireContentApproval ? 'text-amber-500' : 'text-slate-500'
+                      className={`p-1 text-2xl transition cursor-pointer shrink-0 ${
+                        siteSettings.requireContentApproval ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
                       }`}
                     >
                       {siteSettings.requireContentApproval ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
                     </button>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-750 flex items-center justify-between gap-4">
+                  <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
                     <div>
-                      <span className="text-xs sm:text-sm font-bold text-slate-100 block">
+                      <span className="text-xs sm:text-sm font-bold gc-admin-text block">
                         امکان افزودن پست و کانال تلگرام
                       </span>
-                      <p className="text-[11px] text-slate-300 mt-0.5">
+                      <p className="text-[11px] gc-admin-muted mt-0.5">
                         فعال‌سازی ثبت لینک‌های پست تلگرام و دریافت مستقیم متن، تصویر یا ویدیوی آن توسط کاربران
                       </p>
                     </div>
@@ -2760,8 +2996,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         ...siteSettings,
                         allowTelegram: !(siteSettings.allowTelegram ?? true)
                       })}
-                      className={`btn-toggle-allow-telegram p-1 text-2xl transition cursor-pointer ${
-                        (siteSettings.allowTelegram ?? true) ? 'text-sky-400' : 'text-slate-500'
+                      className={`btn-toggle-allow-telegram p-1 text-2xl transition cursor-pointer shrink-0 ${
+                        (siteSettings.allowTelegram ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
                       }`}
                     >
                       {(siteSettings.allowTelegram ?? true) ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
@@ -2770,24 +3006,24 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
 
                 {/* Composio Settings Card inside Settings Tab */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-gradient-to-tr from-amber-500 to-rose-600 text-slate-950 shadow-md">
-                        <Instagram className="w-6 h-6 text-slate-950" />
+                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
+                        <Instagram className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2">
                           اتصال و تنظیمات Composio.dev اینستاگرام
                         </h4>
-                        <p className="text-xs text-slate-300">مدیریت کلید API و همگام‌سازی پست‌های اکانت @esmaeelgray</p>
+                        <p className="text-xs gc-admin-muted">مدیریت کلید API و همگام‌سازی پست‌های اکانت @esmaeelgray</p>
                       </div>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => setActiveTab('composio')}
-                      className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 transition shadow cursor-pointer"
+                      className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0"
                     >
                       <span>مدیریت کامل Composio ←</span>
                     </button>
@@ -2795,23 +3031,23 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                   <div className="space-y-3">
                     <div className="space-y-1">
-                      <label className="text-xs font-bold text-slate-200 block">کلید API پلتفرم Composio:</label>
+                      <label className="text-xs font-bold gc-admin-muted block">کلید API پلتفرم Composio:</label>
                       <input
                         type="password"
                         value={composioApiKey}
                         onChange={(e) => setComposioApiKey(e.target.value)}
                         placeholder="Composio API Key"
-                        className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
+                        className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
                       />
                     </div>
 
                     <div className="flex items-center justify-between pt-1">
-                      <span className="text-xs font-bold text-slate-300">اکانت هدف: <span className="text-amber-400 font-mono">@esmaeelgray</span></span>
+                      <span className="text-xs font-bold gc-admin-muted">اکانت هدف: <span className="gc-admin-accent-text font-mono">@esmaeelgray</span></span>
                       <button
                         type="button"
                         onClick={handleSaveComposioSettings}
                         disabled={isSavingComposio}
-                        className="px-4 py-2 bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs rounded-xl transition cursor-pointer"
+                        className="gc-admin-primary-btn px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
                       >
                         {isSavingComposio ? 'در حال ذخیره...' : 'ذخیره کلید API'}
                       </button>
@@ -2819,99 +3055,297 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </div>
 
-                {/* Apify API Configuration Card */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                {/* Apify API Configuration Card (Multi-Token Failover Pool) */}
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-orange-600 text-white shadow-md">
+                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
                         <Zap className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
-                          تنظیمات Apify API Token & Actor
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
+                          <span>تنظیمات Apify API Token & Actor</span>
+                          <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[11px] font-bold">
+                            {apifyTokens.filter((t) => t.enabled !== false && t.status !== 'exhausted' && t.status !== 'invalid').length} فعال از {apifyTokens.length}
+                          </span>
                         </h4>
-                        <p className="text-xs text-slate-300">اتصال خودکار استخراج‌کننده اینستاگرام برای دریافت عکس‌ها، ریلزها و اسلایدها</p>
+                        <p className="text-xs gc-admin-muted">
+                          امکان افزودن چندین API؛ در زمان پایان اعتبار هرکدام، سیستم خودکار از API بعدی استفاده می‌کند
+                        </p>
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      onClick={handleTestApify}
-                      disabled={isTestingApify}
-                      className="px-3.5 py-2 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 text-slate-950 font-bold text-xs rounded-xl flex items-center gap-1.5 transition shadow cursor-pointer"
+                      onClick={handleTestAllApifyTokens}
+                      disabled={testingTokenId !== null || apifyTokens.length === 0}
+                      className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isTestingApify ? 'animate-spin' : ''}`} />
-                      <span>{isTestingApify ? 'در حال تست...' : 'تست اتصال Apify'}</span>
+                      <RefreshCw className={`w-3.5 h-3.5 ${testingTokenId === 'ALL' ? 'animate-spin' : ''}`} />
+                      <span>{testingTokenId === 'ALL' ? 'در حال بررسی...' : 'تست همه API ها'}</span>
                     </button>
                   </div>
 
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-200 block">توکن Apify API Token:</label>
-                        <input
-                          type="password"
-                          id="apify-api-token-input"
-                          value={apifyToken}
-                          onChange={(e) => setApifyToken(e.target.value)}
-                          placeholder="apify_api_..."
-                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-[#0077d9]"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-200 block">شناسه اکتور Apify Actor ID:</label>
-                        <input
-                          type="text"
-                          id="apify-actor-id-input"
-                          value={apifyActor}
-                          onChange={(e) => setApifyActor(e.target.value)}
-                          placeholder="apify~instagram-scraper"
-                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-[#0077d9]"
-                        />
-                      </div>
+                  {/* Global Actor ID */}
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold gc-admin-muted block">شناسه اکتور پیش‌فرض Apify Actor ID:</label>
+                    <input
+                      type="text"
+                      id="apify-actor-id-input"
+                      value={apifyActor}
+                      onChange={(e) => setApifyActor(e.target.value)}
+                      placeholder="apify~instagram-scraper"
+                      className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                    />
+                  </div>
+
+                  {/* Existing Apify API Tokens List */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold gc-admin-muted flex items-center gap-1.5">
+                        <Key className="w-3.5 h-3.5" />
+                        <span>لیست کلیدهای API به ترتیب اولویت اجرا:</span>
+                      </span>
                     </div>
 
-                    {apifyTestResult && (
-                      <div className={`p-3 rounded-xl border text-xs font-bold flex flex-col gap-1 ${
-                        apifyTestResult.ok
-                          ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                          : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
-                      }`}>
-                        <span>{apifyTestResult.message}</span>
-                        {apifyTestResult.details && <span className="text-[11px] font-mono text-slate-300">{apifyTestResult.details}</span>}
+                    {apifyTokens.length === 0 ? (
+                      <div className="gc-admin-inset p-4 rounded-xl text-center text-xs gc-admin-muted">
+                        هنوز هیچ کلید Apify API ثبت نشده است. از بخش زیر اولین API خود را اضافه کنید.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {apifyTokens.map((entry, idx) => {
+                          const isRevealed = Boolean(revealedApifyIds[entry.id]);
+                          const isEnabled = entry.enabled !== false;
+                          const isThisTesting = testingTokenId === entry.id;
+
+                          const statusBadge = (() => {
+                            if (!isEnabled) {
+                              return (
+                                <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                  غیرفعال
+                                </span>
+                              );
+                            }
+                            if (entry.status === 'active') {
+                              return (
+                                <span className="gc-badge-success px-2 py-0.5 rounded-md text-[10px]">
+                                  فعال
+                                </span>
+                              );
+                            }
+                            if (entry.status === 'exhausted') {
+                              return (
+                                <span className="gc-badge-warning px-2 py-0.5 rounded-md text-[10px]">
+                                  پایان اعتبار
+                                </span>
+                              );
+                            }
+                            if (entry.status === 'invalid') {
+                              return (
+                                <span className="gc-badge-danger px-2 py-0.5 rounded-md text-[10px]">
+                                  نامعتبر
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                تست نشده
+                              </span>
+                            );
+                          })();
+
+                          return (
+                            <div
+                              key={entry.id}
+                              className={`gc-admin-inset p-3.5 rounded-xl space-y-2.5 transition ${
+                                !isEnabled ? 'opacity-60' : ''
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="gc-badge-primary px-2 py-0.5 rounded-md text-[10px] font-mono">
+                                    #{idx + 1}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={entry.label || ''}
+                                    onChange={(e) => handleUpdateApifyTokenField(entry.id, { label: e.target.value })}
+                                    placeholder={`API ${idx + 1}`}
+                                    className="gc-admin-input border rounded-lg px-2.5 py-1 text-xs font-bold w-36 sm:w-44 outline-none"
+                                  />
+                                  {statusBadge}
+                                  {entry.username && (
+                                    <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-mono dir-ltr">
+                                      @{entry.username}
+                                    </span>
+                                  )}
+                                  {typeof entry.remainingCreditUsd === 'number' && (
+                                    <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-mono dir-ltr">
+                                      ${entry.remainingCreditUsd.toFixed(2)} باقیمانده
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMoveApifyToken(idx, -1)}
+                                    disabled={idx === 0}
+                                    title="افزایش اولویت"
+                                    className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMoveApifyToken(idx, 1)}
+                                    disabled={idx === apifyTokens.length - 1}
+                                    title="کاهش اولویت"
+                                    className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTestSingleApifyToken(entry)}
+                                    disabled={testingTokenId !== null}
+                                    className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RefreshCw className={`w-3 h-3 ${isThisTesting ? 'animate-spin' : ''}`} />
+                                    <span>تست</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleApifyTokenEnabled(entry.id)}
+                                    title={isEnabled ? 'غیرفعال کردن' : 'فعال کردن'}
+                                    className={`p-1 cursor-pointer ${isEnabled ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
+                                  >
+                                    {isEnabled ? <ToggleRight className="w-6 h-6" /> : <ToggleLeft className="w-6 h-6" />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveApifyToken(entry.id)}
+                                    title="حذف توکن"
+                                    className="btn-admin-action-delete p-1.5 rounded-lg cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type={isRevealed ? 'text' : 'password'}
+                                  id={idx === 0 ? 'apify-api-token-input' : `apify-api-token-input-${idx}`}
+                                  value={entry.token}
+                                  onChange={(e) =>
+                                    handleUpdateApifyTokenField(entry.id, {
+                                      token: e.target.value,
+                                      status: 'unknown',
+                                      lastError: undefined
+                                    })
+                                  }
+                                  placeholder="apify_api_..."
+                                  className="gc-admin-input flex-1 border rounded-xl px-3 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRevealedApifyIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                                  }
+                                  title={isRevealed ? 'مخفی کردن توکن' : 'نمایش توکن'}
+                                  className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
+                                >
+                                  {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                </button>
+                              </div>
+
+                              {entry.lastError && entry.status !== 'active' && (
+                                <p className="text-[11px] gc-admin-muted leading-relaxed">
+                                  آخرین وضعیت: {entry.lastError}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
+                  </div>
 
-                    <div className="flex items-center justify-between pt-1">
-                      {apifySaveSuccess && (
-                        <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
-                          <Check className="w-4 h-4" />
-                          تنظیمات Apify ذخیره شد.
-                        </span>
-                      )}
+                  {/* Add New Apify API Form */}
+                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-2.5 border border-dashed gc-admin-divider">
+                    <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                      <Plus className="w-4 h-4" />
+                      <span>افزودن Apify API جدید (پشتیبان / جایگزین خودکار)</span>
+                    </span>
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        type="text"
+                        id="apify-new-label-input"
+                        value={newApifyLabel}
+                        onChange={(e) => setNewApifyLabel(e.target.value)}
+                        placeholder="نام اکانت (اختیاری)"
+                        className="gc-admin-input sm:col-span-4 border rounded-xl px-3 py-2 text-xs outline-none"
+                      />
+                      <input
+                        type="password"
+                        id="apify-new-token-input"
+                        value={newApifyToken}
+                        onChange={(e) => setNewApifyToken(e.target.value)}
+                        placeholder="توکن جدید: apify_api_..."
+                        className="gc-admin-input sm:col-span-5 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                      />
                       <button
                         type="button"
-                        onClick={handleSaveApifySettings}
-                        className="mr-auto px-4 py-2 bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs rounded-xl transition cursor-pointer"
+                        id="btn-add-apify-token"
+                        onClick={handleAddApifyToken}
+                        className="gc-admin-primary-btn sm:col-span-3 px-3 py-2 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
                       >
-                        ذخیره تنظیمات Apify
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>افزودن API</span>
                       </button>
                     </div>
+                  </div>
+
+                  {apifyTestResult && (
+                    <div className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
+                      apifyTestResult.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                    }`}>
+                      <span>{apifyTestResult.message}</span>
+                      {apifyTestResult.details && <span className="text-[11px] font-mono gc-admin-muted">{apifyTestResult.details}</span>}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-1">
+                    {apifySaveSuccess && (
+                      <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
+                        <Check className="w-4 h-4" />
+                        تنظیمات Apify ذخیره شد.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSaveApifySettings}
+                      className="gc-admin-primary-btn mr-auto px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
+                    >
+                      ذخیره تنظیمات Apify
+                    </button>
                   </div>
                 </div>
 
                 {/* PHP CDN Host Settings Card */}
-                <div className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-700 pb-3">
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
                     <div className="flex items-center gap-3">
-                      <div className="p-2.5 rounded-xl bg-cyan-600 text-white shadow-md">
+                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
                         <HardDrive className="w-6 h-6" />
                       </div>
                       <div>
-                        <h4 className="text-sm sm:text-base font-bold text-slate-100 flex items-center gap-2">
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2">
                           تنظیمات هاست اختصاصی CDN (upc.geekclub.ir)
                         </h4>
-                        <p className="text-xs text-slate-300">انتقال خودکار تصاویر و ویدیوهای دریافتی به سرور CDN اختصاصی</p>
+                        <p className="text-xs gc-admin-muted">انتقال خودکار تصاویر و ویدیوهای دریافتی به سرور CDN اختصاصی</p>
                       </div>
                     </div>
 
@@ -2919,7 +3353,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       type="button"
                       onClick={handleTestCDNHealth}
                       disabled={isTestingCdn}
-                      className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition shadow cursor-pointer"
+                      className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isTestingCdn ? 'animate-spin' : ''}`} />
                       <span>{isTestingCdn ? 'در حال تست...' : 'تست اتصال CDN'}</span>
@@ -2929,43 +3363,41 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   <div className="space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-200 block">آدرس Endpoint آپلود CDN:</label>
+                        <label className="text-xs font-bold gc-admin-muted block">آدرس Endpoint آپلود CDN:</label>
                         <input
                           type="text"
                           id="cdn-endpoint-input"
                           value={cdnEndpoint}
                           onChange={(e) => setCdnEndpoint(e.target.value)}
                           placeholder="https://upc.geekclub.ir/s1/upload.php"
-                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-[#0077d9]"
+                          className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-xs font-bold text-slate-200 block">توکن امنیتی (X-Api-Token):</label>
+                        <label className="text-xs font-bold gc-admin-muted block">توکن امنیتی (X-Api-Token):</label>
                         <input
                           type="password"
                           id="cdn-token-input"
                           value={cdnToken}
                           onChange={(e) => setCdnToken(e.target.value)}
                           placeholder="توکن امنیتی آپلود CDN"
-                          className="w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-[#0077d9]"
+                          className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
                         />
                       </div>
                     </div>
 
                     {cdnHealthReport && (
-                      <div className={`p-3 rounded-xl border text-xs font-bold flex flex-col gap-1 ${
-                        cdnHealthReport.ok
-                          ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                          : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                      <div className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
+                        cdnHealthReport.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
                       }`}>
                         <span>{cdnHealthReport.message}</span>
-                        {cdnHealthReport.details && <span className="text-[11px] text-slate-300 font-mono">{cdnHealthReport.details}</span>}
+                        {cdnHealthReport.details && <span className="text-[11px] gc-admin-muted font-mono">{cdnHealthReport.details}</span>}
                       </div>
                     )}
 
                     <div className="flex items-center justify-between pt-1">
                       {cdnSaveSuccess && (
-                        <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
+                        <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
                           <Check className="w-4 h-4" />
                           تنظیمات CDN ذخیره شد.
                         </span>
@@ -2973,28 +3405,28 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSaveCdnSettings}
-                        className="mr-auto px-4 py-2 bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs rounded-xl transition cursor-pointer"
+                        className="gc-admin-primary-btn mr-auto px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
                       >
                         ذخیره تنظیمات CDN
                       </button>
                     </div>
 
                     {/* PHP script code viewing and copying section */}
-                    <div className="mt-4 pt-4 border-t border-slate-700/80 space-y-3">
+                    <div className="mt-4 pt-4 border-t gc-admin-divider space-y-3">
                       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                         <div>
-                          <h5 className="text-xs sm:text-sm font-bold text-slate-200 flex items-center gap-1.5">
-                            <Code className="w-4 h-4 text-cyan-400" />
+                          <h5 className="text-xs sm:text-sm font-bold gc-admin-text flex items-center gap-1.5">
+                            <Code className="w-4 h-4 gc-admin-accent-text" />
                             محتوای کدهای فایل upload.php (برای بارگذاری روی هاست CDN در مسیر s1/upload.php)
                           </h5>
-                          <p className="text-[11px] text-slate-400">این کد را در فایل upload.php در پوشه s1 هاست خود قرار دهید و توکن امنیتی را با توکن بالا مطابقت دهید.</p>
+                          <p className="text-[11px] gc-admin-muted">این کد را در فایل upload.php در پوشه s1 هاست خود قرار دهید و توکن امنیتی را با توکن بالا مطابقت دهید.</p>
                         </div>
                         <button
                           type="button"
                           onClick={handleCopyPhpCode}
-                          className="px-3.5 py-2 bg-slate-700 hover:bg-slate-600 text-slate-100 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow shrink-0"
+                          className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0"
                         >
-                          {isPhpCodeCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-cyan-400" />}
+                          {isPhpCodeCopied ? <Check className="w-3.5 h-3.5 gc-admin-accent-text" /> : <Copy className="w-3.5 h-3.5" />}
                           <span>{isPhpCodeCopied ? 'کپی شد!' : 'کپی کل کد PHP'}</span>
                         </button>
                       </div>
@@ -3003,7 +3435,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <textarea
                           readOnly
                           value={PHP_CDN_SCRIPT_CODE}
-                          className="w-full h-52 bg-slate-950 border border-slate-700/80 text-emerald-300 font-mono text-[11px] p-3.5 rounded-xl outline-none select-all resize-y"
+                          className="gc-admin-code-box w-full h-52 border font-mono text-[11px] p-3.5 rounded-xl outline-none select-all resize-y"
                           onClick={(e) => (e.target as HTMLTextAreaElement).select()}
                         />
                       </div>
@@ -3016,26 +3448,24 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* Composio Instagram Tab */}
             {activeTab === 'composio' && (
               <div className="max-w-4xl mx-auto space-y-6">
-                <div className="p-6 rounded-2xl bg-slate-900/90 border border-slate-750 shadow-xl space-y-4">
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                <div className="gc-admin-card p-6 rounded-2xl space-y-4">
+                  <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b pb-4">
                     <div className="flex items-center gap-3.5">
-                      <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 via-rose-500 to-purple-600 p-0.5 shadow-lg shadow-rose-500/20 shrink-0">
-                        <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center">
-                          <Instagram className="w-6 h-6 text-rose-400" />
-                        </div>
+                      <div className="gc-admin-icon-accent w-12 h-12 rounded-2xl flex items-center justify-center shrink-0">
+                        <Instagram className="w-6 h-6" />
                       </div>
                       <div>
                         <div className="flex items-center gap-2 flex-wrap">
-                          <h4 className="text-base sm:text-lg font-black text-slate-100">
+                          <h4 className="text-base sm:text-lg font-black gc-admin-text">
                             اتصال اینستاگرام به وب‌سایت با Composio.dev
                           </h4>
-                          <span id="composio-status-badge" className="composio-status-badge text-[11px] font-bold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                          <span id="composio-status-badge" className="composio-status-badge gc-admin-badge-accent text-[11px] font-bold px-3 py-1 rounded-full flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-white" />
                             اتصال فعال
                           </span>
                         </div>
-                        <p className="text-xs text-slate-300 mt-1">
-                          استخراج خودکار پُست‌ها، ویدیوها و ریلزهای اکانت <strong className="text-amber-400 dir-ltr font-mono">@esmaeelgray</strong> و انتشار مستقیم تحت پروفایل ادمین سایت
+                        <p className="text-xs gc-admin-muted mt-1">
+                          استخراج خودکار پُست‌ها، ویدیوها و ریلزهای اکانت <strong className="gc-admin-accent-text dir-ltr font-mono">@esmaeelgray</strong> و انتشار مستقیم تحت پروفایل ادمین سایت
                         </p>
                       </div>
                     </div>
@@ -3046,10 +3476,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         id="composio-oauth-link-btn"
-                        className="composio-oauth-link-btn px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl flex items-center gap-2 shadow-lg transition active:scale-95 shrink-0"
+                        className="composio-oauth-link-btn gc-admin-secondary-btn px-4 py-2.5 font-bold text-xs rounded-xl flex items-center gap-2 transition active:scale-95 shrink-0"
                         title="باز کردن صفحه اتصال اکانت اینستاگرام در پنل کاربری Composio"
                       >
-                        <ExternalLink className="w-4 h-4 text-white" />
+                        <ExternalLink className="w-4 h-4" />
                         <span>ورود به پنل Composio جهت اتصال حساب ←</span>
                       </a>
 
@@ -3058,42 +3488,42 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="composio-sync-now-btn"
                         onClick={handleRunComposioSyncNow}
                         disabled={isRunningComposioSync}
-                        className="composio-sync-now-btn px-5 py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-600 hover:to-orange-700 disabled:opacity-50 text-slate-950 font-black text-xs rounded-xl flex items-center gap-2 shadow-lg transition active:scale-95 cursor-pointer shrink-0"
+                        className="composio-sync-now-btn gc-admin-primary-btn px-5 py-2.5 disabled:opacity-50 font-black text-xs rounded-xl flex items-center gap-2 transition active:scale-95 cursor-pointer shrink-0"
                       >
-                        <RefreshCw className={`w-4 h-4 text-slate-950 ${isRunningComposioSync ? 'animate-spin' : ''}`} />
+                        <RefreshCw className={`w-4 h-4 ${isRunningComposioSync ? 'animate-spin' : ''}`} />
                         <span>{isRunningComposioSync ? 'در حال همگام‌سازی...' : 'همگام‌سازی و انتشار فوری'}</span>
                       </button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-                      <span className="text-[11px] text-slate-400">حساب هدف اینستاگرام</span>
-                      <div className="text-sm font-bold text-amber-400 font-mono">@esmaeelgray</div>
+                    <div className="gc-admin-inset p-3.5 rounded-xl space-y-1">
+                      <span className="text-[11px] gc-admin-muted">حساب هدف اینستاگرام</span>
+                      <div className="text-sm font-bold gc-admin-accent-text font-mono">@esmaeelgray</div>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-                      <span className="text-[11px] text-slate-400">تعداد مطالب همگام‌شده</span>
-                      <div className="text-sm font-bold text-emerald-400 font-mono">
+                    <div className="gc-admin-inset p-3.5 rounded-xl space-y-1">
+                      <span className="text-[11px] gc-admin-muted">تعداد مطالب همگام‌شده</span>
+                      <div className="text-sm font-bold gc-admin-accent-text font-mono">
                         {composioStatus?.syncedCount || siteSettings.composioSyncedCount || 0} پست
                       </div>
                     </div>
-                    <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-                      <span className="text-[11px] text-slate-400">آخرین همگام‌سازی</span>
-                      <div className="text-xs font-bold text-slate-200">
+                    <div className="gc-admin-inset p-3.5 rounded-xl space-y-1">
+                      <span className="text-[11px] gc-admin-muted">آخرین همگام‌سازی</span>
+                      <div className="text-xs font-bold gc-admin-text">
                         {composioStatus?.lastSyncAt || siteSettings.composioLastSyncAt ? new Date(composioStatus?.lastSyncAt || siteSettings.composioLastSyncAt).toLocaleTimeString('fa-IR') : 'به زودی'}
                       </div>
                     </div>
                   </div>
 
                   {composioSyncResult && (
-                    <div className={`composio-result-box p-4 rounded-xl border text-xs font-bold flex items-center justify-between gap-3 ${
+                    <div className={`composio-result-box p-4 rounded-xl text-xs font-bold flex items-center justify-between gap-3 ${
                       composioSyncResult.success
-                        ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                        : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                        ? 'gc-admin-notice-accent'
+                        : 'gc-admin-notice'
                     }`}>
                       <span>{composioSyncResult.message}</span>
                       {composioSyncResult.count !== undefined && composioSyncResult.count > 0 && (
-                        <span className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black">
+                        <span className="gc-admin-badge-accent px-2.5 py-1 rounded-lg font-black">
                           +{composioSyncResult.count} پست جدید منتشر شد
                         </span>
                       )}
@@ -3101,15 +3531,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
-                <div className="p-6 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-5">
-                  <div className="flex items-center gap-2.5 border-b border-slate-700/80 pb-3">
-                    <Settings className="w-5 h-5 text-[#0077d9]" />
-                    <h5 className="text-sm font-bold text-slate-100">تنظیمات کلید API و اتصال Composio.dev</h5>
+                <div className="gc-admin-card p-6 rounded-2xl space-y-5">
+                  <div className="gc-admin-divider flex items-center gap-2.5 border-b pb-3">
+                    <Settings className="w-5 h-5 gc-admin-accent-text" />
+                    <h5 className="text-sm font-bold gc-admin-text">تنظیمات کلید API و اتصال Composio.dev</h5>
                   </div>
 
                   <div className="space-y-4">
                     <div className="space-y-1.5">
-                      <label className="text-xs font-bold text-slate-200 block">
+                      <label className="text-xs font-bold gc-admin-text block">
                         کلید API اختصاصی Composio (Composio API Key):
                       </label>
                       <input
@@ -3118,20 +3548,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         value={composioApiKey}
                         onChange={(e) => setComposioApiKey(e.target.value)}
                         placeholder="اختیاری - کلید API پلتفرم composio.dev را وارد کنید"
-                        className="composio-api-key-input w-full bg-slate-900 border border-slate-700 text-slate-100 rounded-xl px-3.5 py-2.5 text-xs font-mono focus:ring-2 focus:ring-[#0077d9] outline-none"
+                        className="composio-api-key-input gc-admin-input w-full border rounded-xl px-3.5 py-2.5 text-xs font-mono outline-none"
                       />
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] gc-admin-muted">
                         در صورت پر بودن، اکشن‌های پلتفرم Composio مستقیم فراخوانی می‌شوند. سرور از موتور چندلایه‌ای پشتیبان نیز جهت تضمین استخراج محتوای اینستاگرام استفاده می‌کند.
                       </p>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-700/80">
+                    <div className="gc-admin-divider grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t">
                       <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-200 block">
+                        <label className="text-xs font-bold gc-admin-text block">
                           اکانت دریافت‌کننده دایرکت متصل به پروژه (گیرنده):
                         </label>
                         <div className="flex items-center dir-ltr">
-                          <span className="px-3 py-2.5 bg-slate-900 border border-r-0 border-slate-700 text-amber-400 rounded-l-xl text-xs font-mono font-bold">
+                          <span className="gc-admin-input-addon px-3 py-2.5 border border-r-0 rounded-l-xl text-xs font-mono font-bold">
                             @
                           </span>
                           <input
@@ -3140,17 +3570,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             value={composioBotAccount}
                             onChange={(e) => setComposioBotAccount(e.target.value)}
                             placeholder="geekclub.ir__"
-                            className="composio-bot-account-input w-full bg-slate-900 border border-slate-700 text-amber-400 font-bold rounded-r-xl px-3.5 py-2.5 text-xs font-mono focus:ring-2 focus:ring-[#0077d9] outline-none"
+                            className="composio-bot-account-input gc-admin-input w-full border font-bold rounded-r-xl px-3.5 py-2.5 text-xs font-mono outline-none"
                           />
                         </div>
                       </div>
 
                       <div className="space-y-1.5">
-                        <label className="text-xs font-bold text-slate-200 block">
+                        <label className="text-xs font-bold gc-admin-text block">
                           اکانت ارسال‌کننده مجاز محتوا (فرستنده دایرکت):
                         </label>
                         <div className="flex items-center dir-ltr">
-                          <span className="px-3 py-2.5 bg-slate-900 border border-r-0 border-slate-700 text-rose-400 rounded-l-xl text-xs font-mono font-bold">
+                          <span className="gc-admin-input-addon px-3 py-2.5 border border-r-0 rounded-l-xl text-xs font-mono font-bold">
                             @
                           </span>
                           <input
@@ -3159,20 +3589,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             value={composioSenderAccount}
                             onChange={(e) => setComposioSenderAccount(e.target.value)}
                             placeholder="esmaeelgray"
-                            className="composio-sender-account-input w-full bg-slate-900 border border-slate-700 text-rose-400 font-bold rounded-r-xl px-3.5 py-2.5 text-xs font-mono focus:ring-2 focus:ring-[#0077d9] outline-none"
+                            className="composio-sender-account-input gc-admin-input w-full border font-bold rounded-r-xl px-3.5 py-2.5 text-xs font-mono outline-none"
                           />
                         </div>
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-slate-950/80 border border-amber-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="gc-admin-inset p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                       <div>
-                        <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                          <MessageSquare className="w-4 h-4 text-rose-400" />
+                        <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                          <MessageSquare className="w-4 h-4 gc-admin-accent-text" />
                           پردازش و انتشار مستقیم پیام‌های دایرکت
                         </span>
-                        <p className="text-[11px] text-slate-300 mt-0.5">
-                          هر زمان با اکانت <strong className="text-amber-400 font-mono">@{composioSenderAccount}</strong> محتوایی را به دایرکت اکانت <strong className="text-amber-400 font-mono">@{composioBotAccount}</strong> ارسال کردید، با کلیک بر روی این دکمه یا از طریق وب‌هوک لحظه‌ای، در سایت منتشر می‌شود.
+                        <p className="text-[11px] gc-admin-muted mt-0.5">
+                          هر زمان با اکانت <strong className="gc-admin-accent-text font-mono">@{composioSenderAccount}</strong> محتوایی را به دایرکت اکانت <strong className="gc-admin-accent-text font-mono">@{composioBotAccount}</strong> ارسال کردید، با کلیک بر روی این دکمه یا از طریق وب‌هوک لحظه‌ای، در سایت منتشر می‌شود.
                         </p>
                       </div>
 
@@ -3181,7 +3611,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="composio-sync-dms-btn"
                         onClick={handleRunComposioDMSyncNow}
                         disabled={isRunningDMSync}
-                        className="composio-sync-dms-btn px-4 py-2.5 bg-gradient-to-r from-rose-500 to-purple-600 hover:from-rose-600 hover:to-purple-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-2 shadow transition active:scale-95 cursor-pointer shrink-0"
+                        className="composio-sync-dms-btn gc-admin-primary-btn px-4 py-2.5 disabled:opacity-50 font-bold text-xs rounded-xl flex items-center gap-2 transition active:scale-95 cursor-pointer shrink-0"
                       >
                         <RefreshCw className={`w-4 h-4 ${isRunningDMSync ? 'animate-spin' : ''}`} />
                         <span>{isRunningDMSync ? 'در حال بررسی دایرکت...' : 'استخراج دایرکت‌های جدید'}</span>
@@ -3189,8 +3619,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
 
                     {/* Direct URL Input for instant DM link publishing */}
-                    <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-750 space-y-2">
-                      <label className="text-xs font-bold text-slate-200 block">
+                    <div className="gc-admin-inset p-4 rounded-xl space-y-2">
+                      <label className="text-xs font-bold gc-admin-text block">
                         ثبت و انتشار فوری لینک پست/ریلز ارسال‌شده در دایرکت:
                       </label>
                       <div className="flex flex-col sm:flex-row items-center gap-2">
@@ -3200,27 +3630,27 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           value={composioDirectUrl}
                           onChange={(e) => setComposioDirectUrl(e.target.value)}
                           placeholder="https://www.instagram.com/reel/... یا https://www.instagram.com/p/..."
-                          className="composio-direct-url-input flex-1 w-full bg-slate-950 border border-slate-700 text-amber-300 rounded-xl px-3.5 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-[#0077d9]"
+                          className="composio-direct-url-input gc-admin-input flex-1 w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
                         />
                         <button
                           type="button"
                           id="composio-publish-direct-btn"
                           onClick={handlePublishDirectUrl}
                           disabled={isPublishingDirect || !composioDirectUrl.trim()}
-                          className="composio-publish-direct-btn px-4 py-2 bg-[#0077d9] hover:bg-[#0062b3] disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+                          className="composio-publish-direct-btn gc-admin-primary-btn px-4 py-2 disabled:opacity-50 font-bold text-xs rounded-xl flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
                         >
-                          <Send className="w-3.5 h-3.5 text-white" />
+                          <Send className="w-3.5 h-3.5" />
                           <span>{isPublishingDirect ? 'در حال انتشار...' : 'انتشار مستقیم در سایت'}</span>
                         </button>
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-750 flex items-center justify-between gap-4">
+                    <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
                       <div>
-                        <span className="text-xs font-bold text-slate-100 block">
+                        <span className="text-xs font-bold gc-admin-text block">
                           فعال‌سازی همگام‌سازی خودکار و پس‌زمینه
                         </span>
-                        <p className="text-[11px] text-slate-300 mt-0.5">
+                        <p className="text-[11px] gc-admin-muted mt-0.5">
                           بررسی دوره‌ای سرور برای استخراج و انتشار پست‌های جدید اکانت @{composioSenderAccount} به محض ارسال دایرکت
                         </p>
                       </div>
@@ -3230,7 +3660,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="composio-sync-toggle"
                         onClick={() => setComposioAutoSync(!composioAutoSync)}
                         className={`composio-sync-toggle p-1 text-2xl transition cursor-pointer ${
-                          composioAutoSync ? 'text-amber-500' : 'text-slate-500'
+                          composioAutoSync ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
                         }`}
                       >
                         {composioAutoSync ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
@@ -3238,16 +3668,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
 
                     {/* Webhook Configuration & Auto-Registration Card */}
-                    <div id="composio-webhook-card" className="composio-webhook-card p-5 rounded-xl bg-slate-950/90 border border-slate-750 space-y-3.5">
-                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                    <div id="composio-webhook-card" className="composio-webhook-card gc-admin-inset p-5 rounded-xl space-y-3.5">
+                      <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b pb-3">
                         <div>
                           <div className="flex items-center gap-2">
-                            <h6 className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                              <Zap className="w-4 h-4 text-amber-400" />
+                            <h6 className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                              <Zap className="w-4 h-4 gc-admin-accent-text" />
                               آدرس وب‌هوک اختصاصی دریافت پیام‌های دایرکت (Webhook Callback URL)
                             </h6>
                           </div>
-                          <p className="text-[11px] text-slate-300 mt-0.5">
+                          <p className="text-[11px] gc-admin-muted mt-0.5">
                             ارسال لحظه‌ای رویدادهای دایرکت از Composio به سرور سایت جهت انتشار فوری
                           </p>
                         </div>
@@ -3257,16 +3687,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="composio-register-webhook-btn"
                           onClick={handleRegisterComposioWebhook}
                           disabled={isRegisteringWebhook}
-                          className="composio-register-webhook-btn px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-2 shadow transition active:scale-95 cursor-pointer shrink-0"
+                          className="composio-register-webhook-btn gc-admin-primary-btn px-4 py-2 disabled:opacity-50 font-bold text-xs rounded-xl flex items-center gap-2 transition active:scale-95 cursor-pointer shrink-0"
                           title="ثبت خودکار وب‌هوک در API پلتفرم Composio"
                         >
-                          <Zap className={`w-3.5 h-3.5 text-white ${isRegisteringWebhook ? 'animate-bounce' : ''}`} />
+                          <Zap className={`w-3.5 h-3.5 ${isRegisteringWebhook ? 'animate-bounce' : ''}`} />
                           <span>{isRegisteringWebhook ? 'در حال ثبت در API...' : 'ثبت و فعال‌سازی خودکار وب‌هوک'}</span>
                         </button>
                       </div>
 
-                      <div id="composio-callback-url-box" className="composio-callback-url-box flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-900 border border-slate-800">
-                        <code className="text-xs font-mono text-emerald-400 font-bold dir-ltr break-all px-2">
+                      <div id="composio-callback-url-box" className="composio-callback-url-box gc-admin-code-box flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 p-2.5 rounded-xl">
+                        <code className="text-xs font-mono gc-admin-accent-text font-bold dir-ltr break-all px-2">
                           https://geekclub.ir/api/composio/webhook
                         </code>
 
@@ -3278,16 +3708,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             setCopiedWebhookUrl(true);
                             setTimeout(() => setCopiedWebhookUrl(false), 2000);
                           }}
-                          className="composio-copy-webhook-url-btn px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0"
+                          className="composio-copy-webhook-url-btn gc-admin-subtle-btn px-3 py-1.5 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition active:scale-95 shrink-0"
                         >
                           {copiedWebhookUrl ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
-                              <span className="text-emerald-400">کپی شد</span>
+                              <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                              <span className="gc-admin-accent-text">کپی شد</span>
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3.5 h-3.5 text-slate-300" />
+                              <Copy className="w-3.5 h-3.5" />
                               <span>کپی آدرس وب‌هوک</span>
                             </>
                           )}
@@ -3295,37 +3725,37 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       </div>
 
                       {webhookRegisterMsg && (
-                        <div className={`p-3 rounded-xl border text-xs font-bold ${
+                        <div className={`p-3 rounded-xl text-xs font-bold ${
                           webhookRegisterMsg.success
-                            ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-300'
-                            : 'bg-rose-950/40 border-rose-500/40 text-rose-300'
+                            ? 'gc-admin-notice-accent'
+                            : 'gc-admin-notice'
                         }`}>
                           {webhookRegisterMsg.text}
                         </div>
                       )}
 
-                      <div className="text-[11px] text-slate-400 space-y-1 pt-1">
-                        <p>💡 <strong>راهنمای ثبت دستی در داشبورد Composio:</strong></p>
-                        <ol className="list-decimal list-inside space-y-0.5 text-slate-300 pr-1">
-                          <li>وارد داشبورد Composio شده و به بخش <strong>Triggers</strong> بروید.</li>
-                          <li>اپلیکیشن <strong>Instagram</strong> و اکانت متصل <strong className="text-amber-400 font-mono">@{composioBotAccount}</strong> را انتخاب کنید.</li>
-                          <li>تریگر <strong>New Direct Message</strong> را انتخاب کرده و آدرس <strong>Webhook URL</strong> فوق را جای‌گذاری کنید.</li>
+                      <div className="text-[11px] gc-admin-muted space-y-1 pt-1">
+                        <p>💡 <strong className="gc-admin-text">راهنمای ثبت دستی در داشبورد Composio:</strong></p>
+                        <ol className="list-decimal list-inside space-y-0.5 gc-admin-muted pr-1">
+                          <li>وارد داشبورد Composio شده و به بخش <strong className="gc-admin-text">Triggers</strong> بروید.</li>
+                          <li>اپلیکیشن <strong className="gc-admin-text">Instagram</strong> و اکانت متصل <strong className="gc-admin-accent-text font-mono">@{composioBotAccount}</strong> را انتخاب کنید.</li>
+                          <li>تریگر <strong className="gc-admin-text">New Direct Message</strong> را انتخاب کرده و آدرس <strong className="gc-admin-text">Webhook URL</strong> فوق را جای‌گذاری کنید.</li>
                         </ol>
                       </div>
                     </div>
 
                     {/* Composio Instagram Direct DM Debugger Card */}
-                    <div id="composio-debug-card" className="composio-debug-card p-6 rounded-2xl bg-slate-950/95 border border-amber-500/40 shadow-2xl space-y-5">
-                      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                    <div id="composio-debug-card" className="composio-debug-card gc-admin-inset p-6 rounded-2xl space-y-5">
+                      <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b pb-4">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center shrink-0">
-                            <Bug className="w-5 h-5 text-amber-400" />
+                          <div className="gc-admin-icon-surface w-10 h-10 rounded-xl flex items-center justify-center shrink-0">
+                            <Bug className="w-5 h-5 gc-admin-accent-text" />
                           </div>
                           <div>
-                            <h5 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                            <h5 className="text-sm font-bold gc-admin-text flex items-center gap-2">
                               بخش عیب‌یابی موقت و تست دسترسی دایرکت‌ها (Composio Debugger)
                             </h5>
-                            <p className="text-[11px] text-slate-400 mt-0.5">
+                            <p className="text-[11px] gc-admin-muted mt-0.5">
                               ارزیابی زنده اتصال API، استعلام سلامت وب‌هوک و نمایش آخرین لینک‌های استخراج‌شده از دایرکت
                             </p>
                           </div>
@@ -3337,7 +3767,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             id="composio-clear-debug-logs-btn"
                             onClick={() => setComposioDebugData(null)}
                             disabled={!composioDebugData}
-                            className="composio-clear-debug-logs-btn px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 font-bold text-xs rounded-xl transition active:scale-95 cursor-pointer"
+                            className="composio-clear-debug-logs-btn gc-admin-subtle-btn px-3 py-2 disabled:opacity-40 font-bold text-xs rounded-xl transition active:scale-95 cursor-pointer"
                           >
                             پاکسازی گزارش
                           </button>
@@ -3347,7 +3777,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             id="composio-debug-test-btn"
                             onClick={handleRunComposioDebug}
                             disabled={isRunningComposioDebug}
-                            className="composio-debug-test-btn px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 disabled:opacity-50 text-slate-950 font-black text-xs rounded-xl flex items-center gap-2 shadow-lg transition active:scale-95 cursor-pointer"
+                            className="composio-debug-test-btn gc-admin-primary-btn px-4 py-2 disabled:opacity-50 font-black text-xs rounded-xl flex items-center gap-2 transition active:scale-95 cursor-pointer"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${isRunningComposioDebug ? 'animate-spin' : ''}`} />
                             <span>{isRunningComposioDebug ? 'در حال تست اتصال...' : 'تست هوشمند اتصال و دریافت دایرکت‌ها'}</span>
@@ -3357,25 +3787,25 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                       {/* Debug Status Badges */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="composio-debug-status-badge p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-                          <span className="text-xs text-slate-400 font-medium">کلید API کامپوزیو:</span>
+                        <div className="composio-debug-status-badge gc-admin-code-box p-3 rounded-xl flex items-center justify-between">
+                          <span className="text-xs gc-admin-muted font-medium">کلید API کامپوزیو:</span>
                           <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                            composioApiKey ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                            composioApiKey ? 'gc-admin-badge-accent' : 'gc-admin-meta-badge'
                           }`}>
                             {composioApiKey ? 'تنظیم شده' : 'ثبت نشده'}
                           </span>
                         </div>
 
-                        <div className="composio-debug-status-badge p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-                          <span className="text-xs text-slate-400 font-medium">لینک‌های دایرکت دریافت‌شده:</span>
-                          <span className="text-xs font-bold font-mono text-amber-400 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30">
+                        <div className="composio-debug-status-badge gc-admin-code-box p-3 rounded-xl flex items-center justify-between">
+                          <span className="text-xs gc-admin-muted font-medium">لینک‌های دایرکت دریافت‌شده:</span>
+                          <span className="gc-admin-badge-accent text-xs font-bold font-mono px-2 py-0.5 rounded-full">
                             {composioDebugData ? composioDebugData.totalReceivedDms : (contents.filter(c => Array.isArray(c.tags) && c.tags.includes('دایرکت')).length)} لینک
                           </span>
                         </div>
 
-                        <div className="composio-debug-status-badge p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-                          <span className="text-xs text-slate-400 font-medium">آدرس Callback وب‌هوک:</span>
-                          <span className="text-[11px] font-mono text-emerald-400 truncate max-w-[140px]" title="https://geekclub.ir/api/composio/webhook">
+                        <div className="composio-debug-status-badge gc-admin-code-box p-3 rounded-xl flex items-center justify-between">
+                          <span className="text-xs gc-admin-muted font-medium">آدرس Callback وب‌هوک:</span>
+                          <span className="text-[11px] font-mono gc-admin-accent-text truncate max-w-[140px]" title="https://geekclub.ir/api/composio/webhook">
                             /api/composio/webhook
                           </span>
                         </div>
@@ -3384,27 +3814,27 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       {/* Received Instagram DM Links List */}
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                            <ExternalLink className="w-3.5 h-3.5 text-amber-400" />
+                          <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                            <ExternalLink className="w-3.5 h-3.5 gc-admin-accent-text" />
                             فهرست لینک‌های استخراج و ثبت شده اخیر از دایرکت:
                           </span>
-                          <span className="text-[11px] text-slate-400">
-                            فرستنده: <strong className="text-rose-400 font-mono">@{composioSenderAccount}</strong> → گیرنده: <strong className="text-amber-400 font-mono">@{composioBotAccount}</strong>
+                          <span className="text-[11px] gc-admin-muted">
+                            فرستنده: <strong className="gc-admin-accent-text font-mono">@{composioSenderAccount}</strong> → گیرنده: <strong className="gc-admin-accent-text font-mono">@{composioBotAccount}</strong>
                           </span>
                         </div>
 
-                        <div id="composio-debug-links-list" className="composio-debug-links-list max-h-48 overflow-y-auto space-y-2 p-3 rounded-xl bg-slate-900 border border-slate-800">
+                        <div id="composio-debug-links-list" className="composio-debug-links-list gc-admin-code-box max-h-48 overflow-y-auto space-y-2 p-3 rounded-xl">
                           {(() => {
                             const list = composioDebugData?.receivedLinks || (contents.filter(c => (Array.isArray(c.tags) && c.tags.includes('دایرکت')) || (typeof c.id === 'string' && c.id.includes('composio-dm'))));
                             if (!list || list.length === 0) {
                               return (
-                                <div className="text-center py-6 text-xs text-slate-400">
+                                <div className="text-center py-6 text-xs gc-admin-muted">
                                   هنوز هیچ پیامی حاوی لینک اینستاگرام به دایرکت ارسال یا استخراج نشده است.
                                 </div>
                               );
                             }
                             return list.map((item: any) => (
-                              <div key={item.id} className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-3 text-xs">
+                              <div key={item.id} className="gc-admin-inset p-2.5 rounded-lg flex items-center justify-between gap-3 text-xs">
                                 <div className="flex items-center gap-2.5 overflow-hidden">
                                   {item.thumbnail && (
                                     <img
@@ -3412,20 +3842,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                       alt=""
                                       loading="lazy"
                                       decoding="async"
-                                      className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-800"
+                                      className="gc-admin-thumb w-9 h-9 rounded-lg object-cover shrink-0"
                                       onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram'), 'instagram')}
                                     />
                                   )}
                                   <div className="truncate">
-                                    <h6 className="font-bold text-slate-200 truncate">{item.title}</h6>
-                                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-[11px] text-amber-400 hover:underline font-mono truncate block dir-ltr">
+                                    <h6 className="font-bold gc-admin-text truncate">{item.title}</h6>
+                                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="text-[11px] gc-admin-accent-text hover:underline font-mono truncate block dir-ltr">
                                       {item.url}
                                     </a>
                                   </div>
                                 </div>
-                                <div className="text-[10px] text-slate-400 shrink-0 text-left">
+                                <div className="text-[10px] gc-admin-muted shrink-0 text-left">
                                   <div>{item.publishedAt || 'ثبت شده'}</div>
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold">تایید شده</span>
+                                  <span className="gc-admin-badge-accent px-1.5 py-0.5 rounded font-bold inline-block mt-0.5">تایید شده</span>
                                 </div>
                               </div>
                             ));
@@ -3436,16 +3866,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       {/* Debugger Diagnostic Logs Viewer */}
                       {composioDebugData?.logs && (
                         <div className="space-y-2 pt-1">
-                          <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                            <Terminal className="w-3.5 h-3.5 text-amber-400" />
+                          <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                            <Terminal className="w-3.5 h-3.5 gc-admin-accent-text" />
                             گزارش زنده عیب‌یابی و پاسخ سرور (Diagnostic Terminal Logs):
                           </span>
-                          <div id="composio-debug-logs-viewer" className="composio-debug-logs-viewer p-3.5 rounded-xl bg-slate-950 border border-slate-800 font-mono text-[11px] max-h-40 overflow-y-auto space-y-1.5">
+                          <div id="composio-debug-logs-viewer" className="composio-debug-logs-viewer gc-admin-code-box p-3.5 rounded-xl font-mono text-[11px] max-h-40 overflow-y-auto space-y-1.5">
                             {composioDebugData.logs.map((log: any, idx: number) => (
                               <div key={idx} className={`flex items-start gap-2 ${
-                                log.level === 'error' ? 'text-rose-400' : log.level === 'warn' ? 'text-amber-300' : log.level === 'success' ? 'text-emerald-400' : 'text-slate-300'
+                                log.level === 'success'
+                                  ? 'gc-admin-accent-text'
+                                  : log.level === 'error' || log.level === 'warn'
+                                  ? 'gc-admin-text font-bold'
+                                  : 'gc-admin-text'
                               }`}>
-                                <span className="text-slate-400 shrink-0">[{log.time}]</span>
+                                <span className="gc-admin-muted shrink-0">[{log.time}]</span>
                                 <span>{log.message}</span>
                               </div>
                             ))}
@@ -3460,15 +3894,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         id="composio-connect-btn"
                         onClick={handleSaveComposioSettings}
                         disabled={isSavingComposio}
-                        className="composio-connect-btn px-5 py-2.5 bg-[#0077d9] hover:bg-[#0062b3] disabled:opacity-50 text-white font-bold text-xs rounded-xl flex items-center gap-2 shadow-md transition active:scale-95 cursor-pointer"
+                        className="composio-connect-btn gc-admin-primary-btn px-5 py-2.5 disabled:opacity-50 font-bold text-xs rounded-xl flex items-center gap-2 transition active:scale-95 cursor-pointer"
                       >
-                        <Check className="w-4 h-4 text-white" />
+                        <Check className="w-4 h-4" />
                         <span>{isSavingComposio ? 'در حال ذخیره...' : 'ذخیره تنظیمات Composio'}</span>
                       </button>
 
                       {composioSaveMsg && (
                         <span className={`text-xs font-bold px-3 py-1.5 rounded-lg ${
-                          composioSaveMsg.success ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
+                          composioSaveMsg.success ? 'gc-admin-notice-accent' : 'gc-admin-notice'
                         }`}>
                           {composioSaveMsg.text}
                         </span>
@@ -3482,12 +3916,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 7. Feedback Tab */}
             {activeTab === 'feedback' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between text-xs text-slate-300">
+                <div className="flex items-center justify-between text-xs gc-admin-muted">
                   <span>پیام‌های دریافتی ({feedbackList.length})</span>
                   <select
                     value={feedbackStatusFilter}
                     onChange={(e) => setFeedbackStatusFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-200 text-xs"
+                    className="gc-admin-input px-2.5 py-1.5 rounded-xl border text-xs outline-none"
                   >
                     <option value="all">همه وضعیت‌ها</option>
                     <option value="pending">در انتظار بررسی</option>
@@ -3498,26 +3932,26 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
                 <div className="space-y-3">
                   {filteredFeedback.length === 0 ? (
-                    <div className="text-center py-12 text-slate-300 bg-slate-800/80 rounded-2xl border border-slate-700/80 shadow-md text-xs font-medium">
+                    <div className="gc-admin-card text-center py-12 gc-admin-muted rounded-2xl text-xs font-medium">
                       هیچ پیامی ثبت نشده است.
                     </div>
                   ) : (
                     filteredFeedback.map((fb) => (
-                      <div key={fb.id} className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-3">
+                      <div key={fb.id} className="gc-admin-card p-4 rounded-2xl space-y-3">
                         <div className="flex items-start justify-between gap-3">
                           <div>
                             <div className="flex items-center gap-2">
-                              <h5 className="text-sm font-bold text-slate-100">{fb.title}</h5>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0077d9] text-white">
+                              <h5 className="text-sm font-bold gc-admin-text">{fb.title}</h5>
+                              <span className="gc-admin-badge-accent text-[10px] font-bold px-2 py-0.5 rounded-full">
                                 {fb.type === 'suggestion' ? 'پیشنهاد' : fb.type === 'critique' ? 'انتقاد' : 'گزارش'}
                               </span>
                             </div>
-                            <div className="text-[11px] text-slate-300 mt-1">
+                            <div className="text-[11px] gc-admin-muted mt-1">
                               ارسال از: {fb.senderName} • {fb.createdAt}
                             </div>
                           </div>
                         </div>
-                        <p className="p-3 rounded-xl bg-slate-900/80 border border-slate-750 text-xs text-slate-200 leading-relaxed whitespace-pre-line">
+                        <p className="gc-admin-inset p-3 rounded-xl text-xs gc-admin-text leading-relaxed whitespace-pre-line">
                           {fb.message}
                         </p>
                       </div>
@@ -3530,44 +3964,44 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 8. Broadcast Tab */}
             {activeTab === 'broadcast' && (
               <div className="max-w-xl mx-auto space-y-4">
-                <div className="p-4 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md text-xs text-slate-300 leading-relaxed">
+                <div className="gc-admin-card p-4 rounded-2xl text-xs gc-admin-muted leading-relaxed">
                   این پیام به عنوان اعلان رسمی مدیریت مستقیماً در این‌باکس کاربران قرار خواهد گرفت.
                 </div>
 
                 {broadcastSent ? (
-                  <div className="p-8 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md text-center space-y-2">
-                    <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                    <h4 className="font-bold text-slate-100 text-sm">پیام با موفقیت ارسال شد!</h4>
+                  <div className="gc-admin-card p-8 rounded-2xl text-center space-y-2">
+                    <CheckCircle2 className="w-8 h-8 gc-admin-accent-text mx-auto" />
+                    <h4 className="font-bold gc-admin-text text-sm">پیام با موفقیت ارسال شد!</h4>
                   </div>
                 ) : (
-                  <form onSubmit={handleSendBroadcast} className="p-5 rounded-2xl bg-slate-800/80 border border-slate-700/80 shadow-md space-y-4">
+                  <form onSubmit={handleSendBroadcast} className="gc-admin-card p-5 rounded-2xl space-y-4">
                     <div>
-                      <label className="block text-xs font-bold text-slate-200 mb-1.5">موضوع پیام *</label>
+                      <label className="block text-xs font-bold gc-admin-text mb-1.5">موضوع پیام *</label>
                       <input
                         type="text"
                         required
                         value={msgSubject}
                         onChange={(e) => setMsgSubject(e.target.value)}
                         placeholder="عنوان پیام..."
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border text-xs focus:outline-none"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-200 mb-1.5">متن پیام *</label>
+                      <label className="block text-xs font-bold gc-admin-text mb-1.5">متن پیام *</label>
                       <textarea
                         rows={5}
                         required
                         value={msgContent}
                         onChange={(e) => setMsgContent(e.target.value)}
                         placeholder="متن پیام رسمی..."
-                        className="w-full p-3.5 rounded-xl bg-slate-900 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none leading-relaxed"
+                        className="gc-admin-input w-full p-3.5 rounded-xl border text-xs focus:outline-none resize-none leading-relaxed"
                       />
                     </div>
 
                     <button
                       type="submit"
-                      className="w-full py-2.5 rounded-xl bg-[#0077d9] hover:bg-[#0062b3] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md transition cursor-pointer active:scale-95"
+                      className="gc-admin-primary-btn w-full py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer active:scale-95"
                     >
                       <Send className="w-4 h-4" />
                       ارسال اعلان به کاربران
@@ -3586,21 +4020,21 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     {adminEditingItem && (
       <div
         id="admin-edit-content-dialog"
-        className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5 bg-slate-950/90 backdrop-blur-md animate-in fade-in duration-150"
+        className="gc-admin-modal-backdrop fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5 backdrop-blur-md animate-in fade-in duration-150"
         onClick={() => !isSavingAdminEdit && setAdminEditingItem(null)}
       >
         <div
-          className="gc-admin-edit-modal w-full max-w-2xl bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
+          className="gc-admin-edit-modal w-full max-w-2xl rounded-3xl flex flex-col max-h-[90vh] overflow-hidden"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="gc-admin-portal-header px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+          <div className="gc-admin-portal-header gc-admin-divider px-5 py-4 border-b flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="gc-admin-icon-surface w-9 h-9 rounded-xl flex items-center justify-center shrink-0">
                 <UserCog className="w-4 h-4" />
               </div>
               <div>
-                <h4 className="text-sm font-black text-slate-100">ویرایش جزییات و انتقال مالکیت محتوا</h4>
-                <p className="text-[11px] text-slate-400 truncate max-w-xs sm:max-w-md">{adminEditingItem.title}</p>
+                <h4 className="text-sm font-black gc-admin-text">ویرایش جزییات و انتقال مالکیت محتوا</h4>
+                <p className="text-[11px] gc-admin-muted truncate max-w-xs sm:max-w-md">{adminEditingItem.title}</p>
               </div>
             </div>
             <button
@@ -3616,14 +4050,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
           <form onSubmit={handleSaveAdminEdit} className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
             {adminEditError && (
-              <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-300 font-bold">
+              <div className="gc-admin-notice p-3 rounded-xl font-bold">
                 {adminEditError}
               </div>
             )}
 
             {/* Ownership Transfer Card */}
-            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-2">
-              <label className="block font-bold text-amber-300 flex items-center gap-1.5">
+            <div className="gc-admin-card-highlight p-3.5 rounded-2xl space-y-2">
+              <label className="block font-bold gc-admin-accent-text flex items-center gap-1.5">
                 <UserCog className="w-4 h-4" />
                 انتقال مالکیت محتوا به کاربر دیگر:
               </label>
@@ -3631,40 +4065,40 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 id="adminEditOwnerTransferSelect"
                 value={adminEditOwnerUid}
                 onChange={(e) => setAdminEditOwnerUid(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-amber-500/40 text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none"
               >
                 <option value="">حفظ مالک فعلی ({adminEditingItem.sharedBy?.name || adminEditingItem.author.name})</option>
-                {usersList.map((u) => (
+                {uniqueUsersList.map((u) => (
                   <option key={u.uid} value={u.uid}>
                     {u.displayName} (@{u.username}) — {u.email}
                   </option>
                 ))}
               </select>
-              <p className="text-[11px] text-slate-300">
+              <p className="text-[11px] gc-admin-muted">
                 با انتخاب کاربر جدید، این محتوا و تمام امتیازات لایک و دیس‌لایک آن به حساب آن کاربر منتقل می‌شود.
               </p>
             </div>
 
             <div>
-              <label className="block font-bold text-slate-200 mb-1.5">عنوان محتوا *</label>
+              <label className="block font-bold gc-admin-text mb-1.5">عنوان محتوا *</label>
               <input
                 type="text"
                 id="adminEditTitleInput"
                 required
                 value={adminEditTitle}
                 onChange={(e) => setAdminEditTitle(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none"
               />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">پلتفرم</label>
+                <label className="block font-bold gc-admin-text mb-1.5">پلتفرم</label>
                 <select
                   id="adminEditPlatformSelect"
                   value={adminEditPlatform}
                   onChange={(e) => setAdminEditPlatform(e.target.value as Platform)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                  className="gc-admin-input w-full px-3 py-2.5 rounded-xl border focus:outline-none"
                 >
                   <option value="youtube">یوتیوب</option>
                   <option value="instagram">اینستاگرام</option>
@@ -3675,12 +4109,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
 
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">دسته‌بندی موضوعی</label>
+                <label className="block font-bold gc-admin-text mb-1.5">دسته‌بندی موضوعی</label>
                 <select
                   id="adminEditCategorySelect"
                   value={adminEditCategory}
                   onChange={(e) => setAdminEditCategory(e.target.value as Category)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                  className="gc-admin-input w-full px-3 py-2.5 rounded-xl border focus:outline-none"
                 >
                   {SITE_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => (
                     <option key={cat.id} value={cat.id}>
@@ -3691,20 +4125,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
 
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">مدت زمان</label>
+                <label className="block font-bold gc-admin-text mb-1.5">مدت زمان</label>
                 <input
                   type="text"
                   id="adminEditDurationInput"
                   value={adminEditDuration}
                   onChange={(e) => setAdminEditDuration(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                  className="gc-admin-input w-full px-3 py-2.5 rounded-xl border focus:outline-none"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block font-bold text-slate-200 mb-1.5 flex items-center gap-1.5">
-                <Link2 className="w-3.5 h-3.5 text-[#0077d9]" />
+              <label className="block font-bold gc-admin-text mb-1.5 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 gc-admin-accent-text" />
                 لینک اصلی منبع
               </label>
               <input
@@ -3712,61 +4146,61 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 id="adminEditUrlInput"
                 value={adminEditUrl}
                 onChange={(e) => setAdminEditUrl(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 font-mono dir-ltr text-left focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border font-mono dir-ltr text-left focus:outline-none"
               />
             </div>
 
             <div>
-              <label className="block font-bold text-slate-200 mb-1.5">کپشن / توضیحات کامل</label>
+              <label className="block font-bold gc-admin-text mb-1.5">کپشن / توضیحات کامل</label>
               <textarea
                 id="adminEditDescInput"
                 rows={3}
                 value={adminEditDesc}
                 onChange={(e) => setAdminEditDesc(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9] resize-y leading-relaxed"
+                className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none resize-y leading-relaxed"
               />
             </div>
 
             {adminEditPlatform === 'article' && (
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">متن کامل مقاله</label>
+                <label className="block font-bold gc-admin-text mb-1.5">متن کامل مقاله</label>
                 <textarea
                   id="adminEditArticleContentInput"
                   rows={5}
                   value={adminEditArticleContent}
                   onChange={(e) => setAdminEditArticleContent(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9] resize-y leading-relaxed"
+                  className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none resize-y leading-relaxed"
                 />
               </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">نام منبع / کانال</label>
+                <label className="block font-bold gc-admin-text mb-1.5">نام منبع / کانال</label>
                 <input
                   type="text"
                   id="adminEditSourceNameInput"
                   value={adminEditSourceName}
                   onChange={(e) => setAdminEditSourceName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                  className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-200 mb-1.5">آیدی منبع</label>
+                <label className="block font-bold gc-admin-text mb-1.5">آیدی منبع</label>
                 <input
                   type="text"
                   id="adminEditSourceHandleInput"
                   value={adminEditSourceHandle}
                   onChange={(e) => setAdminEditSourceHandle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 font-mono dir-ltr text-left focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                  className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border font-mono dir-ltr text-left focus:outline-none"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block font-bold text-slate-200 mb-1.5 flex items-center gap-1.5">
-                <Tag className="w-3.5 h-3.5 text-[#0077d9]" />
+              <label className="block font-bold gc-admin-text mb-1.5 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 gc-admin-accent-text" />
                 برچسب‌ها (با ویرگول جدا کنید)
               </label>
               <input
@@ -3774,7 +4208,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 id="adminEditTagsInput"
                 value={adminEditTags}
                 onChange={(e) => setAdminEditTags(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0077d9]"
+                className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border focus:outline-none"
               />
             </div>
 
@@ -3786,7 +4220,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               folder="contents"
             />
 
-            <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-800">
+            <div className="gc-admin-divider pt-2 flex items-center justify-end gap-2 border-t">
               <button
                 type="button"
                 id="btn-cancel-admin-edit"

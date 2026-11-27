@@ -28,24 +28,12 @@ export const SUPER_ADMIN_USER: UserProfile = {
 };
 
 export const DEFAULT_USER: UserProfile = {
-  uid: 'admin-super-uid',
-  displayName: 'مدیر کل سیستم (3dsaz)',
-  username: 'admin',
-  email: SUPER_ADMIN_EMAIL,
-  hideEmail: false,
-  photoURL: getAuthorAvatar('مدیر کل سیستم'),
-  bio: 'مدیریت ارشد پلتفرم اشتراک‌گذاری رسانه گیک‌کلاب',
-  allowProfileComments: true,
-  joinedAt: 'مهر ۱۴۰۴',
-  isAdmin: true,
-  autoApproveContent: true,
-  role: 'super_admin',
-  hasCompletedRegistration: true
+  ...SUPER_ADMIN_USER,
+  displayName: 'مدیر کل سیستم (3dsaz)'
 };
 
 export const INITIAL_REGISTERED_USERS: UserProfile[] = [
-  SUPER_ADMIN_USER,
-  DEFAULT_USER
+  SUPER_ADMIN_USER
 ];
 
 export const DEFAULT_SITE_SETTINGS: SiteAdminSettings = {
