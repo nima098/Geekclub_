@@ -665,6 +665,41 @@ html.light {
     --tw-ring-color: transparent !important;
     padding: 0 !important;
   }
+
+  .gc-profile-stat-card-neutral {
+    background-color: #f1f5f9 !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  .gc-profile-stat-card-emerald {
+    background-color: #ecfdf5 !important;
+    border-color: #a7f3d0 !important;
+  }
+
+  .gc-profile-stat-card-emerald .text-emerald-400,
+  .gc-profile-stat-card-emerald .text-emerald-300 {
+    color: #047857 !important;
+  }
+
+  .gc-profile-stat-card-rose {
+    background-color: #fff1f2 !important;
+    border-color: #fecdd3 !important;
+  }
+
+  .gc-profile-stat-card-rose .text-rose-400,
+  .gc-profile-stat-card-rose .text-rose-300 {
+    color: #be123c !important;
+  }
+
+  .gc-profile-stat-card-amber {
+    background-color: #fffbeb !important;
+    border-color: #fde68a !important;
+  }
+
+  .gc-profile-stat-card-amber .text-amber-400,
+  .gc-profile-stat-card-amber .text-amber-300 {
+    color: #b45309 !important;
+  }
 }
 
 /* Dark mode custom variant */
@@ -1125,7 +1160,7 @@ html[data-style="daily-dev"].light .footer-style-switcher {
 
 /* Light Sidebar */
 html[data-style="daily-dev"].light .feed-right-sidebar {
-  background-color: #f9fafb !important;
+  background-color: #f5f8fc !important;
   border: 1px solid #e2e8f0 !important;
   color: #0e1217 !important;
 }
@@ -1134,6 +1169,10 @@ html[data-style="daily-dev"].light .feed-sidebar-header,
 html[data-style="daily-dev"].light .feed-sidebar-section,
 html[data-style="daily-dev"].light .feed-sidebar-footer {
   border-color: #e2e8f0 !important;
+}
+
+html.light .feed-sidebar-header > div:first-of-type {
+  background-color: #f8f5f5;
 }
 
 html[data-style="daily-dev"].light .feed-sidebar-header h3,
@@ -1166,7 +1205,7 @@ html[data-style="daily-dev"].light .feed-sidebar-viewmode > div > div {
 }
 
 /* Light Inactive Filters & Secondary Buttons */
-html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r),
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-pink-600):not(.bg-sky-600):not(.bg-emerald-600),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]),
@@ -1178,7 +1217,7 @@ html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-reset {
   color: #525866 !important;
 }
 
-html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r):hover,
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-pink-600):not(.bg-sky-600):not(.bg-emerald-600):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]):hover,
@@ -1285,7 +1324,7 @@ html[data-style="daily-dev"].light .btn-submit-username-setup,
 html[data-style="daily-dev"].light .btn-guestbook-submit,
 html[data-style="daily-dev"].light .btn-admin-enter-panel,
 html[data-style="daily-dev"].light .btn-admin-pin-submit,
-html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r),
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600),
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\],
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\],
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\],
@@ -1309,7 +1348,7 @@ html[data-style="daily-dev"].light .btn-submit-username-setup:hover:not(:disable
 html[data-style="daily-dev"].light .btn-guestbook-submit:hover:not(:disabled),
 html[data-style="daily-dev"].light .btn-admin-enter-panel:hover:not(:disabled),
 html[data-style="daily-dev"].light .btn-admin-pin-submit:hover:not(:disabled),
-html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r):hover,
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600):hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\]:hover,
@@ -1323,7 +1362,7 @@ html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-trash.bg-rose
 html[data-style="daily-dev"].light .bg-\[\#0077d9\] *,
 html[data-style="daily-dev"].light .gc-navbar-primary-btn *,
 html[data-style="daily-dev"].light .btn-daily-primary *,
-html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r) *,
+html[data-style="daily-dev"].light .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600) *,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\] *,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\] *,
 html[data-style="daily-dev"].light .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\] *,
@@ -1374,7 +1413,7 @@ html[data-style="daily-dev"]:not(.light) .footer-style-switcher {
 
 /* Dark Sidebar */
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar {
-  background-color: #15181e !important;
+  background-color: #1c1f26 !important;
   border: 1px solid #2d323c !important;
   color: #ffffff !important;
 }
@@ -1415,7 +1454,7 @@ html[data-style="daily-dev"]:not(.light) .feed-sidebar-viewmode > div > div {
 }
 
 /* Dark Inactive Filters & Secondary Buttons */
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-pink-600):not(.bg-sky-600):not(.bg-emerald-600),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]),
@@ -1427,7 +1466,7 @@ html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-reset {
   color: #a8b3cf !important;
 }
 
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-sky-600):not(.bg-emerald-600):not(.bg-gradient-to-r):hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:not(.bg-\[\#0077d9\]):not(.bg-red-600):not(.bg-rose-600):not(.bg-pink-600):not(.bg-sky-600):not(.bg-emerald-600):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort:not(.bg-\[\#0077d9\]):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode:not(.bg-\[\#0077d9\]):hover,
@@ -1534,7 +1573,7 @@ html[data-style="daily-dev"]:not(.light) .btn-submit-username-setup,
 html[data-style="daily-dev"]:not(.light) .btn-guestbook-submit,
 html[data-style="daily-dev"]:not(.light) .btn-admin-enter-panel,
 html[data-style="daily-dev"]:not(.light) .btn-admin-pin-submit,
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r),
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600),
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\],
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\],
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\],
@@ -1558,7 +1597,7 @@ html[data-style="daily-dev"]:not(.light) .btn-submit-username-setup:hover:not(:d
 html[data-style="daily-dev"]:not(.light) .btn-guestbook-submit:hover:not(:disabled),
 html[data-style="daily-dev"]:not(.light) .btn-admin-enter-panel:hover:not(:disabled),
 html[data-style="daily-dev"]:not(.light) .btn-admin-pin-submit:hover:not(:disabled),
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r):hover,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600):hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\]:hover,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\]:hover,
@@ -1572,7 +1611,7 @@ html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-trash.b
 html[data-style="daily-dev"]:not(.light) .bg-\[\#0077d9\] *,
 html[data-style="daily-dev"]:not(.light) .gc-navbar-primary-btn *,
 html[data-style="daily-dev"]:not(.light) .btn-daily-primary *,
-html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-sky-600, .bg-emerald-600, .bg-gradient-to-r) *,
+html[data-style="daily-dev"]:not(.light) .feed-right-sidebar button[id^="btn-filter-platform-"]:is(.bg-\[\#0077d9\], .bg-red-600, .bg-rose-600, .bg-pink-600, .bg-sky-600, .bg-emerald-600) *,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-category.bg-\[\#0077d9\] *,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-sort.bg-\[\#0077d9\] *,
 html[data-style="daily-dev"]:not(.light) .feed-right-sidebar .btn-filter-viewmode.bg-\[\#0077d9\] *,
@@ -1776,8 +1815,9 @@ html body :is(.admin-panel-daily, .gc-admin-shell) .admin-sidebar-nav {
   border-color: var(--gc-adm-border) !important;
 }
 
-/* Kill ALL gradients, colored rings, colored shadows & distracting pulse animations inside Admin */
-html body :is(.gc-admin-shell, .gc-admin-portal-modal, .gc-admin-help-modal, .gc-admin-edit-modal) [class*="bg-gradient-"] {
+/* Kill ALL gradients site-wide, plus colored rings, colored shadows & distracting pulse animations inside Admin */
+html body [class*="bg-gradient-"],
+html body [class*="bg-linear-"] {
   background-image: none !important;
 }
 

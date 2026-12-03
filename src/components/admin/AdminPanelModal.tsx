@@ -62,7 +62,10 @@ import {
   ArrowUp,
   ArrowDown,
   EyeOff,
-  Key
+  Key,
+  Type,
+  Rss,
+  Compass
 } from 'lucide-react';
 import { 
   signInWithGoogleDrive, 
@@ -77,6 +80,7 @@ import {
   InboxMessage, 
   SiteAdminSettings,
   ApifyApiKeyEntry,
+  FailedDownloadReport,
   Platform,
   Category,
   SITE_CATEGORIES,
@@ -88,7 +92,7 @@ import {
   handleImageError, 
   getPlatformFallbackImage 
 } from '../../utils/imageHelper';
-import { api, getAdminHeaders } from '../../services/api';
+import { api, getAdminHeaders, safeReadJsonResponse } from '../../services/api';
 import { 
   getCDNConfig, 
   saveCDNConfig, 
@@ -99,6 +103,7 @@ import {
 } from '../../services/cdnService';
 import { InstagramPipelineDebugger } from './InstagramPipelineDebugger';
 import { ImageCDNUpload } from '../common/ImageCDNUpload';
+import { AdminTypographyTab } from './AdminTypographyTab';
 
 interface AdminPanelModalProps {
   isOpen: boolean;
@@ -140,8 +145,10 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   onEditContent
 }) => {
   const [activeTab, setActiveTab] = useState<
-    'dashboard' | 'contents' | 'batch_import' | 'users' | 'database' | 'diagnostic' | 'instagram_debug' | 'feedback' | 'broadcast' | 'settings' | 'composio'
+    'dashboard' | 'contents' | 'batch_import' | 'users' | 'database' | 'diagnostic' | 'instagram_debug' | 'feedback' | 'broadcast' | 'settings' | 'typography' | 'rss' | 'composio'
   >('dashboard');
+  const [rssCopiedKey, setRssCopiedKey] = useState<string | null>(null);
+  const [rssSelectedFilter, setRssSelectedFilter] = useState<string>('all');
 
   // Composio Instagram Connection & Sync State
   const [composioApiKey, setComposioApiKey] = useState(() => siteSettings.composioApiKey || 'ck_o6j3ZmMqGcodzVON_NYQ');
@@ -266,7 +273,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           directUrl: composioDirectUrl.trim()
         })
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse(res, 'خطا در انتشار لینک');
       setComposioSyncResult({
         success: data.success,
         message: data.message || (data.success ? 'محتوا با موفقیت در سایت منتشر شد.' : 'خطا در انتشار لینک'),
@@ -465,6 +472,106 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setSystemLogsList([]);
   };
 
+  // Failed Downloads Report & Retry State
+  const [failedDownloads, setFailedDownloads] = useState<FailedDownloadReport[]>([]);
+  const [failedDownloadsSummary, setFailedDownloadsSummary] = useState<{
+    total: number;
+    failedCount: number;
+    resolvedCount: number;
+  }>({ total: 0, failedCount: 0, resolvedCount: 0 });
+  const [failedDownloadsFilter, setFailedDownloadsFilter] = useState<'all' | 'failed' | 'resolved' | 'instagram'>('all');
+  const [isLoadingFailedDownloads, setIsLoadingFailedDownloads] = useState(false);
+  const [retryingFailedIds, setRetryingFailedIds] = useState<Record<string, boolean>>({});
+  const [isRetryingAllFailed, setIsRetryingAllFailed] = useState(false);
+  const [failedRetryNotice, setFailedRetryNotice] = useState<{ success: boolean; text: string } | null>(null);
+  const [copiedFailedUrlId, setCopiedFailedUrlId] = useState<string | null>(null);
+
+  const fetchFailedDownloads = async (statusOverride?: 'all' | 'failed' | 'resolved') => {
+    setIsLoadingFailedDownloads(true);
+    try {
+      const res = await api.getFailedDownloads(statusOverride || 'all');
+      if (res.success) {
+        setFailedDownloads(res.data || []);
+        setFailedDownloadsSummary(res.summary || { total: 0, failedCount: 0, resolvedCount: 0 });
+      }
+    } catch {} finally {
+      setIsLoadingFailedDownloads(false);
+    }
+  };
+
+  const handleRetrySingleFailed = async (entry: FailedDownloadReport) => {
+    setRetryingFailedIds((prev) => ({ ...prev, [entry.id]: true }));
+    setFailedRetryNotice(null);
+    try {
+      const res = await api.retryFailedDownload(entry.id);
+      if (res.item) {
+        setFailedDownloads((prev) => prev.map((it) => (it.id === entry.id ? res.item! : it)));
+      }
+      await fetchFailedDownloads();
+      if (res.resolved && res.contentUpdated) {
+        fetchPanelContents();
+      }
+      setFailedRetryNotice({
+        success: Boolean(res.resolved),
+        text: res.resolved
+          ? `لینک با موفقیت بازیابی و دانلود شد: ${entry.url}`
+          : (res.message || 'تلاش مجدد ناموفق بود.')
+      });
+    } catch (err: any) {
+      setFailedRetryNotice({
+        success: false,
+        text: err?.message || 'خطا در تلاش مجدد دانلود'
+      });
+    } finally {
+      setRetryingFailedIds((prev) => ({ ...prev, [entry.id]: false }));
+    }
+  };
+
+  const handleRetryAllFailed = async () => {
+    setIsRetryingAllFailed(true);
+    setFailedRetryNotice(null);
+    try {
+      const res = await api.retryAllFailedDownloads();
+      if (Array.isArray(res.data)) {
+        setFailedDownloads(res.data);
+      }
+      if (res.summary) {
+        setFailedDownloadsSummary(res.summary);
+      } else {
+        await fetchFailedDownloads();
+      }
+      if ((res.succeededCount || 0) > 0) {
+        fetchPanelContents();
+      }
+      setFailedRetryNotice({
+        success: (res.succeededCount || 0) > 0 || (res.totalProcessed || 0) === 0,
+        text: res.message || `تلاش مجدد دسته‌ای انجام شد (${res.succeededCount || 0} موفق، ${res.failedCount || 0} ناموفق).`
+      });
+    } catch (err: any) {
+      setFailedRetryNotice({
+        success: false,
+        text: err?.message || 'خطا در اجرای تلاش مجدد دسته‌ای'
+      });
+    } finally {
+      setIsRetryingAllFailed(false);
+    }
+  };
+
+  const handleDeleteFailedEntry = async (id: string) => {
+    const res = await api.deleteFailedDownload(id);
+    if (res.success) {
+      await fetchFailedDownloads();
+    }
+  };
+
+  const handleClearFailedDownloads = async (scope: 'all' | 'resolved') => {
+    const res = await api.clearFailedDownloads(scope);
+    if (res.success) {
+      setFailedRetryNotice({ success: true, text: res.message || 'پاکسازی با موفقیت انجام شد.' });
+      await fetchFailedDownloads();
+    }
+  };
+
   const [panelContents, setPanelContents] = useState<ContentItem[]>(() => contents || []);
   const [isRefreshingContents, setIsRefreshingContents] = useState(false);
 
@@ -479,7 +586,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     try {
       const res = await fetch(`/api/contents?includeDeleted=true&includeArchived=true&_t=${Date.now()}`);
       if (res.ok) {
-        const json = await res.json();
+        const json = await safeReadJsonResponse(res, 'خطا در دریافت لیست محتواها');
         if (Array.isArray(json.data)) {
           setPanelContents(json.data);
           onUpdateContents?.(json.data);
@@ -505,6 +612,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       fetchPanelContents();
+      fetchFailedDownloads();
     }
 
     if (activeTab === 'contents') {
@@ -516,6 +624,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       if (!apifyDiagnosticReport) handleRunApifyDiagnostic();
       if (!fullDiagReport) handleRunFullSystemCheck();
       fetchLogs();
+      fetchFailedDownloads();
     } else if (activeTab === 'database') {
       if (!diagnosticReport) handleRunDiagnostic();
       fetchDbStats();
@@ -681,6 +790,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [batchSuccessMsg, setBatchSuccessMsg] = useState<string | null>(null);
   const [batchOwnerUid, setBatchOwnerUid] = useState<string>('');
   const [batchCategoryOverride, setBatchCategoryOverride] = useState<Category | 'auto'>('auto');
+  const [expandedBatchCaptions, setExpandedBatchCaptions] = useState<Set<string>>(new Set());
 
   const openAdminEditModal = (item: ContentItem) => {
     setAdminEditingItem(item);
@@ -999,18 +1109,62 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [apifyTestResult, setApifyTestResult] = useState<{ ok: boolean; message: string; details?: string } | null>(null);
   const [apifySaveSuccess, setApifySaveSuccess] = useState(false);
 
+  // 18+ / Age-Restricted Alternative & Complementary API States (Default: socialcrawl.dev)
+  const [enableAltApi, setEnableAltApi] = useState<boolean>(() => Boolean(siteSettings.enableAgeRestrictedAltApi));
+  const [altApiProvider, setAltApiProvider] = useState<'socialcrawl' | 'apify' | 'custom_http'>(() => {
+    const p = siteSettings.ageRestrictedAltApiProvider;
+    return p === 'apify' ? 'apify' : (p === 'custom_http' ? 'custom_http' : 'socialcrawl');
+  });
+  const [altApifyToken, setAltApifyToken] = useState(() => siteSettings.ageRestrictedAltApifyToken || '');
+  const [altApifyActorId, setAltApifyActorId] = useState(() => siteSettings.ageRestrictedAltApifyActorId || 'apify~instagram-scraper');
+  const [altSessionCookie, setAltSessionCookie] = useState(() => siteSettings.ageRestrictedAltSessionCookie || '');
+  const [altEndpointUrl, setAltEndpointUrl] = useState(
+    () => siteSettings.ageRestrictedAltEndpointUrl || 'https://www.socialcrawl.dev'
+  );
+  const [altApiKey, setAltApiKey] = useState(() => siteSettings.ageRestrictedAltApiKey || '');
+  const [altApiHeaderName, setAltApiHeaderName] = useState(
+    () => siteSettings.ageRestrictedAltApiHeaderName || 'x-api-key'
+  );
+  const [revealAltToken, setRevealAltToken] = useState(false);
+  const [revealAltCookie, setRevealAltCookie] = useState(false);
+  const [revealAltKey, setRevealAltKey] = useState(false);
+  const [altTestUrl, setAltTestUrl] = useState('');
+  const [isTestingAltApi, setIsTestingAltApi] = useState(false);
+  const [altTestResult, setAltTestResult] = useState<{ ok: boolean; message: string; details?: string } | null>(null);
+  const [altSaveSuccess, setAltSaveSuccess] = useState(false);
+
   const syncApifyFromServer = async () => {
     try {
       const res = await fetch(`/api/site-settings?_t=${Date.now()}`, {
         headers: await getAdminHeaders()
       });
       if (!res.ok) return;
-      const json = await res.json();
+      const json = await safeReadJsonResponse(res, 'خطا در دریافت تنظیمات سایت');
       const remote = json?.data as SiteAdminSettings | undefined;
       if (remote) {
         const list = normalizeTokensFromSettings(remote);
         if (list.length > 0) setApifyTokens(list);
         if (remote.apifyActorId) setApifyActor(remote.apifyActorId);
+        if (typeof remote.enableAgeRestrictedAltApi === 'boolean') setEnableAltApi(remote.enableAgeRestrictedAltApi);
+        if (
+          remote.ageRestrictedAltApiProvider === 'socialcrawl' ||
+          remote.ageRestrictedAltApiProvider === 'apify' ||
+          remote.ageRestrictedAltApiProvider === 'custom_http'
+        ) {
+          setAltApiProvider(remote.ageRestrictedAltApiProvider);
+        }
+        if (typeof remote.ageRestrictedAltApifyToken === 'string') setAltApifyToken(remote.ageRestrictedAltApifyToken);
+        if (typeof remote.ageRestrictedAltApifyActorId === 'string' && remote.ageRestrictedAltApifyActorId) {
+          setAltApifyActorId(remote.ageRestrictedAltApifyActorId);
+        }
+        if (typeof remote.ageRestrictedAltSessionCookie === 'string') setAltSessionCookie(remote.ageRestrictedAltSessionCookie);
+        if (typeof remote.ageRestrictedAltEndpointUrl === 'string' && remote.ageRestrictedAltEndpointUrl) {
+          setAltEndpointUrl(remote.ageRestrictedAltEndpointUrl);
+        }
+        if (typeof remote.ageRestrictedAltApiKey === 'string') setAltApiKey(remote.ageRestrictedAltApiKey);
+        if (typeof remote.ageRestrictedAltApiHeaderName === 'string' && remote.ageRestrictedAltApiHeaderName) {
+          setAltApiHeaderName(remote.ageRestrictedAltApiHeaderName);
+        }
         onUpdateSiteSettings({
           ...siteSettings,
           ...remote
@@ -1156,7 +1310,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         headers: await getAdminHeaders(),
         body: JSON.stringify({ token: entry.token, actorId: entry.actorId || apifyActor })
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse(res, 'خطا در اتصال به Apify');
       const nextStatus: ApifyApiKeyEntry['status'] = res.ok && data.success
         ? 'active'
         : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
@@ -1222,7 +1376,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           actorId: apifyActor
         })
       });
-      const data = await res.json();
+      const data = await safeReadJsonResponse(res, 'خطا در بررسی توکن‌های Apify');
       if (Array.isArray(data.results)) {
         const resultMap = new Map<string, any>(data.results.map((r: any) => [r.id, r]));
         const nextList = apifyTokens.map((t) => {
@@ -1260,6 +1414,95 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const handleSaveApifySettings = async () => {
     await persistApifySettings(apifyTokens, apifyActor, { showSavedBanner: true });
+  };
+
+  const handleSaveAltApiSettings = async (overrideEnabled?: boolean) => {
+    const nextEnabled = typeof overrideEnabled === 'boolean' ? overrideEnabled : enableAltApi;
+    const resolvedEndpoint = altApiProvider === 'socialcrawl'
+      ? (altEndpointUrl.trim() || 'https://www.socialcrawl.dev')
+      : altEndpointUrl.trim();
+    const resolvedHeader = altApiProvider === 'socialcrawl'
+      ? 'x-api-key'
+      : (altApiHeaderName.trim() || 'Authorization');
+
+    const payload: Partial<SiteAdminSettings> = {
+      enableAgeRestrictedAltApi: nextEnabled,
+      ageRestrictedAltApiProvider: altApiProvider,
+      ageRestrictedAltApifyToken: altApifyToken.trim(),
+      ageRestrictedAltApifyActorId: altApifyActorId.trim() || 'apify~instagram-scraper',
+      ageRestrictedAltSessionCookie: altSessionCookie.trim(),
+      ageRestrictedAltEndpointUrl: resolvedEndpoint,
+      ageRestrictedAltApiKey: altApiKey.trim(),
+      ageRestrictedAltApiHeaderName: resolvedHeader
+    };
+
+    if (typeof overrideEnabled === 'boolean') {
+      setEnableAltApi(nextEnabled);
+    }
+
+    onUpdateSiteSettings({
+      ...siteSettings,
+      ...payload
+    });
+
+    try {
+      const res = await fetch('/api/site-settings', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setAltTestResult({
+          ok: false,
+          message: errBody.error || `خطا در ذخیره تنظیمات API جایگزین (کد ${res.status})`
+        });
+        return;
+      }
+      setAltSaveSuccess(true);
+      setTimeout(() => setAltSaveSuccess(false), 2500);
+    } catch (err: any) {
+      setAltTestResult({
+        ok: false,
+        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات API جایگزین',
+        details: err?.message
+      });
+    }
+  };
+
+  const handleTestAltApi = async () => {
+    setIsTestingAltApi(true);
+    setAltTestResult(null);
+    try {
+      const res = await fetch('/api/test-alt-api', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify({
+          provider: altApiProvider,
+          apifyToken: altApifyToken.trim(),
+          apifyActorId: altApifyActorId.trim() || 'apify~instagram-scraper',
+          sessionCookie: altSessionCookie.trim(),
+          endpointUrl: altApiProvider === 'socialcrawl' ? (altEndpointUrl.trim() || 'https://www.socialcrawl.dev') : altEndpointUrl.trim(),
+          apiKey: altApiKey.trim(),
+          apiHeaderName: altApiProvider === 'socialcrawl' ? 'x-api-key' : (altApiHeaderName.trim() || 'Authorization'),
+          testUrl: altTestUrl.trim() || undefined
+        })
+      });
+      const data = await safeReadJsonResponse(res, 'خطا در تست API جایگزین');
+      setAltTestResult({
+        ok: Boolean(res.ok && data.success),
+        message: data.message || (res.ok ? 'اتصال تایید شد.' : 'تست API جایگزین ناموفق بود.'),
+        details: data.details
+      });
+    } catch (err: any) {
+      setAltTestResult({
+        ok: false,
+        message: 'خطا در برقراری ارتباط با سرور برای تست API جایگزین',
+        details: err?.message
+      });
+    } finally {
+      setIsTestingAltApi(false);
+    }
   };
 
   const handleSaveCdnSettings = async () => {
@@ -1581,9 +1824,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-md inline-flex items-center gap-1">
                   مدیر سیستم
                 </span>
-                <span className="gc-admin-meta-badge text-[10px] font-mono px-2 py-0.5 rounded-md hidden md:inline">
-                  3dsaz1990@gmail.com
-                </span>
               </div>
               <p className="text-xs gc-admin-muted hidden sm:block mt-0.5">
                 مدیریت انتشار، نظارت بر پست‌های معلق، سطوح دسترسی کاربران، تنظیمات و سطل بازیافت
@@ -1730,6 +1970,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>تست جامع و دیباگر</span>
               </div>
+              {failedDownloadsSummary.failedCount > 0 && (
+                <span className="gc-badge-danger px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums">
+                  {failedDownloadsSummary.failedCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -1757,6 +2002,34 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               <div className="flex items-center gap-2.5">
                 <Settings className="w-4 h-4 shrink-0" />
                 <span>تنظیمات، Apify و CDN</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              id="admin-tab-btn-typography"
+              onClick={() => setActiveTab('typography')}
+              className={`btn-admin-sidebar-tab admin-tab-btn-typography w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
+                activeTab === 'typography' ? 'gc-admin-tab-active font-bold' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Type className="w-4 h-4 shrink-0" />
+                <span>مدیریت تایپوگرافی و استایل</span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              id="admin-tab-btn-rss"
+              onClick={() => setActiveTab('rss')}
+              className={`btn-admin-sidebar-tab admin-tab-btn-rss w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
+                activeTab === 'rss' ? 'gc-admin-tab-active font-bold' : ''
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Rss className="w-4 h-4 shrink-0" />
+                <span>فید خبرخوان RSS</span>
               </div>
             </button>
 
@@ -1835,6 +2108,24 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </span>
                   </div>
                 </div>
+
+                {failedDownloadsSummary.failedCount > 0 && (
+                  <div className="gc-admin-notice p-3.5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span className="font-bold">
+                        {failedDownloadsSummary.failedCount} لینک با خطای دانلود ثبت شده است (همراه با API استفاده‌شده و دکمه تلاش مجدد).
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('diagnostic')}
+                      className="gc-admin-primary-btn px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
+                    >
+                      مشاهده گزارش و تلاش مجدد
+                    </button>
+                  </div>
+                )}
 
                 {/* Main Quick Toggle: Content Approval Mode */}
                 <div className="gc-admin-card p-5 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -2373,7 +2664,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           <div
                             key={`${it.url}-${idx}`}
                             onClick={() => !it.alreadyExists && handleToggleBatchItem(it.url)}
-                            className={`p-3 rounded-xl transition flex items-center justify-between gap-3 ${
+                            className={`p-3 rounded-xl transition flex flex-col gap-2.5 ${
                               it.alreadyExists
                                 ? 'gc-admin-card-muted opacity-65'
                                 : checked
@@ -2381,59 +2672,115 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   : 'gc-admin-inset gc-admin-card-interactive cursor-pointer'
                             }`}
                           >
-                            <div className="flex items-center gap-3 min-w-0 flex-1">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={Boolean(it.alreadyExists)}
-                                onChange={() => handleToggleBatchItem(it.url)}
-                                onClick={(e) => e.stopPropagation()}
-                                className="w-4 h-4 rounded accent-[#0077d9] cursor-pointer shrink-0"
-                              />
-                              <img
-                                src={resolveCoverImageUrl(it.thumbnail, it.platform || batchMeta.platform || 'article', 'admin')}
-                                alt={it.title}
-                                loading="lazy"
-                                decoding="async"
-                                className="gc-admin-thumb w-16 h-12 rounded-lg object-cover shrink-0"
-                                onError={(e) =>
-                                  handleImageError(
-                                    e,
-                                    getPlatformFallbackImage(it.platform || batchMeta.platform || 'article', it.url),
-                                    it.platform || batchMeta.platform || 'article'
-                                  )
-                                }
-                              />
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-xs font-bold gc-admin-text line-clamp-1">{it.title}</span>
-                                  {it.alreadyExists && (
-                                    <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
-                                      قبلاً در سایت ثبت شده
-                                    </span>
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={Boolean(it.alreadyExists)}
+                                  onChange={() => handleToggleBatchItem(it.url)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="w-4 h-4 rounded accent-[#0077d9] cursor-pointer shrink-0"
+                                />
+                                <img
+                                  src={resolveCoverImageUrl(it.thumbnail, it.platform || batchMeta.platform || 'article', 'card')}
+                                  alt={it.title}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="gc-admin-thumb w-40 sm:w-64 aspect-video rounded-xl object-cover shrink-0"
+                                  onError={(e) =>
+                                    handleImageError(
+                                      e,
+                                      getPlatformFallbackImage(it.platform || batchMeta.platform || 'article', it.url),
+                                      it.platform || batchMeta.platform || 'article'
+                                    )
+                                  }
+                                />
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-bold gc-admin-text line-clamp-1">{it.title}</span>
+                                    {it.alreadyExists && (
+                                      <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                        قبلاً در سایت ثبت شده
+                                      </span>
+                                    )}
+                                  </div>
+                                  {it.platform !== 'instagram' && it.platform !== 'youtube' && it.description && (
+                                    <p className="text-[11px] gc-admin-muted line-clamp-1">{it.description}</p>
                                   )}
-                                </div>
-                                {it.description && (
-                                  <p className="text-[11px] gc-admin-muted line-clamp-1">{it.description}</p>
-                                )}
-                                <div className="flex items-center gap-3 text-[10px] gc-admin-muted font-mono">
-                                  <span>{it.publishedAt || 'جدید'}</span>
-                                  {it.readingOrWatchTime && <span>• {it.readingOrWatchTime}</span>}
-                                  <span className="truncate max-w-xs dir-ltr">{it.url}</span>
+                                  <div className="flex items-center gap-3 text-[10px] gc-admin-muted font-mono">
+                                    <span>{it.publishedAt || 'جدید'}</span>
+                                    {it.readingOrWatchTime && <span>• {it.readingOrWatchTime}</span>}
+                                    <span className="truncate max-w-xs dir-ltr">{it.url}</span>
+                                  </div>
                                 </div>
                               </div>
+
+                              <a
+                                href={it.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="gc-admin-subtle-btn p-2 rounded-lg shrink-0"
+                                title="باز کردن در منبع"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
                             </div>
 
-                            <a
-                              href={it.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="gc-admin-subtle-btn p-2 rounded-lg shrink-0"
-                              title="باز کردن در منبع"
-                            >
-                              <ExternalLink className="w-4 h-4" />
-                            </a>
+                            {(it.platform === 'instagram' || it.platform === 'youtube') && (() => {
+                              const rawCaption = String(it.description || '').trim();
+                              const isPlaceholderCaption =
+                                !rawCaption ||
+                                rawCaption.startsWith('ویدیوی منتشر شده در کانال یوتیوب') ||
+                                rawCaption.startsWith('ویدیوی یوتیوب از');
+                              const captionText = isPlaceholderCaption ? '' : rawCaption;
+                              const isExpanded = expandedBatchCaptions.has(it.url);
+                              const isLongCaption = captionText.length > 220 || captionText.split('\n').length > 3;
+
+                              return (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="pt-2.5 border-t gc-admin-divider space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-bold gc-admin-muted">
+                                      {it.platform === 'instagram' ? 'کپشن اینستاگرام:' : 'کپشن یوتیوب:'}
+                                    </span>
+                                    {isLongCaption && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedBatchCaptions((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(it.url)) next.delete(it.url);
+                                            else next.add(it.url);
+                                            return next;
+                                          })
+                                        }
+                                        className="text-[10px] font-bold gc-admin-accent-text hover:underline cursor-pointer"
+                                      >
+                                        {isExpanded ? 'نمایش خلاصه' : 'مشاهده کامل کپشن'}
+                                      </button>
+                                    )}
+                                  </div>
+                                  {captionText ? (
+                                    <p
+                                      dir="auto"
+                                      className={`text-xs gc-admin-text leading-relaxed whitespace-pre-line break-words ${
+                                        isExpanded ? '' : 'line-clamp-3'
+                                      }`}
+                                    >
+                                      {captionText}
+                                    </p>
+                                  ) : (
+                                    <p className="text-[11px] gc-admin-muted italic">
+                                      این محتوا در منبع بدون متن کپشن منتشر شده است.
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}
@@ -2898,6 +3245,310 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   )}
                 </div>
 
+                {/* Failed Downloads Report & Batch Retry Card */}
+                <div id="failed-downloads-report-card" className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b gc-admin-divider pb-3">
+                    <div className="flex items-center gap-3">
+                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                        <AlertTriangle className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h4 className="text-base font-bold gc-admin-text">
+                            گزارش دانلودهای ناموفق و تلاش مجدد
+                          </h4>
+                          <span className="gc-badge-danger px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums">
+                            {failedDownloadsSummary.failedCount} ناموفق
+                          </span>
+                          {failedDownloadsSummary.resolvedCount > 0 && (
+                            <span className="gc-badge-success px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums">
+                              {failedDownloadsSummary.resolvedCount} برطرف‌شده
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs gc-admin-muted mt-0.5">
+                          نمایش لینک دانلود ناموفق، دلیل خطا و API استفاده‌شده به همراه تلاش مجدد تکی و دسته‌ای
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      id="btn-retry-all-failed-downloads"
+                      onClick={handleRetryAllFailed}
+                      disabled={isRetryingAllFailed || failedDownloadsSummary.failedCount === 0}
+                      className="gc-admin-primary-btn px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer active:scale-95 disabled:opacity-40 shrink-0"
+                    >
+                      <RotateCcw className={`w-4 h-4 ${isRetryingAllFailed ? 'animate-spin' : ''}`} />
+                      {isRetryingAllFailed
+                        ? 'در حال تلاش مجدد دسته‌ای...'
+                        : `تلاش مجدد دسته‌ای همه موارد (${failedDownloadsSummary.failedCount})`}
+                    </button>
+                  </div>
+
+                  {/* Filter & Toolbar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {(() => {
+                        const instagramCount = failedDownloads.filter(
+                          (item) => item.platform === 'instagram' || /instagram\.com/i.test(item.url || '')
+                        ).length;
+                        return (
+                          [
+                            { id: 'all', label: `همه (${failedDownloadsSummary.total})` },
+                            { id: 'failed', label: `ناموفق (${failedDownloadsSummary.failedCount})` },
+                            { id: 'resolved', label: `برطرف‌شده (${failedDownloadsSummary.resolvedCount})` },
+                            { id: 'instagram', label: `محتواهای اینستاگرام (${instagramCount})` }
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            id={`btn-failed-filter-${tab.id}`}
+                            type="button"
+                            onClick={() => setFailedDownloadsFilter(tab.id)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                              failedDownloadsFilter === tab.id ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ));
+                      })()}
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => fetchFailedDownloads()}
+                        disabled={isLoadingFailedDownloads}
+                        className="gc-admin-subtle-btn px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingFailedDownloads ? 'animate-spin' : ''}`} />
+                        بروزرسانی
+                      </button>
+
+                      {failedDownloadsSummary.resolvedCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearFailedDownloads('resolved')}
+                          className="gc-admin-subtle-btn px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                        >
+                          پاکسازی برطرف‌شده‌ها
+                        </button>
+                      )}
+
+                      {failedDownloadsSummary.total > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearFailedDownloads('all')}
+                          className="gc-admin-subtle-btn px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                        >
+                          پاکسازی همه
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {failedRetryNotice && (
+                    <div
+                      className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 ${
+                        failedRetryNotice.success ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                      }`}
+                    >
+                      {failedRetryNotice.success ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{failedRetryNotice.text}</span>
+                    </div>
+                  )}
+
+                  {/* Failed Downloads List */}
+                  {(() => {
+                    const visibleFailedList = failedDownloads.filter((item) => {
+                      if (failedDownloadsFilter === 'instagram') {
+                        return item.platform === 'instagram' || /instagram\.com/i.test(item.url || '');
+                      }
+                      return failedDownloadsFilter === 'all' ? true : item.status === failedDownloadsFilter;
+                    });
+
+                    if (isLoadingFailedDownloads && failedDownloads.length === 0) {
+                      return (
+                        <div className="gc-admin-inset p-6 rounded-xl text-center text-xs gc-admin-muted">
+                          در حال بارگذاری گزارش دانلودهای ناموفق...
+                        </div>
+                      );
+                    }
+
+                    if (visibleFailedList.length === 0) {
+                      return (
+                        <div className="gc-admin-inset p-6 rounded-xl text-center space-y-1.5">
+                          <CheckCircle2 className="w-6 h-6 mx-auto gc-admin-accent-text opacity-80" />
+                          <p className="text-xs font-bold gc-admin-text">
+                            {failedDownloadsFilter === 'failed'
+                              ? 'هیچ دانلود ناموفقی در صف وجود ندارد.'
+                              : failedDownloadsFilter === 'resolved'
+                                ? 'هنوز مورد برطرف‌شده‌ای ثبت نشده است.'
+                                : failedDownloadsFilter === 'instagram'
+                                  ? 'هیچ گزارش دانلود ناموفقی برای محتواهای اینستاگرام ثبت نشده است.'
+                                  : 'تاکنون هیچ دانلود ناموفقی ثبت نشده است.'}
+                          </p>
+                          <p className="text-[11px] gc-admin-muted">
+                            هر لینک یا محتوایی که حین دریافت با خطا مواجه شود، به صورت خودکار با دلیل و API استفاده‌شده در اینجا گزارش می‌شود.
+                          </p>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div className="space-y-3 max-h-[520px] overflow-y-auto pr-0.5">
+                        {visibleFailedList.map((entry) => {
+                          const isRowRetrying = Boolean(retryingFailedIds[entry.id]);
+                          const isResolved = entry.status === 'resolved';
+                          const platformLabelMap: Record<string, string> = {
+                            instagram: 'اینستاگرام',
+                            youtube: 'یوتیوب',
+                            telegram: 'تلگرام',
+                            aparat: 'آپارات',
+                            article: 'مقاله / وب'
+                          };
+
+                          return (
+                            <div
+                              key={entry.id}
+                              className="gc-admin-inset p-3.5 rounded-xl space-y-2.5 border gc-admin-divider"
+                            >
+                              {/* Top Status + Actions Row */}
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                    {platformLabelMap[entry.platform] || entry.platform}
+                                  </span>
+
+                                  {isResolved ? (
+                                    <span className="gc-badge-success px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                      برطرف شده
+                                    </span>
+                                  ) : (
+                                    <span className="gc-badge-danger px-2 py-0.5 rounded-md text-[10px] font-bold tabular-nums">
+                                      ناموفق ({entry.attempts || 1} تلاش)
+                                    </span>
+                                  )}
+
+                                  {entry.ageRestricted && (
+                                    <span className="gc-badge-warning px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                      +18 محدودیت سنی
+                                    </span>
+                                  )}
+
+                                  <span className="text-[10px] gc-admin-muted flex items-center gap-1 tabular-nums">
+                                    <Clock className="w-3 h-3" />
+                                    {new Date(entry.lastTriedAt).toLocaleString('fa-IR')}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRetrySingleFailed(entry)}
+                                    disabled={isRowRetrying || isRetryingAllFailed}
+                                    className="gc-admin-primary-btn px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer active:scale-95 disabled:opacity-50"
+                                  >
+                                    <RotateCcw className={`w-3.5 h-3.5 ${isRowRetrying ? 'animate-spin' : ''}`} />
+                                    {isRowRetrying ? 'در حال تلاش...' : 'تلاش مجدد'}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteFailedEntry(entry.id)}
+                                    disabled={isRowRetrying || isRetryingAllFailed}
+                                    className="gc-admin-subtle-btn p-1.5 rounded-lg text-xs cursor-pointer disabled:opacity-40"
+                                    title="حذف از لیست"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {/* Download Link Row */}
+                              <div className="flex items-center justify-between gap-2 gc-admin-code-box px-3 py-2 rounded-lg">
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <Link2 className="w-3.5 h-3.5 shrink-0 gc-admin-accent-text" />
+                                  <span className="text-[11px] font-bold gc-admin-muted shrink-0">لینک دانلود:</span>
+                                  <a
+                                    href={entry.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    dir="ltr"
+                                    className="text-xs font-mono gc-admin-accent-text hover:underline truncate"
+                                    title={entry.url}
+                                  >
+                                    {entry.url}
+                                  </a>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(entry.url);
+                                      setCopiedFailedUrlId(entry.id);
+                                      setTimeout(() => setCopiedFailedUrlId(null), 1800);
+                                    }}
+                                    className="gc-admin-subtle-btn p-1 rounded-md cursor-pointer"
+                                    title="کپی لینک"
+                                  >
+                                    {copiedFailedUrlId === entry.id ? (
+                                      <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <a
+                                    href={entry.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="gc-admin-subtle-btn p-1 rounded-md"
+                                    title="باز کردن لینک"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                </div>
+                              </div>
+
+                              {/* API Used & Failure Reason Details */}
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                                <div className="gc-admin-card p-2.5 rounded-lg space-y-1">
+                                  <span className="text-[10px] font-bold gc-admin-muted block">
+                                    API استفاده‌شده:
+                                  </span>
+                                  <div className="font-mono text-[11px] gc-admin-text break-words" dir="ltr">
+                                    {entry.apiUsed || 'نامشخص'}
+                                  </div>
+                                </div>
+
+                                <div className="gc-admin-card p-2.5 rounded-lg space-y-1">
+                                  <span className="text-[10px] font-bold gc-admin-muted block">
+                                    دلیل ناموفق شدن:
+                                  </span>
+                                  <div className="text-[11px] gc-admin-text leading-relaxed break-words">
+                                    {entry.reason}
+                                  </div>
+                                  {entry.errorDetails && entry.errorDetails !== entry.reason && (
+                                    <div className="text-[10px] gc-admin-muted font-mono break-all pt-0.5" dir="ltr">
+                                      {entry.errorDetails}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
                 {/* 5-Stage Instagram Pipeline Debugger */}
                 <InstagramPipelineDebugger />
 
@@ -3334,6 +3985,302 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </div>
 
+                {/* 18+ / Age-Restricted Alternative & Complementary API Card */}
+                <div id="age-restricted-alt-api-card" className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
+                    <div className="flex items-center gap-3">
+                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                        <ShieldAlert className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
+                          <span>API جایگزین و مکمل محتواهای بالای ۱۸ سال (+18)</span>
+                          <span className={`${enableAltApi ? 'gc-badge-success' : 'gc-admin-meta-badge'} px-2 py-0.5 rounded-md text-[11px] font-bold`}>
+                            {enableAltApi ? 'فعال (خودکار)' : 'غیرفعال'}
+                          </span>
+                        </h4>
+                        <p className="text-xs gc-admin-muted">
+                          زمانی که محتوایی با API معمولی دانلود نشود و پیام محدودیت سنی (+18 / Age-Restricted) داشته باشد، با این API تکمیل و دانلود می‌شود
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      id="btn-toggle-alt-api"
+                      onClick={() => handleSaveAltApiSettings(!enableAltApi)}
+                      title={enableAltApi ? 'غیرفعال کردن API جایگزین +18' : 'فعال کردن API جایگزین +18'}
+                      className={`p-1 text-2xl transition cursor-pointer shrink-0 ${
+                        enableAltApi ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
+                      }`}
+                    >
+                      {enableAltApi ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
+                    </button>
+                  </div>
+
+                  {/* Provider Selection */}
+                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-xs font-bold gc-admin-muted">سرویس جایگزین (Alternative API Provider):</span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAltApiProvider('socialcrawl');
+                            if (!altEndpointUrl.trim()) setAltEndpointUrl('https://www.socialcrawl.dev');
+                            setAltApiHeaderName('x-api-key');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                            altApiProvider === 'socialcrawl' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                          }`}
+                        >
+                          SocialCrawl.dev (+18)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAltApiProvider('apify')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                            altApiProvider === 'apify' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                          }`}
+                        >
+                          Apify اختصاصی (+18)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAltApiProvider('custom_http')}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                            altApiProvider === 'custom_http' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                          }`}
+                        >
+                          سرویس HTTP دلخواه
+                        </button>
+                      </div>
+                    </div>
+
+                    {altApiProvider === 'socialcrawl' ? (
+                      <div className="space-y-3 pt-1">
+                        <div className="gc-admin-card p-3 rounded-xl text-[11px] gc-admin-muted leading-relaxed flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            متصل به سرویس <strong className="gc-admin-text font-mono">socialcrawl.dev</strong> (پشتیبانی از اینستاگرام، یوتیوب، X و تیک‌تاک با هدر <code className="font-mono gc-admin-text">x-api-key</code>)
+                          </span>
+                          <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md font-mono text-[10px]">
+                            /v1/instagram/post &amp; /v1/youtube/video
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                          <div className="sm:col-span-7 space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">
+                              کلید API سرویس SocialCrawl (x-api-key):
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type={revealAltKey ? 'text' : 'password'}
+                                id="alt-api-key-input"
+                                value={altApiKey}
+                                onChange={(e) => setAltApiKey(e.target.value)}
+                                placeholder="sc_..."
+                                className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setRevealAltKey((v) => !v)}
+                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
+                                title={revealAltKey ? 'مخفی کردن' : 'نمایش'}
+                              >
+                                {revealAltKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-5 space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">آدرس پایه (Base URL):</label>
+                            <input
+                              type="text"
+                              id="alt-endpoint-url-input"
+                              value={altEndpointUrl}
+                              onChange={(e) => setAltEndpointUrl(e.target.value)}
+                              placeholder="https://www.socialcrawl.dev"
+                              className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ) : altApiProvider === 'apify' ? (
+                      <div className="space-y-3 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">
+                              شناسه اکتور جایگزین (+18 Actor ID):
+                            </label>
+                            <input
+                              type="text"
+                              id="alt-apify-actor-input"
+                              value={altApifyActorId}
+                              onChange={(e) => setAltApifyActorId(e.target.value)}
+                              placeholder="apify~instagram-scraper"
+                              className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">
+                              توکن Apify جایگزین (اختیاری - در صورت خالی بودن از استخر بالا):
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type={revealAltToken ? 'text' : 'password'}
+                                id="alt-apify-token-input"
+                                value={altApifyToken}
+                                onChange={(e) => setAltApifyToken(e.target.value)}
+                                placeholder="apify_api_..."
+                                className="gc-admin-input flex-1 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setRevealAltToken((v) => !v)}
+                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
+                                title={revealAltToken ? 'مخفی کردن' : 'نمایش'}
+                              >
+                                {revealAltToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold gc-admin-muted block">
+                            کوکی / Session ID اکانت تایید شده +18 (اختیاری - جهت عبور از محدودیت سنی):
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type={revealAltCookie ? 'text' : 'password'}
+                              id="alt-session-cookie-input"
+                              value={altSessionCookie}
+                              onChange={(e) => setAltSessionCookie(e.target.value)}
+                              placeholder="sessionid=... یا رشته JSON کوکی‌ها"
+                              className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setRevealAltCookie((v) => !v)}
+                              className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
+                              title={revealAltCookie ? 'مخفی کردن' : 'نمایش'}
+                            >
+                              {revealAltCookie ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 pt-1">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold gc-admin-muted block">
+                            آدرس Endpoint سرویس جایگزین (پشتیبانی از POST یا {'{url}'} در GET):
+                          </label>
+                          <input
+                            type="text"
+                            id="alt-endpoint-url-input"
+                            value={altEndpointUrl}
+                            onChange={(e) => setAltEndpointUrl(e.target.value)}
+                            placeholder="https://api.example.com/v1/extract?url={url}"
+                            className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                          <div className="sm:col-span-4 space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">نام هدر (Header Name):</label>
+                            <input
+                              type="text"
+                              id="alt-api-header-input"
+                              value={altApiHeaderName}
+                              onChange={(e) => setAltApiHeaderName(e.target.value)}
+                              placeholder="Authorization"
+                              className="gc-admin-input w-full border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-8 space-y-1">
+                            <label className="text-xs font-bold gc-admin-muted block">کلید / توکن API سرویس جایگزین:</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type={revealAltKey ? 'text' : 'password'}
+                                id="alt-api-key-input"
+                                value={altApiKey}
+                                onChange={(e) => setAltApiKey(e.target.value)}
+                                placeholder="API Key / Bearer Token"
+                                className="gc-admin-input flex-1 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setRevealAltKey((v) => !v)}
+                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
+                                title={revealAltKey ? 'مخفی کردن' : 'نمایش'}
+                              >
+                                {revealAltKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Test Link + Actions */}
+                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-2.5">
+                    <label className="text-xs font-bold gc-admin-muted block">
+                      لینک نمونه دارای محدودیت سنی +18 برای تست عملکرد (اختیاری):
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="url"
+                        id="alt-api-test-url-input"
+                        value={altTestUrl}
+                        onChange={(e) => setAltTestUrl(e.target.value)}
+                        placeholder="https://www.instagram.com/reel/... یا https://www.youtube.com/watch?v=..."
+                        className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                      />
+                      <button
+                        type="button"
+                        id="btn-test-alt-api"
+                        onClick={handleTestAltApi}
+                        disabled={isTestingAltApi}
+                        className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isTestingAltApi ? 'animate-spin' : ''}`} />
+                        <span>{isTestingAltApi ? 'در حال تست...' : 'تست API جایگزین'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {altTestResult && (
+                    <div className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
+                      altTestResult.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                    }`}>
+                      <span>{altTestResult.message}</span>
+                      {altTestResult.details && <span className="text-[11px] font-mono gc-admin-muted">{altTestResult.details}</span>}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between pt-1">
+                    {altSaveSuccess && (
+                      <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
+                        <Check className="w-4 h-4" />
+                        تنظیمات API جایگزین (+18) ذخیره شد.
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      id="btn-save-alt-api"
+                      onClick={() => handleSaveAltApiSettings()}
+                      className="gc-admin-primary-btn mr-auto px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
+                    >
+                      ذخیره تنظیمات API جایگزین
+                    </button>
+                  </div>
+                </div>
+
                 {/* PHP CDN Host Settings Card */}
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
@@ -3444,6 +4391,194 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Typography & Component Style Management Tab */}
+            {activeTab === 'typography' && (
+              <AdminTypographyTab
+                siteSettings={siteSettings}
+                onUpdateSiteSettings={onUpdateSiteSettings}
+              />
+            )}
+
+            {/* RSS Feed Reader Tab */}
+            {activeTab === 'rss' && (() => {
+              const origin = typeof window !== 'undefined' ? window.location.origin : 'https://geekclub.ir';
+              const getRssFeedUrl = (filter: string) => {
+                const secretKey = 'key=YOUR_RSS_FEED_KEY';
+                if (filter === 'all') return `${origin}/api/rss?${secretKey}`;
+                if (filter.startsWith('platform:')) {
+                  return `${origin}/api/rss?platform=${filter.replace('platform:', '')}&${secretKey}`;
+                }
+                if (filter.startsWith('category:')) {
+                  return `${origin}/api/rss?category=${filter.replace('category:', '')}&${secretKey}`;
+                }
+                return `${origin}/api/rss?${secretKey}`;
+              };
+              const activeRssUrl = getRssFeedUrl(rssSelectedFilter);
+              const handleCopyRss = (url: string, key: string) => {
+                if (navigator.clipboard) {
+                  navigator.clipboard.writeText(url);
+                  setRssCopiedKey(key);
+                  setTimeout(() => setRssCopiedKey(null), 2500);
+                }
+              };
+              const rssFeeds = [
+                { id: 'all', label: 'تمامی محتواها (جامع)', icon: <Rss className="w-4 h-4 shrink-0" /> },
+                { id: 'platform:youtube', label: 'ویدیوهای یوتیوب', icon: <Youtube className="w-4 h-4 shrink-0" /> },
+                { id: 'platform:instagram', label: 'محتوای اینستاگرام', icon: <Instagram className="w-4 h-4 shrink-0" /> },
+                { id: 'platform:aparat', label: 'ویدیوهای آپارات', icon: <Video className="w-4 h-4 shrink-0" /> },
+                { id: 'platform:article', label: 'مقالات وب', icon: <Newspaper className="w-4 h-4 shrink-0" /> },
+                { id: 'category:ai', label: 'هوش مصنوعی', icon: <Sparkles className="w-4 h-4 shrink-0" /> },
+                { id: 'category:programming', label: 'برنامه‌نویسی', icon: <Compass className="w-4 h-4 shrink-0" /> }
+              ];
+
+              return (
+                <div className="max-w-4xl mx-auto space-y-6">
+                  <div className="gc-admin-card p-6 rounded-2xl space-y-5">
+                    <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b pb-4">
+                      <div className="flex items-center gap-3.5">
+                        <div className="gc-admin-icon-accent w-12 h-12 rounded-2xl flex items-center justify-center shrink-0">
+                          <Rss className="w-6 h-6" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h4 className="text-base sm:text-lg font-black gc-admin-text">
+                              فید هوشمند RSS گیک‌کلاب
+                            </h4>
+                            <span className="gc-admin-badge-accent text-[10px] font-bold px-2.5 py-0.5 rounded-full">
+                              RSS 2.0
+                            </span>
+                          </div>
+                          <p className="text-xs gc-admin-muted mt-1">
+                            دریافت جدیدترین ویدیوها و مقالات در نرم‌افزارهای خبرخوان، تلگرام و ایمیل
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Direct Feed URL Card */}
+                    <div className="gc-admin-inset p-4 rounded-xl space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                          <Rss className="w-4 h-4 gc-admin-accent-text" />
+                          <span>آدرس مستقیم فید (برای نرم‌افزار خبرخوان شما):</span>
+                        </span>
+                        <span className="gc-admin-meta-badge text-[10px] font-mono px-2 py-0.5 rounded-md">
+                          XML Feed
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          id="adminRssUrlInput"
+                          readOnly
+                          value={activeRssUrl}
+                          className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono dir-ltr text-left outline-none select-all"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleCopyRss(activeRssUrl, 'main')}
+                          className="gc-admin-primary-btn px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          {rssCopiedKey === 'main' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>کپی شد!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>کپی لینک</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <a
+                          href={activeRssUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>مشاهده فایل خام XML فید</span>
+                        </a>
+                        <a
+                          href={`https://feedly.com/i/subscription/feed/${encodeURIComponent(activeRssUrl)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                        >
+                          <span>اشتراک در Feedly</span>
+                        </a>
+                        <a
+                          href={`https://www.inoreader.com/?add_feed=${encodeURIComponent(activeRssUrl)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                        >
+                          <span>اشتراک در Inoreader</span>
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* Categorized Feeds */}
+                    <div className="space-y-3">
+                      <h5 className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
+                        <Filter className="w-3.5 h-3.5 gc-admin-accent-text" />
+                        <span>فیدهای تخصصی و دسته‌بندی‌شده:</span>
+                      </h5>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {rssFeeds.map((feed) => {
+                          const url = getRssFeedUrl(feed.id);
+                          const isSelected = rssSelectedFilter === feed.id;
+                          return (
+                            <div
+                              key={feed.id}
+                              onClick={() => setRssSelectedFilter(feed.id)}
+                              className={`p-3 rounded-xl transition cursor-pointer flex items-center justify-between gap-2 border ${
+                                isSelected ? 'gc-admin-card-highlight' : 'gc-admin-inset'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 truncate">
+                                <span className="gc-admin-accent-text shrink-0">{feed.icon}</span>
+                                <span className="text-xs font-semibold gc-admin-text truncate">{feed.label}</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyRss(url, feed.id);
+                                }}
+                                className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0"
+                                title="کپی آدرس فید"
+                              >
+                                {rssCopiedKey === feed.id ? (
+                                  <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Usage Guide */}
+                    <div className="gc-admin-notice-accent p-4 rounded-xl space-y-1.5 text-xs">
+                      <h6 className="font-bold gc-admin-text">چگونه از این فید استفاده کنم؟</h6>
+                      <p className="gc-admin-muted leading-relaxed">
+                        آدرس فید بالا را کپی کرده و در نرم‌افزارهای خبرخوان محبوب نظیر Feedly، Inoreader، NetNewsWire یا ربات‌های تلگرامی فوروارد فید (مانند @FeedManBot) وارد نمایید تا به محض اشتراک‌گذاری هر محتوا یا ویدیوی جدید در گیک‌کلاب، مطلع شوید.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Composio Instagram Tab */}
             {activeTab === 'composio' && (

@@ -118,6 +118,7 @@ export interface ContentItem {
   slides?: MediaSlide[];
   apifyFetched?: boolean;
   hasCustomTitle?: boolean;
+  hasCustomDescription?: boolean;
   sourceName?: string;
   sourceHandle?: string;
   data?: any;
@@ -127,6 +128,40 @@ export interface ContentItem {
     avatar?: string;
     uid?: string;
   };
+}
+
+export function isGenericContentTitle(title?: string): boolean {
+  const t = (title || '').trim();
+  if (!t) return true;
+  return (
+    t === 'ویدیوی یوتیوب' ||
+    t === 'ویدیوی آپارات' ||
+    t === 'پست اینستاگرام' ||
+    t === 'ریلز اینستاگرام' ||
+    t === 'پست منتخب در اینستاگرام' ||
+    t === 'پست کانال تلگرام' ||
+    t === 'محتوای اشتراک‌گذاری شده' ||
+    t === 'مقاله وب' ||
+    t.startsWith('مقاله در ') ||
+    t.startsWith('مقاله تخصصی در ') ||
+    t.startsWith('پست منتخب در') ||
+    t.startsWith('ویدیوی آموزشی')
+  );
+}
+
+export function isGenericContentDescription(description?: string): boolean {
+  const d = (description || '').trim();
+  if (!d) return true;
+  return (
+    d.includes('محتوای اشتراک‌گذاری شده از صفحه') ||
+    d.includes('محتوای به اشتراک گذاشته شده از اینستاگرام') ||
+    d.includes('محتوای اشتراک‌گذاری شده از اینستاگرام') ||
+    d.includes('به اشتراک گذاشته شده') ||
+    d.startsWith('مقاله تخصصی در ') ||
+    d.startsWith('مقاله و بررسی تحلیلی منتشر شده در وبسایت ') ||
+    d.startsWith('محتوای منتشر شده در کانال') ||
+    d.startsWith('ویدیوی جذاب منتشر شده در پلتفرم ')
+  );
 }
 
 export function getContentScore(item: Pick<ContentItem, 'likesCount' | 'dislikesCount'>): number {
@@ -238,6 +273,311 @@ export interface ApifyApiKeyEntry {
   maxMonthlyUsageUsd?: number;
 }
 
+export interface FailedDownloadReport {
+  id: string;
+  url: string;
+  platform: Platform;
+  contentId?: string;
+  title?: string;
+  apiUsed: string;
+  reason: string;
+  errorDetails?: string;
+  ageRestricted?: boolean;
+  attempts: number;
+  status: 'failed' | 'resolved';
+  createdAt: string;
+  lastTriedAt: string;
+}
+
+export type PersianFontFamilyId =
+  | 'vazirmatn'
+  | 'sahel'
+  | 'shabnam'
+  | 'estedad'
+  | 'lalezar'
+  | 'samim'
+  | 'system';
+
+export type MonoFontFamilyId = 'jetbrains' | 'ibm_plex' | 'fira_code' | 'system_mono';
+
+export interface FontFamilyOption {
+  id: PersianFontFamilyId;
+  label: string;
+  cssFamily: string;
+  stylesheetUrl?: string;
+  description: string;
+}
+
+export interface MonoFontFamilyOption {
+  id: MonoFontFamilyId;
+  label: string;
+  cssFamily: string;
+  stylesheetUrl?: string;
+}
+
+export const PERSIAN_FONT_OPTIONS: FontFamilyOption[] = [
+  {
+    id: 'vazirmatn',
+    label: 'وزیرمتن (Vazirmatn - پیش‌فرض)',
+    cssFamily: "'Vazirmatn', 'Vazir', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    stylesheetUrl: 'https://cdn.jsdelivr.net/gh/rastikerdar/vazirmatn@v33.003/Vazirmatn-font-face.css',
+    description: 'خوانا، مدرن و استاندارد برای رابط کاربری و مقالات فارسی'
+  },
+  {
+    id: 'estedad',
+    label: 'استعداد (Estedad)',
+    cssFamily: "'Estedad', 'Vazirmatn', sans-serif",
+    stylesheetUrl: 'https://cdn.jsdelivr.net/gh/aminabedi68/Estedad@master/dist/fonts/web/Estedad-font-face.css',
+    description: 'هندسی، مدرن و تمیز برای تیترها و داشبوردها'
+  },
+  {
+    id: 'sahel',
+    label: 'ساحل (Sahel)',
+    cssFamily: "'Sahel', 'Vazirmatn', sans-serif",
+    stylesheetUrl: 'https://cdn.jsdelivr.net/gh/rastikerdar/sahel-font@v3.4.0/dist/font-face.css',
+    description: 'نرم، متعادل و مناسب برای مطالعه طولانی'
+  },
+  {
+    id: 'shabnam',
+    label: 'شبنم (Shabnam)',
+    cssFamily: "'Shabnam', 'Vazirmatn', sans-serif",
+    stylesheetUrl: 'https://cdn.jsdelivr.net/gh/rastikerdar/shabnam-font@v5.0.1/dist/font-face.css',
+    description: 'فشرده، ظریف و مناسب رابط‌های کاربری پرتراکم'
+  },
+  {
+    id: 'samim',
+    label: 'صمیم (Samim)',
+    cssFamily: "'Samim', 'Vazirmatn', sans-serif",
+    stylesheetUrl: 'https://cdn.jsdelivr.net/gh/rastikerdar/samim-font@v4.0.5/dist/font-face.css',
+    description: 'خوانایی بالا در متون کوتاه و کارت‌های خبری'
+  },
+  {
+    id: 'lalezar',
+    label: 'لاله‌زار (Lalezar - نمایشی)',
+    cssFamily: "'Lalezar', 'Vazirmatn', sans-serif",
+    stylesheetUrl: 'https://fonts.googleapis.com/css2?family=Lalezar&display=swap',
+    description: 'تیترهای شاخص، جسورانه و مجله‌ای'
+  },
+  {
+    id: 'system',
+    label: 'فونت پیش‌فرض سیستم‌عامل',
+    cssFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, Arial, sans-serif",
+    description: 'استفاده از فونت بومی سیستم کاربر با سرعت بارگذاری صفر'
+  }
+];
+
+export const MONO_FONT_OPTIONS: MonoFontFamilyOption[] = [
+  {
+    id: 'jetbrains',
+    label: 'JetBrains Mono',
+    cssFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    stylesheetUrl: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap'
+  },
+  {
+    id: 'ibm_plex',
+    label: 'IBM Plex Mono',
+    cssFamily: "'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    stylesheetUrl: 'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;700&display=swap'
+  },
+  {
+    id: 'fira_code',
+    label: 'Fira Code',
+    cssFamily: "'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace",
+    stylesheetUrl: 'https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;700&display=swap'
+  },
+  {
+    id: 'system_mono',
+    label: 'System Monospace',
+    cssFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  }
+];
+
+export interface TypographyAndStyleSettings {
+  enabled: boolean;
+  globalTypography: {
+    fontFamily: PersianFontFamilyId;
+    headingFontFamily: PersianFontFamilyId;
+    monoFontFamily: MonoFontFamilyId;
+    baseFontSizePx: number;
+    bodyLineHeight: number;
+    bodyFontWeight: 400 | 500 | 600;
+    headingFontWeight: 600 | 700 | 800 | 900;
+    headingScale: 'compact' | 'normal' | 'large';
+    headingLetterSpacing: 'tighter' | 'tight' | 'normal';
+    tabularNums: boolean;
+  };
+  paletteAndSurface: {
+    accentColor: string;
+    accentHoverColor: string;
+    secondaryAccentColor: string;
+    borderContrast: 'subtle' | 'normal' | 'strong';
+    shadowDepth: 'flat' | 'soft' | 'elevated';
+    glassBlur: boolean;
+  };
+  components: {
+    header: {
+      heightPx: number;
+      brandFontSizePx: number;
+      navButtonFontSizePx: number;
+      navButtonWeight: 400 | 500 | 600 | 700;
+      buttonRadiusPx: number;
+      sticky: boolean;
+      backdropBlur: boolean;
+    };
+    sidebar: {
+      widthPx: number;
+      radiusPx: number;
+      paddingPx: number;
+      sectionTitleSizePx: number;
+      itemFontSizePx: number;
+      itemWeight: 400 | 500 | 600 | 700;
+      showShadow: boolean;
+      backgroundColorDark?: string;
+      backgroundColorLight?: string;
+    };
+    cards: {
+      radiusPx: number;
+      mediaRadiusPx: number;
+      paddingPx: number;
+      titleFontSizePx: number;
+      titleFontWeight: 500 | 600 | 700 | 800 | 900;
+      titleLineHeight: number;
+      titleClamp: 1 | 2 | 3 | 4;
+      descFontSizePx: number;
+      authorFontSizePx: number;
+      tagFontSizePx: number;
+      hoverEffect: 'lift' | 'border' | 'none';
+      flatShadow: boolean;
+    };
+    buttons: {
+      radiusPx: number;
+      fontSizePx: number;
+      fontWeight: 400 | 500 | 600 | 700;
+      tagRadiusPx: number;
+      density: 'compact' | 'normal' | 'spacious';
+    };
+    modals: {
+      radiusPx: number;
+      titleFontSizePx: number;
+      articleBodyFontSizePx: number;
+      articleLineHeight: number;
+      maxWidthPx: number;
+      backdropBlur: boolean;
+    };
+    profile: {
+      radiusPx: number;
+      cardRadiusPx: number;
+      sidebarWidthPx: number;
+      headingFontSizePx: number;
+      navItemFontSizePx: number;
+    };
+    footer: {
+      paddingYPx: number;
+      fontSizePx: number;
+      borderWidthPx: number;
+    };
+    admin: {
+      bodyFontSizePx: number;
+      lineHeight: number;
+      cardRadiusPx: number;
+      sidebarWidthPx: number;
+    };
+  };
+}
+
+export const DEFAULT_TYPOGRAPHY_SETTINGS: TypographyAndStyleSettings = {
+  enabled: true,
+  globalTypography: {
+    fontFamily: 'vazirmatn',
+    headingFontFamily: 'vazirmatn',
+    monoFontFamily: 'jetbrains',
+    baseFontSizePx: 14,
+    bodyLineHeight: 1.75,
+    bodyFontWeight: 400,
+    headingFontWeight: 700,
+    headingScale: 'normal',
+    headingLetterSpacing: 'tight',
+    tabularNums: true
+  },
+  paletteAndSurface: {
+    accentColor: '#0077d9',
+    accentHoverColor: '#0062b3',
+    secondaryAccentColor: '#ce3df3',
+    borderContrast: 'normal',
+    shadowDepth: 'flat',
+    glassBlur: true
+  },
+  components: {
+    header: {
+      heightPx: 56,
+      brandFontSizePx: 17,
+      navButtonFontSizePx: 12.5,
+      navButtonWeight: 500,
+      buttonRadiusPx: 10,
+      sticky: true,
+      backdropBlur: true
+    },
+    sidebar: {
+      widthPx: 264,
+      radiusPx: 16,
+      paddingPx: 14,
+      sectionTitleSizePx: 11.5,
+      itemFontSizePx: 12,
+      itemWeight: 500,
+      showShadow: false,
+      backgroundColorDark: '#1c1f26',
+      backgroundColorLight: '#f5f8fc'
+    },
+    cards: {
+      radiusPx: 16,
+      mediaRadiusPx: 12,
+      paddingPx: 14,
+      titleFontSizePx: 16,
+      titleFontWeight: 700,
+      titleLineHeight: 1.5,
+      titleClamp: 2,
+      descFontSizePx: 12,
+      authorFontSizePx: 12,
+      tagFontSizePx: 11,
+      hoverEffect: 'lift',
+      flatShadow: true
+    },
+    buttons: {
+      radiusPx: 10,
+      fontSizePx: 12.5,
+      fontWeight: 500,
+      tagRadiusPx: 7,
+      density: 'normal'
+    },
+    modals: {
+      radiusPx: 22,
+      titleFontSizePx: 22,
+      articleBodyFontSizePx: 15,
+      articleLineHeight: 1.9,
+      maxWidthPx: 1120,
+      backdropBlur: true
+    },
+    profile: {
+      radiusPx: 20,
+      cardRadiusPx: 16,
+      sidebarWidthPx: 268,
+      headingFontSizePx: 17,
+      navItemFontSizePx: 12.5
+    },
+    footer: {
+      paddingYPx: 16,
+      fontSizePx: 12,
+      borderWidthPx: 1
+    },
+    admin: {
+      bodyFontSizePx: 14,
+      lineHeight: 1.85,
+      cardRadiusPx: 16,
+      sidebarWidthPx: 256
+    }
+  }
+};
+
 export interface SiteAdminSettings {
   requireContentApproval: boolean;
   notifyOnPending?: boolean;
@@ -254,6 +594,14 @@ export interface SiteAdminSettings {
   apifyApiTokens?: ApifyApiKeyEntry[];
   apifyActorId?: string;
   enableApifyInstagram?: boolean;
+  enableAgeRestrictedAltApi?: boolean;
+  ageRestrictedAltApiProvider?: 'socialcrawl' | 'apify' | 'custom_http';
+  ageRestrictedAltApifyToken?: string;
+  ageRestrictedAltApifyActorId?: string;
+  ageRestrictedAltSessionCookie?: string;
+  ageRestrictedAltEndpointUrl?: string;
+  ageRestrictedAltApiKey?: string;
+  ageRestrictedAltApiHeaderName?: string;
   composioApiKey?: string;
   composioInstagramUsername?: string;
   composioBotAccount?: string;
@@ -264,6 +612,7 @@ export interface SiteAdminSettings {
   autoBackup12h?: boolean;
   lastBackupAt?: string;
   backupDriveFolder?: string;
+  typographySettings?: TypographyAndStyleSettings;
 }
 
 export interface FeedbackItem {

@@ -142,8 +142,8 @@ export const InstagramPipelineDebugger: React.FC = () => {
       <div id="instagram-debugger-header-card" className="instagram-debugger-header-card p-5 sm:p-6 rounded-3xl bg-slate-900/95 border border-slate-800/90 shadow-2xl space-y-5">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-5">
           <div className="flex items-center gap-3.5">
-            <div className="p-3 rounded-2xl bg-gradient-to-tr from-pink-500 via-rose-500 to-amber-500 text-slate-950 shadow-lg shadow-pink-500/20">
-              <Instagram className="w-7 h-7 text-slate-950" />
+            <div className="p-3 rounded-2xl bg-pink-600 text-white shadow-lg shadow-pink-500/20">
+              <Instagram className="w-7 h-7 text-white" />
             </div>
             <div>
               <h3 className="text-lg font-black text-slate-100 flex items-center gap-2.5">
@@ -229,7 +229,7 @@ export const InstagramPipelineDebugger: React.FC = () => {
               type="submit"
               id="instagram-debug-run-btn"
               disabled={isRunning || !targetUrl.trim()}
-              className="instagram-debug-run-btn px-6 py-3 rounded-2xl bg-gradient-to-r from-pink-600 via-rose-600 to-amber-600 hover:from-pink-500 hover:to-amber-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2.5 transition cursor-pointer shadow-lg shadow-pink-600/25 active:scale-95 shrink-0"
+              className="instagram-debug-run-btn px-6 py-3 rounded-2xl bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2.5 transition cursor-pointer shadow-lg shadow-pink-600/25 active:scale-95 shrink-0"
             >
               {isRunning ? (
                 <>

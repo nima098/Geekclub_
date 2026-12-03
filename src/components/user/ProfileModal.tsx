@@ -330,11 +330,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const renderInnerContent = () => (
     <>
       <div 
-      className={`w-full ${isFullPage ? 'max-w-none' : 'max-w-3xl'} bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl flex flex-col ${isFullPage ? '' : 'max-h-[92vh]'} overflow-hidden animate-in zoom-in-95 duration-200`}
+      className={`gc-profile-shell w-full ${isFullPage ? 'max-w-none' : 'max-w-3xl'} bg-slate-900 border border-slate-700/80 rounded-3xl shadow-2xl flex flex-col ${isFullPage ? '' : 'max-h-[92vh]'} overflow-hidden animate-in zoom-in-95 duration-200`}
       onClick={(e) => e.stopPropagation()}
     >
         {/* Top Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90 gap-3">
+        <div className="gc-profile-header p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/90 gap-3">
           <div className="flex items-center gap-3">
             <img
               src={photoURL}
@@ -344,7 +344,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             />
             <div>
               <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-base font-bold text-slate-100">
+                <h3 className="gc-profile-header-title text-base font-bold text-slate-100">
                   {displayName}
                 </h3>
                 <span className="text-xs font-mono text-indigo-400 bg-indigo-500/10 px-2 py-0.5 rounded-md dir-ltr">
@@ -380,109 +380,144 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           <button
             type="button"
+            id="btn-close-profile-page"
             onClick={onClose}
-            aria-label="بستن"
-            className="w-9 h-9 p-0 m-0 leading-none text-center rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-400 hover:text-white transition cursor-pointer inline-flex items-center justify-center shrink-0"
+            aria-label="بازگشت"
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-rose-500/15 text-slate-200 hover:text-rose-400 border border-slate-700 hover:border-rose-500/40 text-xs font-bold transition cursor-pointer inline-flex items-center justify-center shrink-0 active:scale-95"
           >
-            <X className="w-5 h-5 block m-0 shrink-0" />
+            <span>بازگشت</span>
           </button>
         </div>
 
-        {/* Tab Navigation */}
-        <div className="flex items-center gap-1 sm:gap-2 px-4 pt-3 border-b border-slate-800 bg-slate-900/50 text-xs font-semibold overflow-x-auto scrollbar-none">
-          <button
-            onClick={() => setActiveTab('my_contents')}
-            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'my_contents'
-                ? 'border-indigo-500 text-indigo-400 font-bold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
+        {/* Main Layout: Right Sidebar Menu + Content Area */}
+        <div className={`flex-1 flex flex-col lg:flex-row overflow-hidden ${isFullPage ? 'min-h-[540px]' : ''}`} dir="rtl">
+          {/* Right Sidebar Menu */}
+          <nav
+            id="profile-sidebar-nav"
+            aria-label="منوی صفحه کاربری"
+            className="w-full lg:w-64 xl:w-72 shrink-0 border-b lg:border-b-0 lg:border-l border-slate-800 bg-slate-900/60 p-3 sm:p-4 grid grid-cols-2 sm:grid-cols-3 lg:flex lg:flex-col gap-1.5"
           >
-            <Layers className="w-4 h-4" />
-            محتواهای من
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 font-mono">
-              {userContents.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('settings')}
-            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'settings'
-                ? 'border-indigo-500 text-indigo-400 font-bold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <UserIcon className="w-4 h-4" />
-            تنظیمات پروفایل
-          </button>
-
-          <button
-            onClick={() => setActiveTab('inbox')}
-            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition relative whitespace-nowrap ${
-              activeTab === 'inbox'
-                ? 'border-indigo-500 text-indigo-400 font-bold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Inbox className="w-4 h-4" />
-            پیام‌ها
-            {unreadCount > 0 && (
-              <span className="w-4 h-4 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
-                {unreadCount}
+            <button
+              type="button"
+              id="profile-tab-my-contents"
+              onClick={() => setActiveTab('my_contents')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right ${
+                activeTab === 'my_contents'
+                  ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Layers className="w-4 h-4 shrink-0" />
+                <span className="truncate">محتواهای ارسالی من</span>
               </span>
-            )}
-          </button>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono shrink-0 ${
+                activeTab === 'my_contents'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-800 text-slate-300'
+              }`}>
+                {userContents.length}
+              </span>
+            </button>
 
-          <button
-            onClick={() => setActiveTab('guestbook')}
-            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'guestbook'
-                ? 'border-indigo-500 text-indigo-400 font-bold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <MessageSquare className="w-4 h-4" />
-            دفترچه یادداشت
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-slate-800 text-slate-400 font-mono">
-              {safeProfileComments.length}
-            </span>
-          </button>
+            <button
+              type="button"
+              id="profile-tab-settings"
+              onClick={() => setActiveTab('settings')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right ${
+                activeTab === 'settings'
+                  ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <UserIcon className="w-4 h-4 shrink-0" />
+                <span className="truncate">ویرایش نمایه و اطلاعات</span>
+              </span>
+            </button>
 
-          <button
-            onClick={() => setActiveTab('feedback')}
-            className={`pb-3 px-3 border-b-2 flex items-center gap-1.5 transition whitespace-nowrap ${
-              activeTab === 'feedback'
-                ? 'border-indigo-500 text-indigo-400 font-bold'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <MessageSquarePlus className="w-4 h-4" />
-            انتقادات و پیشنهادات
-          </button>
-        </div>
+            <button
+              type="button"
+              id="profile-tab-inbox"
+              onClick={() => setActiveTab('inbox')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right ${
+                activeTab === 'inbox'
+                  ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Inbox className="w-4 h-4 shrink-0" />
+                <span className="truncate">صندوق پیام‌ها و اعلانات</span>
+              </span>
+              {unreadCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
 
-        {/* Tab Content */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <button
+              type="button"
+              id="profile-tab-guestbook"
+              onClick={() => setActiveTab('guestbook')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right ${
+                activeTab === 'guestbook'
+                  ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 shrink-0" />
+                <span className="truncate">یادداشت های کاربران برای شما</span>
+              </span>
+              <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono shrink-0 ${
+                activeTab === 'guestbook'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-800 text-slate-300'
+              }`}>
+                {safeProfileComments.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              id="profile-tab-feedback"
+              onClick={() => setActiveTab('feedback')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right col-span-2 sm:col-span-1 ${
+                activeTab === 'feedback'
+                  ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <MessageSquarePlus className="w-4 h-4 shrink-0" />
+                <span className="truncate">ثبت انتقادات و پیشنهادات</span>
+              </span>
+            </button>
+          </nav>
+
+          {/* Tab Content */}
+          <div className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6">
           {/* 1. My Shared Contents Tab */}
           {activeTab === 'my_contents' && (
             <div className="space-y-5">
               {/* Summary Stats Card */}
-              <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-950/40 via-slate-900 to-slate-900 border border-indigo-500/20 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                <div className="p-2.5 rounded-xl bg-slate-800/40 border border-slate-800">
-                  <span className="text-[10px] text-slate-400 block mb-0.5">کل پست‌ها</span>
+              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[14px]">
+                <div className="gc-profile-stat-card-neutral p-2.5 rounded-xl bg-slate-800 border border-slate-700">
+                  <span className="text-[11px] font-bold text-slate-400 block mb-0.5">کل پست‌ها</span>
                   <span className="text-base font-mono font-bold text-slate-100">{userContents.length}</span>
                 </div>
-                <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
-                  <span className="text-[10px] text-emerald-400 block mb-0.5">مجموع لایک‌ها</span>
+                <div className="gc-profile-stat-card-emerald p-2.5 rounded-xl bg-emerald-950 border border-emerald-800">
+                  <span className="text-[11px] font-bold text-emerald-400 block mb-0.5">مجموع لایک‌ها</span>
                   <span className="text-base font-mono font-bold text-emerald-300">+{totalLikes}</span>
                 </div>
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/20">
-                  <span className="text-[10px] text-rose-400 block mb-0.5">مجموع دیس‌لایک‌ها</span>
+                <div className="gc-profile-stat-card-rose p-2.5 rounded-xl bg-rose-950 border border-rose-800">
+                  <span className="text-[11px] font-bold text-rose-400 block mb-0.5">مجموع دیس‌لایک‌ها</span>
                   <span className="text-base font-mono font-bold text-rose-300">-{totalDislikes}</span>
                 </div>
-                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
-                  <span className="text-[10px] text-amber-400 block mb-0.5">امتیاز خالص</span>
+                <div className="gc-profile-stat-card-amber p-2.5 rounded-xl bg-amber-950 border border-amber-800">
+                  <span className="text-[11px] font-bold text-amber-400 block mb-0.5">امتیاز خالص</span>
                   <span className="text-base font-mono font-bold text-amber-300 dir-ltr">
                     {netScore > 0 ? `+${netScore}` : netScore}
                   </span>
@@ -1178,7 +1213,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           {/* 5. Feedback Tab */}
           {activeTab === 'feedback' && (
-            <div className="space-y-6 max-w-xl mx-auto py-2">
+            <div className="space-y-6 w-full py-2">
               <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 text-xs text-slate-300 leading-relaxed">
                 دیدگاه، ایده، پیشنهاد یا گزارش باگ خود را مستقیماً از طریق این بخش برای تیم مدیریت گیک‌کلاب ارسال کنید.
               </div>
@@ -1252,6 +1287,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
 

@@ -4,7 +4,6 @@ import {
   MessageSquarePlus,
   Sun,
   Moon,
-  Rss,
   User
 } from 'lucide-react';
 import { UserProfile } from '../../types/content';
@@ -39,7 +38,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenProfileModal,
   onOpenFeedbackModal,
   onOpenAdminModal,
-  onOpenRSSModal,
   onLogout,
   savedCount,
   unreadInboxCount,
@@ -81,7 +79,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <header className="gc-site-header sticky top-0 z-30 w-full max-w-full overflow-x-clip bg-slate-900/95 backdrop-blur-xl border-b border-slate-800/80 shadow-md shadow-slate-950/20">
-      <div className="gc-site-header-inner max-w-7xl mx-auto px-2.5 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-1.5 sm:gap-4 w-full min-w-0">
+      <div className="gc-site-header-inner px-2.5 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-1.5 sm:gap-4 w-full min-w-0">
         {/* Brand & Wordmark Zone */}
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
           <a 
@@ -98,15 +96,15 @@ export const Navbar: React.FC<NavbarProps> = ({
             }}
             title="صفحه اصلی گیک کلاب"
           >
-            <div className="site-brand-icon-wrap w-8.5 h-8.5 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-white p-0.5 flex items-center justify-center shadow-lg shadow-slate-950/20 ring-1 ring-slate-200/80 group-hover:scale-105 transition-transform duration-200 shrink-0 overflow-hidden">
+            <div className="site-brand-icon-wrap w-[51px] h-[51px] sm:w-[60px] sm:h-[60px] rounded-xl sm:rounded-2xl bg-white p-0.5 flex items-center justify-center shadow-lg shadow-slate-950/20 ring-1 ring-slate-200/80 group-hover:scale-105 transition-transform duration-200 shrink-0 overflow-hidden">
               <img
                 src="/site-icon.png"
                 alt="گیک کلاب"
-                className="site-brand-icon-img w-full h-full object-contain rounded-lg sm:rounded-xl"
+                className="site-brand-icon-img w-[40px] h-[40px] object-contain rounded-lg sm:rounded-xl"
               />
             </div>
             <div className="flex items-center gap-2">
-              <span className="gc-brand-wordmark text-sm sm:text-xl font-black text-slate-100 tracking-tight whitespace-nowrap hover:text-[#0077d9] transition-colors">
+              <span className="gc-brand-wordmark ml-0 pt-0 mt-[7px] -mr-[15px] text-sm sm:text-xl font-black text-slate-100 tracking-tight whitespace-nowrap hover:text-[#0077d9] transition-colors">
                 گیک کلاب
               </span>
             </div>
@@ -139,18 +137,6 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <MessageSquarePlus className="w-4 h-4 text-[#0077d9]" />
               <span className="hidden lg:inline">انتقادات و پیشنهادات</span>
-            </button>
-          )}
-
-          {/* RSS Feed Button - Admin Only */}
-          {Boolean(user?.isAdmin || user?.email?.toLowerCase() === '3dsaz1990@gmail.com') && (
-            <button
-              onClick={onOpenRSSModal}
-              className="gc-navbar-action-btn p-2 sm:px-3 sm:py-2 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-amber-400 border border-slate-700/60 font-medium text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
-              title="فید خبرخوان RSS سایت"
-            >
-              <Rss className="w-4 h-4 text-amber-400" />
-              <span className="hidden xl:inline">فید RSS</span>
             </button>
           )}
 
@@ -196,18 +182,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="gc-user-menu-header px-4 py-3 space-y-1">
                     <p className="gc-user-menu-muted text-[11px] font-medium">نمایه کاربری گیک کلاب</p>
                     <p className="gc-user-menu-title text-sm font-bold truncate">{user.displayName}</p>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="gc-user-menu-muted font-mono dir-ltr">@{user.username || 'user'}</span>
-                      {user.hideEmail ? (
-                        <span className="gc-user-menu-chip text-[10px] px-1.5 py-0.5 rounded font-medium">
-                          ایمیل مخفی
-                        </span>
-                      ) : (
-                        <span className="gc-user-menu-muted text-[10px] font-mono dir-ltr truncate max-w-[130px]">
-                          {user.email}
-                        </span>
-                      )}
-                    </div>
                   </div>
                   
                   <div className="p-2 space-y-1">
@@ -219,7 +193,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }}
                       className="gc-user-menu-item w-full text-right px-3 py-2.5 text-xs font-bold rounded-xl flex items-center justify-between transition cursor-pointer bg-indigo-600/15 text-indigo-300 hover:bg-indigo-600/25 border border-indigo-500/30"
                     >
-                      <span>صفحه کاربری و داشبورد من</span>
+                      <span>صفحه کاربری</span>
                       <User className="w-3.5 h-3.5 text-indigo-400" />
                     </button>
 
@@ -233,7 +207,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         showSavedOnly ? 'gc-user-menu-item-active font-bold' : ''
                       }`}
                     >
-                      <span>مطالب نشان‌شده / ذخیره‌شده</span>
+                      <span>محتوای ذخیره شده</span>
                       {savedCount > 0 && (
                         <span className="gc-user-menu-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                           {savedCount} مورد
@@ -248,24 +222,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                       }}
                       className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
                     >
-                      <span>تغییر پوسته سایت (حالت {theme === 'dark' ? 'روشن' : 'تاریک'})</span>
+                      <span>تغییر پوسته (حالت {theme === 'dark' ? 'روشن' : 'تاریک'})</span>
                     </button>
 
                     {/* 8. PWA Install Button inside menu */}
                     <PWAInstallButton />
-
-                    {/* 9. RSS Feed Modal (Admin Only) */}
-                    {Boolean(user.isAdmin || user.email?.toLowerCase() === '3dsaz1990@gmail.com') && onOpenRSSModal && (
-                      <button
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          onOpenRSSModal();
-                        }}
-                        className="gc-user-menu-item w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                      >
-                        <span>فید خبرخوان RSS (ویژه مدیران)</span>
-                      </button>
-                    )}
 
                     {/* 10. Admin Panel (Admin Only) */}
                     {Boolean(user.isAdmin || user.email?.toLowerCase() === '3dsaz1990@gmail.com') && (

@@ -36,7 +36,9 @@ import {
   SiteAdminSettings,
   SiteStyleId,
   SITE_STYLES,
-  getContentScore
+  getContentScore,
+  isGenericContentTitle,
+  isGenericContentDescription
 } from './types/content';
 import { 
   INITIAL_CONTENT, 
@@ -75,6 +77,7 @@ import {
 import { api } from './services/api';
 import { fetchMetadataFromUrl } from './utils/urlHelper';
 import { transferExternalUrlToCDN } from './services/cdnService';
+import { applyTypographySettings } from './utils/typographyManager';
 
 const STORAGE_KEYS = {
   CONTENT: 'mediahub_content_v1',
@@ -130,6 +133,7 @@ export default function App() {
         const confirmed = Boolean(
           serverItem &&
           (!up.title || serverItem.title === up.title) &&
+          (!up.description || serverItem.description === up.description) &&
           (!up.authorUid || serverItem.authorUid === up.authorUid) &&
           (!up.category || serverItem.category === up.category)
         );
@@ -350,6 +354,21 @@ export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('grid4');
   const [showSavedOnly, setShowSavedOnly] = useState(false);
   const [showTrashOnly, setShowTrashOnly] = useState(false);
+  const [coverOrientations, setCoverOrientations] = useState<Record<string, 'horizontal' | 'vertical'>>({});
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const handleDetectCoverOrientation = React.useCallback((id: string, orientation: 'horizontal' | 'vertical') => {
+    setCoverOrientations((prev) => (prev[id] === orientation ? prev : { ...prev, [id]: orientation }));
+  }, []);
 
 
 
@@ -520,7 +539,24 @@ export default function App() {
     } catch (e) {
       console.warn('LocalStorage save error:', e);
     }
+    applyTypographySettings(siteSettings.typographySettings);
   }, [siteSettings]);
+
+  // Sync public site settings (including typography & component styles) from server on startup
+  useEffect(() => {
+    fetch(`/api/site-settings?_t=${Date.now()}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.success && json.data && typeof json.data === 'object') {
+          setSiteSettings((prev) => ({
+            ...DEFAULT_SITE_SETTINGS,
+            ...prev,
+            ...json.data
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Registered Users list (deduplicated by uid)
   const [usersList, setUsersList] = useState<UserProfile[]>(() => {
@@ -957,30 +993,25 @@ export default function App() {
     setShowSavedOnly(false);
 
     setContents((prev) => [newItem, ...prev]);
-    api.addContent(newItem);
 
-    const isGenericTitle = (newItem.platform !== 'instagram' && !newItem.title) || 
-      newItem.title === 'ویدیوی یوتیوب' || 
-      newItem.title === 'ویدیوی آپارات' || 
-      newItem.title === 'پست اینستاگرام' || 
-      newItem.title === 'محتوای اشتراک‌گذاری شده' || 
-      newItem.title === 'مقاله وب' ||
-      newItem.title.startsWith('مقاله در ') ||
-      newItem.title.startsWith('پست منتخب در') ||
-      newItem.title.startsWith('ویدیوی آموزشی');
+    const isGenericTitle = (newItem.platform !== 'instagram' && isGenericContentTitle(newItem.title));
+    const isGenericDesc = !newItem.hasCustomDescription && isGenericContentDescription(newItem.description);
 
     const needsThumb = !newItem.thumbnail || 
       (!newItem.thumbnail.includes('upc.geekclub.ir') && !newItem.thumbnail.startsWith('/uploads/')) || 
       newItem.thumbnail.startsWith('data:') ||
       newItem.thumbnail.includes('unsplash');
 
-    const shouldEnrichInBackground = Boolean(itemData.needsEnrichment || isGenericTitle || needsThumb);
+    const shouldEnrichInBackground = Boolean(itemData.needsEnrichment || isGenericTitle || isGenericDesc || needsThumb);
 
     if (shouldEnrichInBackground) {
       addToast('info', 'لینک ثبت گردید؛ در حال دریافت اطلاعات و عکس اصلی از سایت مبدا در پس‌زمینه...');
 
       (async () => {
         try {
+          // Ensure the initial content record is persisted on the server before calling /enrich to avoid race conditions
+          await api.addContent(newItem);
+
           let enriched: any = null;
 
           // 1. Call server-side /api/contents/:id/enrich endpoint
@@ -1001,19 +1032,30 @@ export default function App() {
             console.warn('POST /api/contents/:id/enrich fetch error:', err);
           }
 
-          // 2. If enriched call failed completely or didn't return data, call /api/extract-metadata directly
-          const hasRealTitle = enriched?.title && 
-            !['ویدیوی یوتیوب', 'ویدیوی آپارات', 'پست اینستاگرام', 'محتوای اشتراک‌گذاری شده', 'مقاله وب'].includes(enriched.title) &&
-            !enriched.title.startsWith('مقاله در ') &&
-            !enriched.data?.instantFallback;
+          const hasRealTitle = (candidate: any) => Boolean(
+            candidate?.title &&
+            !isGenericContentTitle(candidate.title) &&
+            !candidate?.data?.instantFallback
+          );
+          const hasRealDescription = (candidate: any) => Boolean(
+            candidate?.description &&
+            !isGenericContentDescription(candidate.description) &&
+            !candidate?.data?.instantFallback
+          );
 
-          if (!enriched) {
+          // 2. If enriched call failed or still lacks real title/description, call /api/extract-metadata directly
+          if (!enriched || (!hasRealTitle(enriched) && !hasRealDescription(enriched))) {
             try {
               const metaRes = await fetch(`/api/extract-metadata?url=${encodeURIComponent(newItem.url)}`);
               if (metaRes.ok) {
                 const metaData = await metaRes.json();
-                if (metaData.success && !metaData.data?.instantFallback && (metaData.title || metaData.thumbnail)) {
-                  enriched = { ...metaData };
+                if (metaData.success && !metaData.data?.instantFallback && (metaData.title || metaData.description || metaData.thumbnail)) {
+                  enriched = {
+                    ...(enriched || {}),
+                    ...metaData,
+                    title: hasRealTitle(metaData) ? metaData.title : (enriched?.title || metaData.title),
+                    description: hasRealDescription(metaData) ? metaData.description : (enriched?.description || metaData.description)
+                  };
                 }
               }
             } catch (err) {
@@ -1021,19 +1063,29 @@ export default function App() {
             }
           }
 
-          // 3. Fallback to client-side oEmbed/heuristic parsing for non-Instagram links if server extraction was incomplete
-          if (newItem.platform !== 'instagram' && (!enriched || !enriched.title || !hasRealTitle)) {
+          // 3. Fallback to client-side oEmbed/CORS-proxy parsing for non-Instagram links if title or description is still incomplete
+          if (newItem.platform !== 'instagram' && (!enriched || !hasRealTitle(enriched) || !hasRealDescription(enriched))) {
             try {
               const localMeta = await fetchMetadataFromUrl(newItem.url);
-              if (localMeta && (localMeta.title || localMeta.thumbnail)) {
-                enriched = { ...enriched, ...localMeta };
+              if (localMeta && (localMeta.title || localMeta.description || localMeta.thumbnail)) {
+                enriched = {
+                  ...(enriched || {}),
+                  ...localMeta,
+                  title: hasRealTitle(enriched)
+                    ? enriched.title
+                    : (!isGenericContentTitle(localMeta.title) ? localMeta.title : (enriched?.title || '')),
+                  description: hasRealDescription(enriched)
+                    ? enriched.description
+                    : (!isGenericContentDescription(localMeta.description) ? localMeta.description : (enriched?.description || '')),
+                  thumbnail: enriched?.thumbnail || localMeta.thumbnail
+                };
               }
             } catch (err) {
               console.warn('Local client metadata fetch error:', err);
             }
           }
 
-          if (enriched && (enriched.title || enriched.thumbnail)) {
+          if (enriched && (enriched.title || enriched.description || enriched.thumbnail)) {
             // Ensure thumbnail is stored on personal CDN or local storage
             let finalCover = enriched.thumbnail || enriched.image;
             if (finalCover && finalCover.includes('upc.geekclub.ir/uploads/')) {
@@ -1062,24 +1114,34 @@ export default function App() {
               ? 'carousel'
               : (enriched.mediaType || newItem.mediaType);
 
-            const isGenericEnrichedIgDesc = Boolean(
-              newItem.platform === 'instagram' &&
-              enriched.description && (
-                enriched.description.includes('محتوای اشتراک‌گذاری شده از صفحه') ||
-                enriched.description.includes('محتوای به اشتراک گذاشته شده از اینستاگرام') ||
-                enriched.description.includes('محتوای اشتراک‌گذاری شده از اینستاگرام')
-              )
+            const canApplyTitle = Boolean(
+              newItem.platform !== 'instagram' &&
+              !newItem.hasCustomTitle &&
+              enriched.title &&
+              enriched.title.trim() &&
+              !isGenericContentTitle(enriched.title)
             );
             const canApplyDesc = Boolean(
               enriched.description &&
               enriched.description.trim() &&
-              !isGenericEnrichedIgDesc &&
-              (newItem.platform !== 'instagram' || !newItem.description.trim())
+              !newItem.hasCustomDescription &&
+              !isGenericContentDescription(enriched.description) &&
+              (
+                newItem.platform !== 'instagram' ||
+                !newItem.description.trim() ||
+                isGenericContentDescription(newItem.description)
+              )
+            );
+            const canApplyArticleContent = Boolean(
+              canApplyDesc &&
+              newItem.platform === 'article' &&
+              (!newItem.articleContent?.trim() || isGenericContentDescription(newItem.articleContent))
             );
 
             const updates: Partial<ContentItem> = {
-              ...(newItem.platform !== 'instagram' && !newItem.hasCustomTitle && enriched.title && enriched.title.trim() ? { title: enriched.title.trim() } : {}),
+              ...(canApplyTitle ? { title: enriched.title.trim() } : {}),
               ...(canApplyDesc ? { description: enriched.description.trim() } : {}),
+              ...(canApplyArticleContent ? { articleContent: enriched.description.trim() } : {}),
               ...(finalCover ? { thumbnail: finalCover } : {}),
               ...(enriched.videoUrl ? { videoUrl: enriched.videoUrl } : {}),
               ...(resolvedMediaType ? { mediaType: resolvedMediaType } : {}),
@@ -1102,7 +1164,13 @@ export default function App() {
               needsEnrichment: false
             };
 
-            // Update React state immediately so card reflects real title and cover photo
+            pendingOverridesRef.current.set(newItem.id, {
+              kind: 'edit',
+              at: Date.now(),
+              updates
+            });
+
+            // Update React state immediately so card & reader reflect real title, description, and cover photo
             setContents((prev) =>
               prev.map((c) => {
                 if (c.id !== newItem.id) return c;
@@ -1113,7 +1181,7 @@ export default function App() {
               })
             );
 
-            // Persist merged updates to Cloud Firestore & local DB
+            // Persist merged updates to local DB
             await api.updateContent(newItem.id, updates);
 
             if (enriched.videoUrl) {
@@ -1126,6 +1194,8 @@ export default function App() {
           console.warn('Background metadata enrichment failed:', err);
         }
       })();
+    } else {
+      void api.addContent(newItem);
     }
 
     if (isAutoApproved) {
@@ -1630,6 +1700,105 @@ export default function App() {
     return contents.filter((c) => c.saved).length;
   }, [contents]);
 
+  const getColumnCountForViewMode = (mode: ViewMode, width: number): number => {
+    if (mode === 'compact') return 1;
+    if (mode === 'grid6') {
+      if (width >= 1280) return 6;
+      if (width >= 1024) return 4;
+      if (width >= 768) return 3;
+      if (width >= 640) return 2;
+      return 1;
+    }
+    if (mode === 'grid5') {
+      if (width >= 1280) return 5;
+      if (width >= 1024) return 4;
+      if (width >= 768) return 3;
+      if (width >= 640) return 2;
+      return 1;
+    }
+    if (mode === 'grid4') {
+      if (width >= 1280) return 4;
+      if (width >= 768) return 3;
+      if (width >= 640) return 2;
+      return 1;
+    }
+    if (mode === 'grid3') {
+      if (width >= 1280) return 3;
+      if (width >= 640) return 2;
+      return 1;
+    }
+    if (mode === 'grid2') {
+      return width >= 640 ? 2 : 1;
+    }
+    return 1;
+  };
+
+  const activeGridColumns = getColumnCountForViewMode(viewMode, viewportWidth);
+
+  const packedContentRows = useMemo(() => {
+    if (viewMode === 'compact' || activeGridColumns <= 1) {
+      return null;
+    }
+
+    const getOrientation = (item: ContentItem): 'horizontal' | 'vertical' => {
+      if (coverOrientations[item.id]) return coverOrientations[item.id];
+      if (item.platform === 'instagram') return 'vertical';
+      if (item.platform === 'youtube' && item.url?.includes('/shorts/')) return 'vertical';
+      return 'horizontal';
+    };
+
+    type IndexedItem = { item: ContentItem; idx: number; orient: 'horizontal' | 'vertical' };
+    const pendingH: IndexedItem[] = [];
+    const pendingV: IndexedItem[] = [];
+    const rows: Array<{ key: string; kind: 'horizontal' | 'vertical' | 'mixed'; items: ContentItem[] }> = [];
+
+    filteredContents.forEach((item, idx) => {
+      const orient = getOrientation(item);
+      const entry: IndexedItem = { item, idx, orient };
+      if (orient === 'vertical') {
+        pendingV.push(entry);
+        if (pendingV.length === activeGridColumns) {
+          rows.push({
+            key: `v-${pendingV.map((e) => e.item.id).join('_')}`,
+            kind: 'vertical',
+            items: pendingV.map((e) => e.item)
+          });
+          pendingV.length = 0;
+        }
+      } else {
+        pendingH.push(entry);
+        if (pendingH.length === activeGridColumns) {
+          rows.push({
+            key: `h-${pendingH.map((e) => e.item.id).join('_')}`,
+            kind: 'horizontal',
+            items: pendingH.map((e) => e.item)
+          });
+          pendingH.length = 0;
+        }
+      }
+    });
+
+    // Pack any remaining items in original sorted priority order so no intermediate rows or dual half-empty rows remain
+    const tail = [...pendingH, ...pendingV].sort((a, b) => a.idx - b.idx);
+    while (tail.length > 0) {
+      const chunk = tail.splice(0, activeGridColumns);
+      const allVertical = chunk.every((e) => e.orient === 'vertical');
+      const allHorizontal = chunk.every((e) => e.orient === 'horizontal');
+      const kind: 'horizontal' | 'vertical' | 'mixed' = allVertical
+        ? 'vertical'
+        : allHorizontal
+        ? 'horizontal'
+        : 'mixed';
+      rows.push({
+        key: `${kind}-${chunk.map((e) => e.item.id).join('_')}`,
+        kind,
+        items: chunk.map((e) => e.item)
+      });
+    }
+
+    return rows;
+  }, [filteredContents, activeGridColumns, viewMode, coverOrientations]);
+
   // Dynamic Grid Class based on View Mode
   const getGridClasses = () => {
     switch (viewMode) {
@@ -1645,6 +1814,20 @@ export default function App() {
         return 'grid grid-cols-1 sm:grid-cols-2 gap-6';
       case 'compact':
         return 'flex flex-col gap-4';
+    }
+  };
+
+  const getRowStackSpacingClass = () => {
+    switch (viewMode) {
+      case 'grid6':
+      case 'grid5':
+        return 'space-y-4';
+      case 'grid3':
+      case 'grid2':
+        return 'space-y-6';
+      case 'grid4':
+      default:
+        return 'space-y-4 sm:space-y-6';
     }
   };
 
@@ -1684,7 +1867,7 @@ export default function App() {
       {/* Main Content Area: Right Sidebar (FilterBar) + Left Feed Area or Full Profile Page */}
       <main className="w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1 flex flex-col items-start" dir="rtl">
         {isProfilePageOpen && user ? (
-          <div className="w-full max-w-5xl mx-auto">
+          <div className="w-full">
             <ProfileModal
               isOpen={true}
               isFullPage={true}
@@ -1738,7 +1921,7 @@ export default function App() {
             <div className="feed-main-container flex-1 min-w-0 w-full space-y-6">
           {/* Single Post Permalink Banner */}
           {singlePostId && (
-            <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-indigo-950 via-slate-900 to-indigo-950 border border-indigo-500/40 shadow-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-right">
+            <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-indigo-500/40 shadow-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-right">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 flex items-center justify-center shrink-0">
                   <Bookmark className="w-5 h-5 text-indigo-400" />
@@ -1802,7 +1985,7 @@ export default function App() {
             <div className={getGridClasses()}>
               {[1, 2, 3, 4, 5, 6].map((n) => (
                 <div key={n} className="rounded-3xl border border-slate-800/80 bg-slate-900/60 p-4 space-y-4 animate-pulse">
-                  <div className="w-full h-48 bg-slate-800/80 rounded-2xl" />
+                  <div className="w-full aspect-[3/4] bg-slate-800/80 rounded-2xl" />
                   <div className="space-y-2">
                     <div className="h-4 bg-slate-800 rounded-lg w-3/4" />
                     <div className="h-3 bg-slate-800/60 rounded-lg w-1/2" />
@@ -1815,31 +1998,66 @@ export default function App() {
               ))}
             </div>
           ) : filteredContents.length > 0 ? (
-            <div className={getGridClasses()}>
-              {filteredContents.map((item) => (
-                <ContentCard
-                  key={item.id}
-                  item={item}
-                  viewMode={viewMode}
-                  currentUser={user}
-                  usersList={usersList}
-                  onLike={handleLike}
-                  onDislike={handleDislike}
-                  onOpenComments={(targetItem) => setActiveCommentsItem(targetItem)}
-                  onOpenArticleReader={(targetItem) => {
-                    setActiveArticleItem(targetItem);
-                    const cat = targetItem.category || 'tech';
-                    window.history.pushState({}, '', `/${cat}/post-${targetItem.id}`);
-                  }}
-                  onToggleSave={handleToggleSave}
-                  onShare={handleShare}
-                  onTagClick={(tag) => setSearchQuery(tag)}
-                  onDeleteContent={(id) => handleToggleSoftDelete(id, true)}
-                  onRestoreContent={(id) => handleToggleSoftDelete(id, false)}
-                  onPermanentDelete={handlePermanentDelete}
-                />
-              ))}
-            </div>
+            packedContentRows ? (
+              <div className={getRowStackSpacingClass()}>
+                {packedContentRows.map((row) => (
+                  <div key={row.key} className={getGridClasses()}>
+                    {row.items.map((item) => (
+                      <ContentCard
+                        key={item.id}
+                        item={item}
+                        viewMode={viewMode}
+                        rowAspect={row.kind}
+                        onDetectCoverOrientation={handleDetectCoverOrientation}
+                        currentUser={user}
+                        usersList={usersList}
+                        onLike={handleLike}
+                        onDislike={handleDislike}
+                        onOpenComments={(targetItem) => setActiveCommentsItem(targetItem)}
+                        onOpenArticleReader={(targetItem) => {
+                          setActiveArticleItem(targetItem);
+                          const cat = targetItem.category || 'tech';
+                          window.history.pushState({}, '', `/${cat}/post-${targetItem.id}`);
+                        }}
+                        onToggleSave={handleToggleSave}
+                        onShare={handleShare}
+                        onTagClick={(tag) => setSearchQuery(tag)}
+                        onDeleteContent={(id) => handleToggleSoftDelete(id, true)}
+                        onRestoreContent={(id) => handleToggleSoftDelete(id, false)}
+                        onPermanentDelete={handlePermanentDelete}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className={getGridClasses()}>
+                {filteredContents.map((item) => (
+                  <ContentCard
+                    key={item.id}
+                    item={item}
+                    viewMode={viewMode}
+                    onDetectCoverOrientation={handleDetectCoverOrientation}
+                    currentUser={user}
+                    usersList={usersList}
+                    onLike={handleLike}
+                    onDislike={handleDislike}
+                    onOpenComments={(targetItem) => setActiveCommentsItem(targetItem)}
+                    onOpenArticleReader={(targetItem) => {
+                      setActiveArticleItem(targetItem);
+                      const cat = targetItem.category || 'tech';
+                      window.history.pushState({}, '', `/${cat}/post-${targetItem.id}`);
+                    }}
+                    onToggleSave={handleToggleSave}
+                    onShare={handleShare}
+                    onTagClick={(tag) => setSearchQuery(tag)}
+                    onDeleteContent={(id) => handleToggleSoftDelete(id, true)}
+                    onRestoreContent={(id) => handleToggleSoftDelete(id, false)}
+                    onPermanentDelete={handlePermanentDelete}
+                  />
+                ))}
+              </div>
+            )
           ) : (
             /* Empty State */
             <div className="text-center py-16 px-4 bg-slate-900/40 border border-dashed border-slate-800 rounded-3xl space-y-4">
@@ -1880,11 +2098,11 @@ export default function App() {
               className="inline-flex items-center gap-2 font-bold text-slate-200 hover:text-[#0077d9] transition-colors cursor-pointer"
               title="بازگشت به صفحه اصلی سایت"
             >
-              <span className="site-brand-icon-wrap w-6 h-6 rounded-lg bg-white p-0.5 inline-flex items-center justify-center shadow-sm ring-1 ring-slate-200/70 overflow-hidden shrink-0">
+              <span className="site-brand-icon-wrap w-12 h-12 rounded-xl bg-white p-0.5 inline-flex items-center justify-center shadow-sm ring-1 ring-slate-200/70 overflow-hidden shrink-0">
                 <img
                   src="/site-icon.png"
                   alt="گیک کلاب"
-                  className="site-brand-icon-img w-full h-full object-contain rounded-md"
+                  className="site-brand-icon-img w-full h-full object-contain rounded-lg mb-3"
                 />
               </span>
               <span>گیک کلاب</span>

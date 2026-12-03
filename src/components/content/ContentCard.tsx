@@ -28,6 +28,8 @@ import { resolveContentSource } from '../../utils/sourceHelper';
 interface ContentCardProps {
   item: ContentItem;
   viewMode: ViewMode;
+  rowAspect?: 'horizontal' | 'vertical' | 'mixed';
+  onDetectCoverOrientation?: (id: string, orientation: 'horizontal' | 'vertical') => void;
   currentUser?: UserProfile | null;
   usersList?: UserProfile[];
   onLike: (id: string) => void;
@@ -45,6 +47,8 @@ interface ContentCardProps {
 export const ContentCard: React.FC<ContentCardProps> = ({
   item,
   viewMode,
+  rowAspect,
+  onDetectCoverOrientation,
   currentUser,
   usersList,
   onLike,
@@ -299,6 +303,44 @@ export const ContentCard: React.FC<ContentCardProps> = ({
 
   const sourceInfo = resolveContentSource(item, matchedSharer);
 
+  const defaultCoverOrientation: 'horizontal' | 'vertical' =
+    item.platform === 'instagram' || (item.platform === 'youtube' && item.url?.includes('/shorts/'))
+      ? 'vertical'
+      : 'horizontal';
+  const [naturalOrientation, setNaturalOrientation] = useState<'horizontal' | 'vertical' | null>(null);
+
+  const handleCoverImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const detected: 'horizontal' | 'vertical' =
+      img.naturalHeight > img.naturalWidth * 1.08 ? 'vertical' : 'horizontal';
+    if (naturalOrientation !== detected) {
+      setNaturalOrientation(detected);
+    }
+    onDetectCoverOrientation?.(item.id, detected);
+  };
+
+  const ownOrientation = naturalOrientation || defaultCoverOrientation;
+  const coverObjectFitClass =
+    rowAspect === 'horizontal' || (!rowAspect && ownOrientation === 'horizontal')
+      ? 'object-cover'
+      : 'object-contain';
+
+  const mediaAspectClass =
+    viewMode === 'compact'
+      ? ownOrientation === 'vertical'
+        ? 'sm:w-40 sm:shrink-0 aspect-[3/4]'
+        : 'sm:w-56 sm:shrink-0 aspect-video'
+      : rowAspect === 'vertical'
+      ? 'aspect-[3/4] w-full'
+      : rowAspect === 'horizontal'
+      ? 'aspect-video w-full'
+      : rowAspect === 'mixed'
+      ? 'aspect-[4/5] w-full'
+      : ownOrientation === 'vertical'
+      ? 'aspect-[3/4] w-full'
+      : 'aspect-video w-full';
+
   return (
     <div
       ref={slotRef}
@@ -319,47 +361,45 @@ export const ContentCard: React.FC<ContentCardProps> = ({
         }`}
       >
       {/* Media / Embed Container */}
-      <div className={`gc-content-card-media relative bg-slate-950 overflow-hidden ${
-        viewMode === 'compact' 
-          ? 'sm:w-64 sm:shrink-0 aspect-video sm:aspect-auto' 
-          : 'aspect-video w-full'
-      }`}>
-        {item.platform === 'youtube' && (
-          <>
-            {isPlayingVideo ? (
-              <iframe
-                src={`${item.embedUrl}?autoplay=1&rel=0`}
-                title={item.title}
-                className="w-full h-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            ) : (
-              <div 
-                className="relative w-full h-full cursor-pointer group/media"
-                onClick={handleOpenReader}
-              >
-                <img
-                  src={resolveCoverImageUrl(item.thumbnail, 'youtube', 'card')}
-                  alt={item.title}
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover/media:scale-105 opacity-90 group-hover/media:opacity-100"
-                  loading="lazy"
-                  decoding="async"
-                  onError={(e) => handleImageError(e, getPlatformFallbackImage('youtube', item.url), 'youtube', item.id)}
+      <div className={`gc-content-card-media relative bg-transparent overflow-hidden ${mediaAspectClass}`}>
+        {item.platform === 'youtube' && (() => {
+          const ytCardSrc = resolveCoverImageUrl(item.thumbnail, 'youtube', 'card');
+          return (
+            <>
+              {isPlayingVideo ? (
+                <iframe
+                  src={`${item.embedUrl}?autoplay=1&rel=0`}
+                  title={item.title}
+                  className="w-full h-full border-0"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-black/30" />
-                
-                {/* Play Button Overlay */}
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl text-white flex items-center justify-center shadow-xl shadow-[oklch(0.592_0.249_0.584)]/40 group-hover/media:scale-110 transition-all duration-300 backdrop-blur-sm">
-                    <Play className="w-6 h-6 fill-white ml-0.5" />
+              ) : (
+                <div 
+                  className="relative w-full h-full cursor-pointer group/media overflow-hidden flex items-center justify-center bg-transparent"
+                  onClick={handleOpenReader}
+                >
+                  <img
+                    src={ytCardSrc}
+                    alt={item.title}
+                    className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/media:scale-[1.03]`}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={handleCoverImageLoad}
+                    onError={(e) => handleImageError(e, getPlatformFallbackImage('youtube', item.url), 'youtube', item.id)}
+                  />
+
+                  {/* Play Button Overlay */}
+                  <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
+                    <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl text-white flex items-center justify-center shadow-xl shadow-[oklch(0.592_0.249_0.584)]/40 group-hover/media:scale-110 transition-all duration-300 backdrop-blur-sm">
+                      <Play className="w-6 h-6 fill-white ml-0.5" />
+                    </div>
                   </div>
                 </div>
-
-              </div>
-            )}
-          </>
-        )}
+              )}
+            </>
+          );
+        })()}
 
         {item.platform === 'instagram' && (() => {
           // Normalize slides list (merge slides[] + extra images[] without losing any slide)
@@ -389,9 +429,16 @@ export const ContentCard: React.FC<ContentCardProps> = ({
 
           const firstSlide = slideList[0];
           const hasMultipleSlides = slideList.length > 1;
+          const igCoverSrc = resolveCoverImageUrl(
+            firstSlide.type === 'video'
+              ? (firstSlide.thumbnail || firstSlide.url || item.thumbnail)
+              : (firstSlide.url || firstSlide.thumbnail || item.thumbnail),
+            'instagram',
+            'card'
+          );
 
           return (
-            <div className="relative w-full h-full bg-slate-950 flex items-center justify-center group/ig">
+            <div className="relative w-full h-full bg-transparent flex items-center justify-center group/ig">
               {/* Media Display (loads only cover slide in main feed) */}
               {firstSlide.type === 'video' ? (
                 isPlayingVideo ? (
@@ -416,19 +463,19 @@ export const ContentCard: React.FC<ContentCardProps> = ({
                   </div>
                 ) : (
                   <div
-                    className="relative w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-slate-950"
+                    className="relative w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-transparent"
                     onClick={handleOpenReader}
                   >
                     <img
-                      src={resolveCoverImageUrl(firstSlide.thumbnail || firstSlide.url || item.thumbnail, 'instagram', 'card')}
+                      src={igCoverSrc}
                       alt={item.title || 'پست اینستاگرام'}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover/ig:scale-105 opacity-95 group-hover/ig:opacity-100"
+                      className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/ig:scale-[1.03]`}
                       loading="lazy"
                       decoding="async"
+                      onLoad={handleCoverImageLoad}
                       onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-black/25 pointer-events-none" />
-                    <div className="absolute inset-0 flex items-center justify-center z-20">
+                    <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
                       <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl text-white flex items-center justify-center shadow-xl shadow-[oklch(0.592_0.249_0.584)]/40 group-hover/ig:scale-110 transition-all duration-300 backdrop-blur-sm">
                         <Play className="w-6 h-6 fill-white ml-0.5" />
                       </div>
@@ -437,18 +484,18 @@ export const ContentCard: React.FC<ContentCardProps> = ({
                 )
               ) : (
                 <div 
-                  className="relative w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-slate-950"
+                  className="relative w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-transparent"
                   onClick={handleOpenReader}
                 >
                   <img
-                    src={resolveCoverImageUrl(firstSlide.url || firstSlide.thumbnail || item.thumbnail, 'instagram', 'card')}
+                    src={igCoverSrc}
                     alt={item.title || 'پست اینستاگرام'}
-                    className="w-full h-full object-cover transition-transform duration-500 group-hover/ig:scale-105 opacity-95 group-hover/ig:opacity-100"
+                    className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/ig:scale-[1.03]`}
                     loading="lazy"
                     decoding="async"
+                    onLoad={handleCoverImageLoad}
                     onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-black/25 pointer-events-none" />
                 </div>
               )}
 
@@ -465,101 +512,110 @@ export const ContentCard: React.FC<ContentCardProps> = ({
           );
         })()}
 
-        {item.platform === 'aparat' && (
-          <>
-            {isPlayingVideo ? (
-              <iframe
-                src={item.embedUrl}
-                title={item.title}
-                className="w-full h-full border-0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-              />
-            ) : (
-              <div 
-                className="relative w-full h-full cursor-pointer group/media"
-                onClick={handleOpenReader}
-              >
-                <img
-                  src={resolveCoverImageUrl(item.thumbnail, 'aparat', 'card')}
-                  alt={item.title}
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover/media:scale-105 opacity-90 group-hover/media:opacity-100"
-                  loading="lazy"
-                  decoding="async"
-                  onError={(e) => handleImageError(e, getPlatformFallbackImage('aparat', item.url), 'aparat', item.id)}
+        {item.platform === 'aparat' && (() => {
+          const apCardSrc = resolveCoverImageUrl(item.thumbnail, 'aparat', 'card');
+          return (
+            <>
+              {isPlayingVideo ? (
+                <iframe
+                  src={item.embedUrl}
+                  title={item.title}
+                  className="w-full h-full border-0"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-black/30" />
-                
-                {/* Play Button Overlay */}
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl text-white flex items-center justify-center shadow-xl shadow-[oklch(0.592_0.249_0.584)]/40 group-hover/media:scale-110 transition-all duration-300 backdrop-blur-sm">
+              ) : (
+                <div 
+                  className="relative w-full h-full cursor-pointer group/media overflow-hidden flex items-center justify-center bg-transparent"
+                  onClick={handleOpenReader}
+                >
+                  <img
+                    src={apCardSrc}
+                    alt={item.title}
+                    className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/media:scale-[1.03]`}
+                    loading="lazy"
+                    decoding="async"
+                    onLoad={handleCoverImageLoad}
+                    onError={(e) => handleImageError(e, getPlatformFallbackImage('aparat', item.url), 'aparat', item.id)}
+                  />
+
+                  {/* Play Button Overlay */}
+                  <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
+                    <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl text-white flex items-center justify-center shadow-xl shadow-[oklch(0.592_0.249_0.584)]/40 group-hover/media:scale-110 transition-all duration-300 backdrop-blur-sm">
+                      <Play className="w-6 h-6 fill-white ml-0.5" />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          );
+        })()}
+
+        {item.platform === 'telegram' && (() => {
+          const tgCardSrc = resolveCoverImageUrl(item.thumbnail, 'telegram', 'card');
+          return (
+            <div
+              className="relative w-full h-full cursor-pointer group/tg overflow-hidden flex items-center justify-center bg-transparent"
+              onClick={handleOpenReader}
+            >
+              <img
+                src={tgCardSrc}
+                alt={item.title || 'پست تلگرام'}
+                className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/tg:scale-[1.03]`}
+                loading="lazy"
+                decoding="async"
+                onLoad={handleCoverImageLoad}
+                onError={(e) => handleImageError(e, getPlatformFallbackImage('telegram', item.url), 'telegram', item.id)}
+              />
+
+              {item.videoUrl ? (
+                <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
+                  <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-sky-600 text-white flex items-center justify-center shadow-xl shadow-sky-600/40 group-hover/tg:scale-110 transition-all duration-300 backdrop-blur-sm">
                     <Play className="w-6 h-6 fill-white ml-0.5" />
                   </div>
                 </div>
-              </div>
-            )}
-          </>
-        )}
-
-        {item.platform === 'telegram' && (
-          <div
-            className="relative w-full h-full cursor-pointer group/tg bg-slate-950"
-            onClick={handleOpenReader}
-          >
-            <img
-              src={resolveCoverImageUrl(item.thumbnail, 'telegram', 'card')}
-              alt={item.title || 'پست تلگرام'}
-              className="w-full h-full object-cover transition-transform duration-500 group-hover/tg:scale-105 opacity-90 group-hover/tg:opacity-100"
-              loading="lazy"
-              decoding="async"
-              onError={(e) => handleImageError(e, getPlatformFallbackImage('telegram', item.url), 'telegram', item.id)}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/25 to-black/30" />
-
-            {item.videoUrl ? (
-              <div className="absolute inset-0 flex items-center justify-center z-20">
-                <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-sky-600 text-white flex items-center justify-center shadow-xl shadow-sky-600/40 group-hover/tg:scale-110 transition-all duration-300 backdrop-blur-sm">
-                  <Play className="w-6 h-6 fill-white ml-0.5" />
+              ) : (
+                <div className="absolute inset-0 flex items-center justify-center z-20 opacity-0 group-hover/tg:opacity-100 transition-opacity duration-300 pointer-events-none">
+                  <div className="px-4 py-2 rounded-2xl bg-sky-600 text-white text-xs font-bold flex items-center gap-2 shadow-xl shadow-sky-600/40 transform translate-y-2 group-hover/tg:translate-y-0 transition-transform">
+                    <Send className="w-4 h-4" />
+                    مشاهده پست تلگرام
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/tg:opacity-100 transition-opacity duration-300">
-                <div className="px-4 py-2 rounded-2xl bg-sky-600 text-white text-xs font-bold flex items-center gap-2 shadow-xl shadow-sky-600/40 transform translate-y-2 group-hover/tg:translate-y-0 transition-transform">
-                  <Send className="w-4 h-4" />
-                  مشاهده پست تلگرام
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          );
+        })()}
 
-        {item.platform === 'article' && (
-          <div 
-            className="relative w-full h-full cursor-pointer group/art"
-            onClick={handleOpenReader}
-          >
-            <img
-              src={resolveCoverImageUrl(item.thumbnail, 'article', 'card')}
-              alt={item.title}
-              className="w-full h-full object-cover transition-transform duration-500 group-hover/art:scale-105 opacity-85 group-hover/art:opacity-100"
-              loading="lazy"
-              decoding="async"
-              onError={(e) => handleImageError(e, getPlatformFallbackImage('article', item.url), 'article', item.id)}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/30 to-black/30" />
-            
-            <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover/art:opacity-100 transition-opacity duration-300">
-              <div className="px-4 py-2 rounded-2xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-2 shadow-xl shadow-emerald-600/40 transform translate-y-2 group-hover/art:translate-y-0 transition-transform">
-                <BookOpen className="w-4 h-4" />
-                مطالعه مقاله
+        {item.platform === 'article' && (() => {
+          const artCardSrc = resolveCoverImageUrl(item.thumbnail, 'article', 'card');
+          return (
+            <div 
+              className="relative w-full h-full cursor-pointer group/art overflow-hidden flex items-center justify-center bg-transparent"
+              onClick={handleOpenReader}
+            >
+              <img
+                src={artCardSrc}
+                alt={item.title}
+                className={`relative z-10 w-full h-full ${coverObjectFitClass} transition-transform duration-500 group-hover/art:scale-[1.03]`}
+                loading="lazy"
+                decoding="async"
+                onLoad={handleCoverImageLoad}
+                onError={(e) => handleImageError(e, getPlatformFallbackImage('article', item.url), 'article', item.id)}
+              />
+
+              <div className="absolute inset-0 flex items-center justify-center z-20 opacity-0 group-hover/art:opacity-100 transition-opacity duration-300 pointer-events-none">
+                <div className="px-4 py-2 rounded-2xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-2 shadow-xl shadow-emerald-600/40 transform translate-y-2 group-hover/art:translate-y-0 transition-transform">
+                  <BookOpen className="w-4 h-4" />
+                  مطالعه مقاله
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Top-Right Pending Status */}
         {item.approvalStatus === 'pending' && (
-          <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
             <span className="text-[10px] font-bold px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 flex items-center gap-1 shadow-md animate-pulse">
               <Clock className="w-3 h-3 text-slate-950" />
               در انتظار بررسی
@@ -569,7 +625,7 @@ export const ContentCard: React.FC<ContentCardProps> = ({
 
         {/* Top-Left Live Enriching Badge */}
         {item.needsEnrichment && (
-          <div className="absolute top-3 left-3 z-10 flex items-center gap-1.5">
+          <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5">
             <span className="text-[10px] font-bold px-2.5 py-1 rounded-xl bg-indigo-600/90 text-white flex items-center gap-1.5 shadow-md backdrop-blur-md animate-pulse border border-indigo-400/30">
               <Loader2 className="w-3 h-3 animate-spin text-amber-300" />
               {item.platform === 'instagram' 

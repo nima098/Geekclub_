@@ -1,5 +1,5 @@
 import { auth } from '../lib/firebase';
-import { ContentItem, CommentItem, Platform, Category, SortOption } from '../types/content';
+import { ContentItem, CommentItem, Platform, Category, SortOption, FailedDownloadReport } from '../types/content';
 import { FALLBACK_IMAGES, getAuthorAvatar } from '../utils/imageHelper';
 import { INITIAL_CONTENT, INITIAL_COMMENTS } from '../data/initialData';
 
@@ -138,6 +138,37 @@ function removeDeletedId(id: string) {
   } catch {}
 }
 
+export async function safeReadJsonResponse<T = any>(
+  res: Response,
+  fallbackMessage: string
+): Promise<T & { success?: boolean; message?: string }> {
+  const rawText = await res.text().catch(() => '');
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      success: false,
+      message: res.ok
+        ? fallbackMessage
+        : `پاسخ خالی از سرور دریافت شد (کد وضعیت: ${res.status}). لطفاً دوباره تلاش کنید.`
+    } as T & { success?: boolean; message?: string };
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const looksLikeHtml = trimmed.startsWith('<') || /<!doctype/i.test(trimmed);
+    const statusHint =
+      res.status === 504 || res.status === 502 || res.status === 503
+        ? `مهلت پاسخ‌گویی سرور به پایان رسید (${res.status}). ممکن است منبع خارجی کند باشد یا در حال مسدودسازی باشد.`
+        : looksLikeHtml
+          ? `سرور به جای پاسخ JSON صفحه خطا برگرداند (کد وضعیت: ${res.status}).`
+          : `${fallbackMessage} (پاسخ نامعتبر از سرور، کد وضعیت: ${res.status})`;
+    return {
+      success: false,
+      message: statusHint
+    } as T & { success?: boolean; message?: string };
+  }
+}
+
 export const api = {
   // 1. Fetch contents via Server REST API (100% sanction-proof, works everywhere without 403 errors in Iran)
   async getContents(filters?: {
@@ -247,7 +278,8 @@ export const api = {
       images: contentData.images || [],
       slides: contentData.slides || [],
       apifyFetched: Boolean(contentData.apifyFetched),
-      hasCustomTitle: Boolean(contentData.hasCustomTitle)
+      hasCustomTitle: Boolean(contentData.hasCustomTitle),
+      hasCustomDescription: Boolean(contentData.hasCustomDescription)
     };
 
     // Primary: Express REST API endpoint
@@ -649,7 +681,7 @@ export const api = {
         method: 'POST',
         headers: await getAdminHeaders()
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در مهاجرت به دیتابیس PostgreSQL');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در مهاجرت به دیتابیس PostgreSQL' };
     }
@@ -661,8 +693,7 @@ export const api = {
       const res = await fetch('/api/debug/apify', {
         headers: await getAdminHeaders()
       });
-      if (res.ok) return await res.json();
-      return { success: false, message: 'HTTP error ' + res.status };
+      return await safeReadJsonResponse(res, 'HTTP error ' + res.status);
     } catch (err: any) {
       return { success: false, message: err.message };
     }
@@ -676,7 +707,7 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify({ url })
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در ارتباط با سرور تست');
     } catch (err: any) {
       return { success: false, error: err.message, message: 'خطا در ارتباط با سرور تست' };
     }
@@ -698,7 +729,7 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify(options || {})
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در برقراری ارتباط با خط لوله دیباگ اینستاگرام');
     } catch (err: any) {
       return {
         success: false,
@@ -715,7 +746,7 @@ export const api = {
         method: 'POST',
         headers: await getAdminHeaders()
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در آزادسازی صف پردازش‌ها');
     } catch (err: any) {
       return { success: false, message: err.message };
     }
@@ -788,7 +819,7 @@ export const api = {
         method: 'POST',
         headers: await getAdminHeaders()
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در اصلاح سطل زباله');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در اصلاح سطل زباله' };
     }
@@ -802,7 +833,7 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify(config)
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در ذخیره تنظیمات Composio');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در ذخیره تنظیمات Composio' };
     }
@@ -814,7 +845,7 @@ export const api = {
       const res = await fetch('/api/composio/status', {
         headers: await getAdminHeaders()
       });
-      if (res.ok) return await res.json();
+      if (res.ok) return await safeReadJsonResponse(res, 'خطا در بررسی وضعیت Composio');
     } catch {}
     return { success: false, connected: false };
   },
@@ -827,7 +858,7 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify({ username: targetUsername || 'esmaeelgray' })
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در همگام‌سازی با Composio');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در همگام‌سازی با Composio' };
     }
@@ -844,7 +875,7 @@ export const api = {
           senderAccount: senderAccount || 'esmaeelgray'
         })
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در همگام‌سازی پیام‌های دایرکت Composio');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در همگام‌سازی پیام‌های دایرکت Composio' };
     }
@@ -861,7 +892,7 @@ export const api = {
           callbackUrl: callbackUrl || 'https://geekclub.ir/api/composio/webhook'
         })
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در ثبت برنامه وب‌هوک Composio');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در ثبت برنامه وب‌هوک Composio' };
     }
@@ -874,7 +905,7 @@ export const api = {
         method: 'POST',
         headers: await getAdminHeaders()
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در اجرای تست عیب‌یابی دایرکت‌ها');
     } catch (err: any) {
       return { success: false, message: err.message || 'خطا در اجرای تست عیب‌یابی دایرکت‌ها' };
     }
@@ -903,7 +934,7 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify(params)
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در دریافت لیست محتواهای منبع');
     } catch (err: any) {
       return { success: false, message: err?.message || 'خطا در دریافت لیست محتواهای منبع' };
     }
@@ -927,9 +958,98 @@ export const api = {
         headers: await getAdminHeaders(),
         body: JSON.stringify(params)
       });
-      return await res.json();
+      return await safeReadJsonResponse(res, 'خطا در افزودن دسته‌ای محتواها');
     } catch (err: any) {
       return { success: false, message: err?.message || 'خطا در افزودن دسته‌ای محتواها' };
+    }
+  },
+
+  // 38. Failed Downloads Report & Retry APIs (Admin)
+  async getFailedDownloads(status: 'all' | 'failed' | 'resolved' = 'all'): Promise<{
+    success: boolean;
+    data: FailedDownloadReport[];
+    summary: { total: number; failedCount: number; resolvedCount: number };
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/failed-downloads?status=${encodeURIComponent(status)}&_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: await getAdminHeaders()
+      });
+      const json = await safeReadJsonResponse(res, 'خطا در دریافت گزارش دانلودهای ناموفق');
+      if (res.ok && json?.success) {
+        return {
+          success: true,
+          data: Array.isArray(json.data) ? json.data : [],
+          summary: json.summary || { total: 0, failedCount: 0, resolvedCount: 0 }
+        };
+      }
+      return { success: false, data: [], summary: { total: 0, failedCount: 0, resolvedCount: 0 }, message: json?.message };
+    } catch (err: any) {
+      return { success: false, data: [], summary: { total: 0, failedCount: 0, resolvedCount: 0 }, message: err?.message };
+    }
+  },
+
+  async retryFailedDownload(id: string): Promise<{
+    success: boolean;
+    resolved?: boolean;
+    contentUpdated?: boolean;
+    item?: FailedDownloadReport;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/failed-downloads/${encodeURIComponent(id)}/retry`, {
+        method: 'POST',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در تلاش مجدد');
+    } catch (err: any) {
+      return { success: false, resolved: false, message: err?.message || 'خطا در برقراری ارتباط با سرور' };
+    }
+  },
+
+  async retryAllFailedDownloads(ids?: string[]): Promise<{
+    success: boolean;
+    totalProcessed?: number;
+    succeededCount?: number;
+    failedCount?: number;
+    data?: FailedDownloadReport[];
+    summary?: { total: number; failedCount: number; resolvedCount: number };
+    message?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/failed-downloads/retry-all', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify(ids && ids.length > 0 ? { ids } : {})
+      });
+      return await safeReadJsonResponse(res, 'خطا در تلاش مجدد دسته‌ای');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در تلاش مجدد دسته‌ای' };
+    }
+  },
+
+  async deleteFailedDownload(id: string): Promise<{ success: boolean; message?: string }> {
+    try {
+      const res = await fetch(`/api/admin/failed-downloads/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در حذف گزارش');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در حذف گزارش' };
+    }
+  },
+
+  async clearFailedDownloads(scope: 'all' | 'resolved' = 'all'): Promise<{ success: boolean; message?: string }> {
+    try {
+      const res = await fetch(`/api/admin/failed-downloads?scope=${encodeURIComponent(scope)}`, {
+        method: 'DELETE',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در پاکسازی گزارش‌ها');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در پاکسازی گزارش‌ها' };
     }
   }
 };

@@ -58,12 +58,21 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/60">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center">
+        <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center gap-3 bg-slate-900/60">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="بستن"
+            className="w-9 h-9 p-0 m-0 leading-none text-center rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-400 hover:text-white transition cursor-pointer inline-flex items-center justify-center shrink-0"
+          >
+            <X className="w-5 h-5 block m-0 shrink-0" />
+          </button>
+
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-10 h-10 rounded-2xl bg-indigo-600/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shrink-0">
               <MessageSquare className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
                 نظرات و دیدگاه‌ها
                 <span className="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold border border-slate-700">
@@ -75,15 +84,6 @@ export const CommentsModal: React.FC<CommentsModalProps> = ({
               </p>
             </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="بستن"
-            className="w-9 h-9 p-0 m-0 leading-none text-center rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-400 hover:text-white transition cursor-pointer inline-flex items-center justify-center shrink-0"
-          >
-            <X className="w-5 h-5 block m-0 shrink-0" />
-          </button>
         </div>
 
         {/* Comments List */}

@@ -75,7 +75,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
     >
       {/* 1. Sidebar Header */}
       <div className="feed-sidebar-header flex items-center justify-between border-b border-slate-800/80 light:border-slate-200/80 pb-3.5">
-        <div>
+        <div className="w-full flex-1 min-w-0">
           <h3 className="text-sm font-black text-slate-100 light:text-slate-900">
             فیلترها و دسته‌بندی
           </h3>
@@ -181,7 +181,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               onClick={() => onPlatformChange('instagram')}
               className={`btn-filter-platform-instagram w-full flex items-center justify-start px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                 selectedPlatform === 'instagram'
-                  ? 'bg-gradient-to-r from-amber-500 via-rose-500 to-purple-600 text-white shadow-md shadow-rose-500/30 font-black'
+                  ? 'bg-pink-600 text-white shadow-md shadow-pink-600/30 font-black'
                   : 'bg-slate-800/60 light:bg-slate-100 hover:bg-slate-800 light:hover:bg-slate-200 text-slate-300 light:text-slate-700 border border-slate-750 light:border-slate-200'
               }`}
             >

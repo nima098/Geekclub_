@@ -11,14 +11,15 @@ import {
   RotateCcw,
   RotateCw,
   Check,
-  Loader2
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
 
 declare global {
   interface Window {
     YT?: any;
     onYouTubeIframeAPIReady?: () => void;
-    __ytApiReadyCallbacks?: Array<() => void>;
+    __ytApiLoadPromise?: Promise<void>;
   }
 }
 
@@ -43,38 +44,69 @@ const QUALITY_LABELS: Record<string, string> = {
   tiny: '144p'
 };
 
-function loadYouTubeIframeAPI(): Promise<void> {
+function loadYouTubeIframeAPI(timeoutMs = 9000): Promise<void> {
   if (typeof window === 'undefined') return Promise.resolve();
   if (window.YT && window.YT.Player) return Promise.resolve();
+  if (window.__ytApiLoadPromise) return window.__ytApiLoadPromise;
 
-  return new Promise((resolve) => {
-    window.__ytApiReadyCallbacks = window.__ytApiReadyCallbacks || [];
-    window.__ytApiReadyCallbacks.push(resolve);
+  const promise = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer = 0;
+    let poll = 0;
+
+    const finishSuccess = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      resolve();
+    };
+
+    const finishError = (reason: string) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      window.__ytApiLoadPromise = undefined;
+      const staleTag = document.querySelector('script[src*="youtube.com/iframe_api"]');
+      if (staleTag && !(window.YT && window.YT.Player)) {
+        staleTag.remove();
+      }
+      reject(new Error(reason));
+    };
+
+    timer = window.setTimeout(() => {
+      finishError('YouTube IFrame API load timeout');
+    }, timeoutMs);
+
+    poll = window.setInterval(() => {
+      if (window.YT && window.YT.Player) {
+        finishSuccess();
+      }
+    }, 120);
+
+    const prevCallback = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (typeof prevCallback === 'function') {
+        try {
+          prevCallback();
+        } catch {}
+      }
+      finishSuccess();
+    };
 
     const existingScript = document.querySelector('script[src*="youtube.com/iframe_api"]');
     if (!existingScript) {
-      const prevCallback = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        if (typeof prevCallback === 'function') prevCallback();
-        const queue = window.__ytApiReadyCallbacks || [];
-        window.__ytApiReadyCallbacks = [];
-        queue.forEach((cb) => cb());
-      };
       const tag = document.createElement('script');
       tag.src = 'https://www.youtube.com/iframe_api';
       tag.async = true;
+      tag.onerror = () => finishError('YouTube IFrame API blocked or unreachable');
       document.head.appendChild(tag);
-    } else {
-      const poll = window.setInterval(() => {
-        if (window.YT && window.YT.Player) {
-          window.clearInterval(poll);
-          const queue = window.__ytApiReadyCallbacks || [];
-          window.__ytApiReadyCallbacks = [];
-          queue.forEach((cb) => cb());
-        }
-      }, 100);
     }
   });
+
+  window.__ytApiLoadPromise = promise;
+  return promise;
 }
 
 function formatDuration(seconds: number): string {
@@ -101,6 +133,8 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   const hideControlsTimerRef = useRef<number | null>(null);
 
   const [isReady, setIsReady] = useState(false);
+  const [apiError, setApiError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [hasStarted, setHasStarted] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isEnded, setIsEnded] = useState(false);
@@ -145,6 +179,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
   useEffect(() => {
     let cancelled = false;
     setIsReady(false);
+    setApiError(false);
     setHasStarted(false);
     setIsPlaying(false);
     setIsEnded(false);
@@ -153,96 +188,103 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
     setShowSettings(false);
     setSettingsTab('main');
 
-    loadYouTubeIframeAPI().then(() => {
-      if (cancelled || !mountNodeRef.current || !window.YT?.Player) return;
+    loadYouTubeIframeAPI()
+      .then(() => {
+        if (cancelled || !mountNodeRef.current || !window.YT?.Player) return;
 
-      if (playerRef.current) {
-        try {
-          playerRef.current.destroy();
-        } catch {}
-        playerRef.current = null;
-      }
+        if (playerRef.current) {
+          try {
+            playerRef.current.destroy();
+          } catch {}
+          playerRef.current = null;
+        }
 
-      const targetDiv = document.createElement('div');
-      targetDiv.style.width = '100%';
-      targetDiv.style.height = '100%';
-      mountNodeRef.current.innerHTML = '';
-      mountNodeRef.current.appendChild(targetDiv);
+        const targetDiv = document.createElement('div');
+        targetDiv.style.width = '100%';
+        targetDiv.style.height = '100%';
+        mountNodeRef.current.innerHTML = '';
+        mountNodeRef.current.appendChild(targetDiv);
 
-      playerRef.current = new window.YT.Player(targetDiv, {
-        videoId,
-        width: '100%',
-        height: '100%',
-        playerVars: {
-          autoplay: 1,
-          mute: 0,
-          controls: 0,
-          rel: 0,
-          modestbranding: 1,
-          iv_load_policy: 3,
-          fs: 0,
-          disablekb: 1,
-          playsinline: 1,
-          enablejsapi: 1,
-          origin: window.location.origin
-        },
-        events: {
-          onReady: (event: any) => {
-            if (cancelled) return;
-            setIsReady(true);
-            try {
-              const dur = event.target.getDuration?.() || 0;
-              if (dur > 0) setDuration(dur);
-              event.target.unMute?.();
-              const vol = event.target.getVolume?.();
-              if (typeof vol === 'number' && vol > 0) {
-                setVolume(vol);
-              } else {
-                event.target.setVolume?.(80);
-                setVolume(80);
-              }
-              setIsMuted(false);
-              const levels = event.target.getAvailableQualityLevels?.();
-              if (Array.isArray(levels) && levels.length > 0) {
-                setAvailableQualities(['auto', ...levels.filter((l: string) => l !== 'auto')]);
-              }
-              event.target.playVideo?.();
-            } catch {}
+        playerRef.current = new window.YT.Player(targetDiv, {
+          videoId,
+          width: '100%',
+          height: '100%',
+          playerVars: {
+            autoplay: 1,
+            mute: 0,
+            controls: 0,
+            rel: 0,
+            modestbranding: 1,
+            iv_load_policy: 3,
+            fs: 0,
+            disablekb: 1,
+            playsinline: 1,
+            enablejsapi: 1,
+            origin: window.location.origin
           },
-          onStateChange: (event: any) => {
-            if (cancelled || !window.YT?.PlayerState) return;
-            const state = event.data;
-            const PS = window.YT.PlayerState;
-            if (state === PS.PLAYING) {
-              setHasStarted(true);
-              setIsPlaying(true);
-              setIsEnded(false);
-              setIsBuffering(false);
+          events: {
+            onReady: (event: any) => {
+              if (cancelled) return;
+              setIsReady(true);
+              setApiError(false);
               try {
                 const dur = event.target.getDuration?.() || 0;
                 if (dur > 0) setDuration(dur);
-                const muted = event.target.isMuted?.();
-                if (typeof muted === 'boolean') setIsMuted(muted);
+                event.target.unMute?.();
+                const vol = event.target.getVolume?.();
+                if (typeof vol === 'number' && vol > 0) {
+                  setVolume(vol);
+                } else {
+                  event.target.setVolume?.(80);
+                  setVolume(80);
+                }
+                setIsMuted(false);
                 const levels = event.target.getAvailableQualityLevels?.();
                 if (Array.isArray(levels) && levels.length > 0) {
                   setAvailableQualities(['auto', ...levels.filter((l: string) => l !== 'auto')]);
                 }
+                event.target.playVideo?.();
               } catch {}
-            } else if (state === PS.PAUSED || state === PS.UNSTARTED || state === PS.CUED) {
-              setIsPlaying(false);
-              setIsBuffering(false);
-            } else if (state === PS.ENDED) {
-              setIsPlaying(false);
-              setIsEnded(true);
-              setIsBuffering(false);
-              setShowControls(true);
-            } else if (state === PS.BUFFERING) {
-              setIsBuffering(true);
+            },
+            onStateChange: (event: any) => {
+              if (cancelled || !window.YT?.PlayerState) return;
+              const state = event.data;
+              const PS = window.YT.PlayerState;
+              if (state === PS.PLAYING) {
+                setHasStarted(true);
+                setIsPlaying(true);
+                setIsEnded(false);
+                setIsBuffering(false);
+                try {
+                  const dur = event.target.getDuration?.() || 0;
+                  if (dur > 0) setDuration(dur);
+                  const muted = event.target.isMuted?.();
+                  if (typeof muted === 'boolean') setIsMuted(muted);
+                  const levels = event.target.getAvailableQualityLevels?.();
+                  if (Array.isArray(levels) && levels.length > 0) {
+                    setAvailableQualities(['auto', ...levels.filter((l: string) => l !== 'auto')]);
+                  }
+                } catch {}
+              } else if (state === PS.PAUSED || state === PS.UNSTARTED || state === PS.CUED) {
+                setIsPlaying(false);
+                setIsBuffering(false);
+              } else if (state === PS.ENDED) {
+                setIsPlaying(false);
+                setIsEnded(true);
+                setIsBuffering(false);
+                setShowControls(true);
+              } else if (state === PS.BUFFERING) {
+                setIsBuffering(true);
+              }
             }
           }
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setApiError(true);
         }
       });
-    });
 
     return () => {
       cancelled = true;
@@ -256,7 +298,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
         playerRef.current = null;
       }
     };
-  }, [videoId]);
+  }, [videoId, retryCount]);
 
   // Poll playback progress while playing or seeking
   useEffect(() => {
@@ -486,10 +528,17 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
       }`}
       style={isFullscreen ? undefined : { maxWidth: 'min(100%, max(480px, calc(56vh * 16 / 9)))' }}
     >
+      {/* In-flow 16:9 Intrinsic Sizer (prevents 0px height/bottom-0 layout bugs before iframe loads) */}
+      <div
+        aria-hidden="true"
+        className={isFullscreen ? 'w-full h-full' : 'w-full pt-[56.25%] min-h-[220px] sm:min-h-[300px]'}
+      />
+
       {/* YouTube IFrame API Mount Container (controls=0, completely under custom interactive shield) */}
       <div
         ref={mountNodeRef}
         className="absolute inset-0 w-full h-full pointer-events-none"
+        style={{ top: 0, right: 0, bottom: 0, left: 0 }}
       />
 
       {/* Interactive Video Surface Shield: prevents native YouTube "More videos" / pause popup & handles Play/Pause */}
@@ -499,14 +548,22 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
             setShowSettings(false);
             return;
           }
+          if (apiError && !isReady) {
+            setRetryCount((prev) => prev + 1);
+            return;
+          }
           togglePlayPause();
         }}
         onDoubleClick={toggleFullscreen}
         className="absolute inset-0 z-10 cursor-pointer"
+        style={{ top: 0, right: 0, bottom: 0, left: 0 }}
       >
         {/* Paused / Initial / Ended Cover so YouTube's "More videos" overlay never shows */}
         {showPausedCover && (
-          <div className="absolute inset-0 bg-black/75 flex items-center justify-center transition-opacity duration-200">
+          <div
+            className="absolute inset-0 bg-black/75 flex flex-col items-center justify-center gap-3 pb-12 transition-opacity duration-200"
+            style={{ top: 0, right: 0, bottom: 0, left: 0 }}
+          >
             {posterUrl && (
               <img
                 src={posterUrl}
@@ -517,7 +574,9 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
             )}
             <div className="absolute inset-0 bg-black/45 pointer-events-none" />
             <div className="relative z-10 w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 text-white flex items-center justify-center shadow-2xl transition-transform duration-150 hover:scale-105">
-              {!isReady ? (
+              {apiError && !isReady ? (
+                <RefreshCw className="w-7 h-7 text-white" />
+              ) : !isReady ? (
                 <Loader2 className="w-7 h-7 animate-spin text-white" />
               ) : isEnded ? (
                 <RotateCcw className="w-7 h-7 text-white" />
@@ -525,12 +584,23 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
                 <Play className="w-7 h-7 fill-white text-white ml-0.5" />
               )}
             </div>
+            {apiError && !isReady && (
+              <span
+                dir="rtl"
+                className="relative z-10 px-3 py-1 rounded-lg bg-black/75 border border-white/15 text-[11px] sm:text-xs text-white/90 text-center max-w-[85%]"
+              >
+                ارتباط با یوتیوب برقرار نشد — در صورت نیاز فیلترشکن را روشن کرده و دوباره کلیک کنید
+              </span>
+            )}
           </div>
         )}
 
         {/* Buffering Spinner */}
         {isPlaying && isBuffering && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <div
+            className="absolute inset-0 flex items-center justify-center pointer-events-none"
+            style={{ top: 0, right: 0, bottom: 0, left: 0 }}
+          >
             <div className="w-12 h-12 rounded-full bg-black/60 flex items-center justify-center">
               <Loader2 className="w-6 h-6 animate-spin text-white" />
             </div>
@@ -538,13 +608,19 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
         )}
       </div>
 
-      {/* Unified Bottom Controls Bar (All tools together at the bottom edge of the frame) */}
+      {/* Unified Bottom Controls Bar (Full-frame flex-end overlay so toolbar always anchors at the bottom edge) */}
       <div
-        onClick={(e) => e.stopPropagation()}
-        className={`absolute inset-x-0 bottom-0 z-20 pt-10 pb-2.5 px-3 sm:px-4 bg-gradient-to-t from-black/95 via-black/75 to-transparent transition-opacity duration-200 ${
-          showControls || showPausedCover || showSettings ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
+        className="absolute inset-0 z-20 flex flex-col justify-end pointer-events-none"
+        style={{ top: 0, right: 0, bottom: 0, left: 0 }}
       >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`w-full mt-auto pt-4 pb-2.5 px-3 sm:px-4 bg-black/80 transition-opacity duration-200 ${
+            showControls || showPausedCover || showSettings
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 pointer-events-none'
+          }`}
+        >
         {/* Timeline / Seek Bar */}
         <div
           ref={progressTrackRef}
@@ -782,6 +858,7 @@ export const YouTubePlayer: React.FC<YouTubePlayerProps> = ({
               )}
             </button>
           </div>
+        </div>
         </div>
       </div>
     </div>

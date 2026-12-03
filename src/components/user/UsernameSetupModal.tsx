@@ -132,9 +132,9 @@ export const UsernameSetupModal: React.FC<UsernameSetupModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Header */}
-        <div className="p-5 border-b border-slate-800 bg-gradient-to-r from-indigo-950/50 via-slate-900 to-purple-950/40">
+        <div className="p-5 border-b border-slate-800 bg-slate-900">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 ring-2 ring-emerald-400/30 shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 ring-2 ring-emerald-400/30 shrink-0">
               <CheckCircle2 className="w-6 h-6" />
             </div>
             <div>
@@ -248,7 +248,7 @@ export const UsernameSetupModal: React.FC<UsernameSetupModalProps> = ({
           <div className="pt-2 space-y-2">
             <button
               type="submit"
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 transition cursor-pointer active:scale-98"
+              className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/30 transition cursor-pointer active:scale-98"
             >
               <span>تکمیل ثبت‌نام و ورود به سایت</span>
               <ArrowLeft className="w-4 h-4" />

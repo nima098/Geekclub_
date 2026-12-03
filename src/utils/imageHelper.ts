@@ -183,7 +183,7 @@ const IMAGE_VARIANT_PARAMS: Record<
   Exclude<ImageRenderVariant, 'original'>,
   { w: number; h?: number; fit: 'cover' | 'inside'; q: number }
 > = {
-  card: { w: 560, h: 315, fit: 'cover', q: 76 },
+  card: { w: 600, fit: 'inside', q: 80 },
   admin: { w: 128, h: 128, fit: 'cover', q: 74 },
   modal: { w: 1280, fit: 'inside', q: 88 }
 };
@@ -191,7 +191,7 @@ const IMAGE_VARIANT_PARAMS: Record<
 /**
  * Resolves cover image URL with optional size/quality/crop optimization preset:
  * - Direct load for CDN-optimized images (upc.geekclub.ir) & local static assets for maximum speed
- * - 'card': Exact 16:9 cover-cropped WebP (560x315, q=76) for feed/list cards
+ * - 'card': Aspect-ratio-preserving WebP (600px max width/height, inside fit, q=80) for feed/list cards
  * - 'admin': Exact 128x128 square cover-cropped WebP (q=74) for admin panel thumbnails
  * - 'modal': High-resolution WebP (1280px max width, inside fit, q=88) for popup viewer
  * - 'original': Direct/proxied URL without forced downscaling
@@ -356,6 +356,69 @@ export const getProxiedImageUrl = (url?: string | null): string => {
     clean.includes('twimg.com')
   ) {
     return `/api/proxy-image?url=${encodeURIComponent(clean)}`;
+  }
+
+  return clean;
+};
+
+/**
+ * Resolves external video URLs (Telegram telesco.pe/cdn-telegram, Instagram CDN, etc.)
+ * through /api/proxy-video so CORS, Range requests, MIME types, and expired Telegram tokens
+ * are handled reliably by the backend server.
+ */
+export const resolveVideoUrl = (
+  url?: string | null,
+  options?: {
+    postUrl?: string;
+    contentId?: string;
+    platform?: Platform | string;
+    download?: boolean;
+  }
+): string => {
+  if (!url || typeof url !== 'string' || !url.trim() || url === 'null' || url === 'undefined') {
+    return '';
+  }
+
+  let clean = url.trim();
+  if (clean.includes('upc.geekclub.ir/uploads/')) {
+    clean = clean.substring(clean.indexOf('/uploads/'));
+  }
+
+  if (clean.startsWith('data:') || clean.startsWith('blob:')) {
+    return clean;
+  }
+
+  if (clean.startsWith('/api/proxy-video')) {
+    if (options?.download && !clean.includes('download=1')) {
+      return `${clean}${clean.includes('?') ? '&' : '?'}download=1`;
+    }
+    return clean;
+  }
+
+  // Host CDN files play directly unless explicit download proxy is requested
+  if (/^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(clean) && !options?.download) {
+    return clean;
+  }
+
+  if (clean.startsWith('/uploads/') && !options?.download && options?.platform !== 'telegram') {
+    return clean;
+  }
+
+  const isExternalMediaCdn =
+    /telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me|cdninstagram\.com|fbcdn\.net|instagram\.com/i.test(clean);
+
+  if (
+    clean.startsWith('http://') ||
+    clean.startsWith('https://') ||
+    clean.startsWith('/uploads/') ||
+    isExternalMediaCdn
+  ) {
+    const params = new URLSearchParams();
+    params.set('url', clean);
+    if (options?.postUrl) params.set('postUrl', options.postUrl);
+    if (options?.contentId) params.set('id', options.contentId);
+    if (options?.download) params.set('download', '1');
+    return `/api/proxy-video?${params.toString()}`;
   }
 
   return clean;

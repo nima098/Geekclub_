@@ -28,7 +28,9 @@ import {
   UserProfile, 
   SITE_CATEGORIES, 
   inferCategoryFromContent,
-  SiteAdminSettings
+  SiteAdminSettings,
+  isGenericContentTitle,
+  isGenericContentDescription
 } from '../../types/content';
 import { parseContentUrl, fetchMetadataFromUrl, ExtractedMetadata } from '../../utils/urlHelper';
 import { FALLBACK_IMAGES, getAuthorAvatar } from '../../utils/imageHelper';
@@ -407,9 +409,15 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
           (fetchedMeta.thumbnail && (fetchedMeta.thumbnail.includes('upc.geekclub.ir') || fetchedMeta.thumbnail.startsWith('/uploads/')))
         )
       );
+      const hasMissingOrGenericTitle = !userEditedTitle && (!title.trim() || isGenericContentTitle(title));
+      const hasMissingOrGenericDesc = !userEditedDescription && (
+        !description.trim() ||
+        isGenericContentDescription(description) ||
+        isGenericContentDescription(fetchedMeta?.description)
+      );
       const isQuickSubmit = finalPlatform === 'instagram'
         ? !hasRichIgMeta
-        : (!fetchedMeta || isLoadingMeta || !title.trim());
+        : (!fetchedMeta || isLoadingMeta || hasMissingOrGenericTitle || hasMissingOrGenericDesc);
 
       // Auto transfer cover photo (YouTube, Aparat, Instagram, Article) to personal CDN on upc.geekclub.ir/s1/
       let finalThumbnail = rawThumbnail;
@@ -504,7 +512,8 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
         mediaType: fetchedMeta?.mediaType || (fetchedMeta?.slides && fetchedMeta.slides.length > 1 ? 'carousel' : 'image'),
         images: fetchedMeta?.images || [],
         apifyFetched: Boolean(fetchedMeta?.data?.apify),
-        hasCustomTitle: Boolean(title.trim())
+        hasCustomTitle: Boolean(userEditedTitle && title.trim()),
+        hasCustomDescription: Boolean(userEditedDescription && description.trim())
       });
 
       // Reset form
@@ -535,6 +544,7 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
   // Helper samples for instant testing
   const handleAutoFillSample = (sampleType: 'yt' | 'ig' | 'aparat' | 'art') => {
     setUserEditedTitle(false);
+    setUserEditedDescription(false);
     if (sampleType === 'yt') {
       setUrl('https://www.youtube.com/watch?v=fJ9rUzIMcZQ');
       setTitle('');
@@ -574,7 +584,7 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between bg-slate-900/80">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-600 to-pink-500 text-white flex items-center justify-center shadow-md">
+            <div className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md">
               <PlusCircle className="w-5 h-5" />
             </div>
             <div>

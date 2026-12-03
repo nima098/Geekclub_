@@ -539,5 +539,65 @@
     "aparat-1",
     "yt-3",
     "custom-1792907218925"
+  ],
+  "failedDownloads": [
+    {
+      "id": "fdown-1796306193603-tmla7",
+      "url": "https://virgool.io/@ux_design/modern-ui-principles",
+      "platform": "article",
+      "contentId": "art-1",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "getaddrinfo ENOTFOUND virgool.io",
+      "errorDetails": "getaddrinfo ENOTFOUND virgool.io",
+      "ageRestricted": false,
+      "attempts": 2,
+      "status": "failed",
+      "createdAt": "2026-12-03T13:56:33.603Z",
+      "lastTriedAt": "2026-12-03T13:58:14.131Z"
+    },
+    {
+      "id": "fdown-1796306193595-s9g5l",
+      "url": "https://example.com/test-article",
+      "platform": "article",
+      "contentId": "custom-1792907218925",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "خطای HTTP 404: Request failed with status code 404",
+      "errorDetails": "Request failed with status code 404",
+      "ageRestricted": false,
+      "attempts": 2,
+      "status": "failed",
+      "createdAt": "2026-12-03T13:56:33.595Z",
+      "lastTriedAt": "2026-12-03T13:58:14.124Z"
+    },
+    {
+      "id": "fdown-1796306204881-wkeur",
+      "url": "https://techcrunch.ir/startup-lean-validation-guide",
+      "platform": "article",
+      "contentId": "art-3",
+      "title": "اصول راه‌اندازی استارتاپ تکنولوژی با رویکرد چابک (Lean Startup)",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "getaddrinfo EAI_AGAIN techcrunch.ir",
+      "errorDetails": "getaddrinfo EAI_AGAIN techcrunch.ir",
+      "ageRestricted": false,
+      "attempts": 1,
+      "status": "failed",
+      "createdAt": "2026-12-03T13:56:44.881Z",
+      "lastTriedAt": "2026-12-03T13:56:44.881Z"
+    },
+    {
+      "id": "fdown-1796306196762-nvavh",
+      "url": "https://medium.com/@techlead/high-scale-database-strategies",
+      "platform": "article",
+      "contentId": "art-2",
+      "title": "بررسی راهکارهای بهینه‌سازی دیتابیس برای سرویس‌های با ترافیک بالا",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "خطای HTTP 403: Request failed with status code 403",
+      "errorDetails": "Request failed with status code 403",
+      "ageRestricted": false,
+      "attempts": 1,
+      "status": "failed",
+      "createdAt": "2026-12-03T13:56:36.762Z",
+      "lastTriedAt": "2026-12-03T13:56:36.762Z"
+    }
   ]
 }

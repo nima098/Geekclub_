@@ -10,6 +10,10 @@ import dns from 'dns';
 import net from 'net';
 import { Composio } from 'composio-core';
 
+if (!process.env.COMPOSIO_LOGGING_LEVEL) {
+  process.env.COMPOSIO_LOGGING_LEVEL = 'silent';
+}
+
 let sharpModule: any = null;
 async function getSharp() {
   if (sharpModule !== null) return sharpModule;
@@ -371,12 +375,29 @@ function isSafeSvgContent(buffer: Buffer): boolean {
 }
 
 // Helper to load database
+export interface FailedDownloadEntry {
+  id: string;
+  url: string;
+  platform: 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article';
+  contentId?: string;
+  title?: string;
+  apiUsed: string;
+  reason: string;
+  errorDetails?: string;
+  ageRestricted?: boolean;
+  attempts: number;
+  status: 'failed' | 'resolved';
+  createdAt: string;
+  lastTriedAt: string;
+}
+
 interface DatabaseSchema {
   contents: any[];
   comments: Record<string, any[]>;
   deletedIds?: string[];
   settings?: Record<string, any>;
   profiles?: Record<string, any>;
+  failedDownloads?: FailedDownloadEntry[];
 }
 
 let cachedDb: DatabaseSchema | null = null;
@@ -386,7 +407,7 @@ function loadDatabase(): DatabaseSchema {
     return cachedDb;
   }
 
-  let dbData: DatabaseSchema = { contents: [], comments: {}, deletedIds: [], settings: {}, profiles: {} };
+  let dbData: DatabaseSchema = { contents: [], comments: {}, deletedIds: [], settings: {}, profiles: {}, failedDownloads: [] };
 
   try {
     if (fs.existsSync(DB_PATH)) {
@@ -399,6 +420,10 @@ function loadDatabase(): DatabaseSchema {
 
   if (!dbData.deletedIds || !Array.isArray(dbData.deletedIds)) {
     dbData.deletedIds = [];
+  }
+
+  if (!Array.isArray(dbData.failedDownloads)) {
+    dbData.failedDownloads = [];
   }
 
   if (!dbData.profiles || typeof dbData.profiles !== 'object') {
@@ -823,6 +848,293 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
   }
 });
 
+// SSRF-safe streaming fetch helper (validates DNS + every redirect hop)
+async function safeAxiosStream(urlStr: string, headers: Record<string, string> = {}, maxHops = 4): Promise<any> {
+  let current = urlStr.trim().startsWith('http') ? urlStr.trim() : `https://${urlStr.trim()}`;
+  for (let hop = 0; hop <= maxHops; hop++) {
+    const parsed = new URL(current);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Blocked protocol');
+    }
+    await assertPublicHost(parsed.hostname);
+    const resp = await axios.get(parsed.toString(), {
+      responseType: 'stream',
+      timeout: 25000,
+      maxRedirects: 0,
+      headers,
+      validateStatus: (st: number) => st >= 200 && st < 500
+    });
+    if (resp.status >= 300 && resp.status < 400 && resp.headers?.location) {
+      try { resp.data?.destroy?.(); } catch {}
+      current = new URL(String(resp.headers.location), parsed).toString();
+      continue;
+    }
+    return resp;
+  }
+  throw new Error('Too many redirects');
+}
+
+function extractTelegramMediaFromBlock(blockHtml: string): {
+  videoUrl: string;
+  videoThumb: string;
+  photos: string[];
+} {
+  const photos: string[] = [];
+  for (const pm of blockHtml.matchAll(/class=["'][^"']*tgme_widget_message_photo_wrap[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/gi)) {
+    if (pm[1]) {
+      const clean = pm[1].replace(/&amp;/g, '&').trim();
+      if (clean && !photos.includes(clean)) photos.push(clean);
+    }
+  }
+
+  // Collect all <video> tags and nested <source> tags, preferring non-blurred main video
+  const videoCandidates: Array<{ url: string; blurred: boolean }> = [];
+  for (const vm of blockHtml.matchAll(/<video\b([^>]*)>([\s\S]*?)<\/video>|<video\b([^>]*)\/?>/gi)) {
+    const attrs = vm[1] || vm[3] || '';
+    const inner = vm[2] || '';
+    const isBlurred = /blured|js-message_video_blured/i.test(attrs);
+    const srcMatch = attrs.match(/\b(?:src|data-src)=["']([^"']+)["']/i) ||
+      inner.match(/<source\b[^>]*\b(?:src|data-src)=["']([^"']+)["']/i);
+    if (srcMatch?.[1]) {
+      const cleanSrc = srcMatch[1].replace(/&amp;/g, '&').trim();
+      if (/^https?:\/\//i.test(cleanSrc) && !/\.(jpg|jpeg|png|webp|svg)(?:$|\?)/i.test(cleanSrc)) {
+        videoCandidates.push({ url: cleanSrc, blurred: isBlurred });
+      }
+    }
+  }
+  videoCandidates.sort((a, b) => Number(a.blurred) - Number(b.blurred));
+  const videoUrl = videoCandidates[0]?.url || '';
+
+  const vidThumbMatch = blockHtml.match(/class=["'][^"']*tgme_widget_message_video_thumb[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i) ||
+    blockHtml.match(/class=["'][^"']*tgme_widget_message_roundvideo_thumb[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i);
+  const videoThumb = vidThumbMatch?.[1] ? vidThumbMatch[1].replace(/&amp;/g, '&').trim() : '';
+
+  return { videoUrl, videoThumb, photos };
+}
+
+async function refreshTelegramVideoUrl(postUrl: string): Promise<{ videoUrl: string; thumbUrl: string } | null> {
+  const tgMatch = String(postUrl || '').match(/(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{3,})(?:\/(\d+))?/i);
+  if (!tgMatch || !tgMatch[1]) return null;
+  const channel = tgMatch[1];
+  const msgId = tgMatch[2] || '';
+
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
+  };
+
+  if (msgId) {
+    try {
+      const embedRes = await safeAxiosGet(`https://t.me/${encodeURIComponent(channel)}/${msgId}?embed=1&mode=tme`, {
+        timeout: 9000,
+        headers
+      });
+      const embedHtml = typeof embedRes.data === 'string' ? embedRes.data : '';
+      if (embedHtml) {
+        const media = extractTelegramMediaFromBlock(embedHtml);
+        if (media.videoUrl) {
+          return { videoUrl: media.videoUrl, thumbUrl: media.videoThumb || media.photos[0] || '' };
+        }
+      }
+    } catch {}
+  }
+
+  try {
+    const listUrl = msgId
+      ? `https://t.me/s/${encodeURIComponent(channel)}?before=${Number(msgId) + 1}`
+      : `https://t.me/s/${encodeURIComponent(channel)}`;
+    const listRes = await safeAxiosGet(listUrl, { timeout: 9000, headers });
+    const html = typeof listRes.data === 'string' ? listRes.data : '';
+    if (html) {
+      const blocks = html.split(/class=["']tgme_widget_message\s/i);
+      const targetBlock = msgId
+        ? blocks.find((b: string) => new RegExp(`data-post=["']${channel}\\/${msgId}["']`, 'i').test(b)) || ''
+        : (blocks.length > 1 ? blocks[blocks.length - 1] : '');
+      if (targetBlock) {
+        const media = extractTelegramMediaFromBlock(targetBlock);
+        if (media.videoUrl) {
+          return { videoUrl: media.videoUrl, thumbUrl: media.videoThumb || media.photos[0] || '' };
+        }
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+// 0.05. GET /api/proxy-video - SSRF-safe Range-supporting video proxy with automatic Telegram token refresh
+app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: Request, res: Response) => {
+  const rawVideoUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  const postUrl = typeof req.query.postUrl === 'string' ? req.query.postUrl.trim() : '';
+  const contentId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+  const forceDownload = req.query.download === '1';
+
+  if (!rawVideoUrl && !postUrl) {
+    return res.status(400).json({ success: false, error: 'Video url or postUrl parameter is required' });
+  }
+
+  // Local /uploads/ fast path (falls back to Telegram refresh if expired/cleaned)
+  if (rawVideoUrl.includes('/uploads/')) {
+    try {
+      const relPath = rawVideoUrl.substring(rawVideoUrl.indexOf('/uploads/') + '/uploads/'.length).split('?')[0];
+      const baseUploadsDir = path.resolve(UPLOADS_DIR);
+      const diskPath = path.resolve(baseUploadsDir, relPath);
+      if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
+        if (forceDownload) {
+          res.setHeader('Content-Disposition', 'attachment; filename="geekclub-video.mp4"');
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.sendFile(diskPath);
+      }
+    } catch {}
+  }
+
+  let targetUrl = rawVideoUrl;
+  const isTelegramPost = /(?:t\.me|telegram\.me)\//i.test(postUrl);
+  if ((!targetUrl || targetUrl.startsWith('/uploads/')) && isTelegramPost) {
+    const refreshed = await refreshTelegramVideoUrl(postUrl);
+    if (refreshed?.videoUrl) {
+      targetUrl = refreshed.videoUrl;
+    }
+  }
+
+  const validation = isSafeUrl(targetUrl);
+  if (!validation.safe || !validation.parsedUrl) {
+    return res.status(400).json({ success: false, error: validation.reason || 'Invalid or unsafe video URL' });
+  }
+
+  const rangeHeaderRaw = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+  const safeRangeHeader = /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i.test(rangeHeaderRaw) ? rangeHeaderRaw : '';
+
+  const openVideoStream = async (videoTarget: string) => {
+    const parsedTarget = new URL(videoTarget);
+    const isTgCdn = /(telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me)/i.test(parsedTarget.hostname);
+    const isIgCdn = /(instagram|fbcdn|cdninstagram)/i.test(parsedTarget.hostname);
+    const referer = isTgCdn
+      ? 'https://t.me/'
+      : isIgCdn
+      ? 'https://www.instagram.com/'
+      : `${parsedTarget.protocol}//${parsedTarget.hostname}/`;
+
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Referer': referer,
+      'Accept': 'video/mp4,video/webm,video/*;q=0.9,*/*;q=0.5'
+    };
+    if (safeRangeHeader) {
+      reqHeaders['Range'] = safeRangeHeader;
+    }
+
+    const upstream = await safeAxiosStream(videoTarget, reqHeaders);
+    const rawType = String(upstream.headers?.['content-type'] || '').toLowerCase();
+    const isMediaCdn = isTgCdn || isIgCdn || /upc\.geekclub\.ir/i.test(parsedTarget.hostname);
+    const looksLikeVideoPath = /\.(mp4|m4v|webm|mov|ogv)(?:$|\?)/i.test(parsedTarget.pathname + parsedTarget.search);
+    const isValidVideoMime =
+      rawType.startsWith('video/') ||
+      (rawType.includes('application/octet-stream') && (isMediaCdn || looksLikeVideoPath)) ||
+      (!rawType && (isMediaCdn || looksLikeVideoPath));
+
+    return { upstream, rawType, isValidVideoMime, status: upstream.status };
+  };
+
+  try {
+    let attempt: { upstream: any; rawType: string; isValidVideoMime: boolean; status: number } | null = null;
+    try {
+      attempt = await openVideoStream(validation.parsedUrl.toString());
+    } catch (firstErr) {
+      if (!isTelegramPost) throw firstErr;
+    }
+
+    // If Telegram CDN token expired (401/403/404/410), errored, or returned HTML error page, re-extract fresh URL from postUrl
+    if ((!attempt || attempt.status >= 400 || !attempt.isValidVideoMime) && isTelegramPost) {
+      try { attempt?.upstream?.data?.destroy?.(); } catch {}
+      const postValidation = isSafeUrl(postUrl);
+      if (postValidation.safe) {
+        const refreshed = await refreshTelegramVideoUrl(postUrl);
+        if (refreshed?.videoUrl) {
+          const freshValidation = isSafeUrl(refreshed.videoUrl);
+          if (freshValidation.safe && freshValidation.parsedUrl) {
+            attempt = await openVideoStream(freshValidation.parsedUrl.toString());
+            // Persist refreshed videoUrl back to DB if item exists so subsequent views also benefit
+            if (attempt.status < 400 && attempt.isValidVideoMime) {
+              try {
+                const db = loadDatabase();
+                const dbItem = db.contents.find(
+                  (c: any) =>
+                    (contentId && c.id === contentId) ||
+                    (c.url && c.url.trim().toLowerCase() === postUrl.trim().toLowerCase())
+                );
+                if (dbItem && dbItem.videoUrl !== refreshed.videoUrl) {
+                  dbItem.videoUrl = refreshed.videoUrl;
+                  if (Array.isArray(dbItem.slides)) {
+                    dbItem.slides = dbItem.slides.map((s: any) =>
+                      s && s.type === 'video' ? { ...s, url: refreshed.videoUrl } : s
+                    );
+                  }
+                  saveDatabase(db);
+                }
+              } catch {}
+            }
+          }
+        }
+      }
+    }
+
+    if (!attempt || attempt.status >= 400 || !attempt.isValidVideoMime) {
+      try { attempt?.upstream?.data?.destroy?.(); } catch {}
+      return res.status(attempt && attempt.status >= 400 ? attempt.status : 415).json({
+        success: false,
+        error: 'Video stream unavailable or expired'
+      });
+    }
+
+    const upstream = attempt.upstream;
+    const rawMime = attempt.rawType.split(';')[0].trim();
+    const finalMime = rawMime.startsWith('video/') ? rawMime : 'video/mp4';
+    const responseStatus = upstream.status === 206 ? 206 : 200;
+
+    res.status(responseStatus);
+    res.setHeader('Content-Type', finalMime);
+    res.setHeader('Accept-Ranges', upstream.headers['accept-ranges'] || 'bytes');
+    if (upstream.headers['content-length']) {
+      res.setHeader('Content-Length', upstream.headers['content-length']);
+    }
+    if (responseStatus === 206 && upstream.headers['content-range']) {
+      res.setHeader('Content-Range', upstream.headers['content-range']);
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      forceDownload ? 'attachment; filename="geekclub-video.mp4"' : 'inline'
+    );
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    if (req.method === 'HEAD') {
+      try { upstream.data?.destroy?.(); } catch {}
+      return res.end();
+    }
+
+    const stream = upstream.data;
+    req.on('close', () => {
+      try { stream?.destroy?.(); } catch {}
+    });
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(502).end();
+      } else {
+        res.end();
+      }
+    });
+    return stream.pipe(res);
+  } catch (err: any) {
+    console.warn('[Video Proxy Error]:', err?.message || err);
+    if (!res.headersSent) {
+      return res.status(502).json({ success: false, error: 'Failed to stream video' });
+    }
+    return res.end();
+  }
+});
+
 // Helper to download real cover image from external platform, optimize with Sharp, and cache locally & on CDN with structured subfolders
 async function downloadAndCacheImage(
   imageUrl: string,
@@ -1126,7 +1438,148 @@ function getExtractCacheKey(rawUrl: string): string {
   return clean.split('#')[0].replace(/\/$/, '').toLowerCase();
 }
 
-export async function extractMetadataForUrl(targetUrl: string): Promise<ExtractedMetaResult> {
+function normalizeFailedDownloadUrl(rawUrl: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  const withProto = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
+  return withProto.split('#')[0].replace(/\/+$/, '').toLowerCase();
+}
+
+function detectPlatformFromUrl(rawUrl: string): 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article' {
+  const u = String(rawUrl || '').toLowerCase();
+  if (u.includes('instagram.com') || u.includes('instagr.am')) return 'instagram';
+  if (u.includes('youtube.com') || u.includes('youtu.be')) return 'youtube';
+  if (u.includes('aparat.com')) return 'aparat';
+  if (u.includes('t.me/') || u.includes('telegram.me/')) return 'telegram';
+  return 'article';
+}
+
+function recordFailedDownload(params: {
+  url: string;
+  platform?: 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article';
+  contentId?: string;
+  title?: string;
+  apiUsed: string;
+  reason: string;
+  errorDetails?: string;
+  ageRestricted?: boolean;
+}): FailedDownloadEntry | null {
+  try {
+    const cleanUrl = String(params.url || '').trim();
+    if (!cleanUrl) return null;
+    const norm = normalizeFailedDownloadUrl(cleanUrl);
+    const db = loadDatabase();
+    if (!Array.isArray(db.failedDownloads)) db.failedDownloads = [];
+
+    const linkedContent = (db.contents || []).find(
+      (c: any) => !c?.isDeleted && (
+        (params.contentId && c?.id === params.contentId) ||
+        (c?.url && normalizeFailedDownloadUrl(c.url) === norm)
+      )
+    );
+
+    const now = new Date().toISOString();
+    const resolvedPlatform = params.platform || linkedContent?.platform || detectPlatformFromUrl(cleanUrl);
+    const existingIdx = db.failedDownloads.findIndex((f) => normalizeFailedDownloadUrl(f.url) === norm);
+
+    let entry: FailedDownloadEntry;
+    if (existingIdx !== -1) {
+      const prev = db.failedDownloads[existingIdx];
+      entry = {
+        ...prev,
+        url: cleanUrl,
+        platform: resolvedPlatform,
+        contentId: params.contentId || prev.contentId || linkedContent?.id,
+        title: params.title || prev.title || linkedContent?.title,
+        apiUsed: params.apiUsed || prev.apiUsed || 'نامشخص',
+        reason: params.reason || prev.reason || 'خطا در استخراج و دانلود محتوا',
+        errorDetails: params.errorDetails || prev.errorDetails,
+        ageRestricted: Boolean(params.ageRestricted ?? prev.ageRestricted),
+        attempts: (prev.attempts || 1) + 1,
+        status: 'failed',
+        lastTriedAt: now
+      };
+      db.failedDownloads.splice(existingIdx, 1);
+      db.failedDownloads.unshift(entry);
+    } else {
+      entry = {
+        id: `fdown-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        url: cleanUrl,
+        platform: resolvedPlatform,
+        contentId: params.contentId || linkedContent?.id,
+        title: params.title || linkedContent?.title,
+        apiUsed: params.apiUsed || 'نامشخص',
+        reason: params.reason || 'خطا در استخراج و دانلود محتوا',
+        errorDetails: params.errorDetails,
+        ageRestricted: Boolean(params.ageRestricted),
+        attempts: 1,
+        status: 'failed',
+        createdAt: now,
+        lastTriedAt: now
+      };
+      db.failedDownloads.unshift(entry);
+    }
+
+    if (db.failedDownloads.length > 250) {
+      db.failedDownloads = db.failedDownloads.slice(0, 250);
+    }
+    saveDatabase(db);
+
+    try {
+      addSystemLog({
+        level: 'warn',
+        category: 'api',
+        message: `دانلود ناموفق (${resolvedPlatform}): ${cleanUrl} | API: ${entry.apiUsed} | دلیل: ${entry.reason}`,
+        details: { id: entry.id, apiUsed: entry.apiUsed, reason: entry.reason, ageRestricted: entry.ageRestricted }
+      });
+    } catch {}
+
+    return entry;
+  } catch (err: any) {
+    console.warn('[FailedDownloadTracker Warning]:', err?.message || err);
+    return null;
+  }
+}
+
+function markFailedDownloadResolved(url: string, resolvedApiUsed?: string): FailedDownloadEntry | null {
+  try {
+    const norm = normalizeFailedDownloadUrl(url);
+    if (!norm) return null;
+    const db = loadDatabase();
+    if (!Array.isArray(db.failedDownloads) || db.failedDownloads.length === 0) return null;
+
+    let updatedEntry: FailedDownloadEntry | null = null;
+    const now = new Date().toISOString();
+    let changed = false;
+
+    db.failedDownloads = db.failedDownloads.map((item) => {
+      if (normalizeFailedDownloadUrl(item.url) === norm && item.status !== 'resolved') {
+        changed = true;
+        updatedEntry = {
+          ...item,
+          status: 'resolved',
+          apiUsed: resolvedApiUsed || item.apiUsed,
+          reason: `با موفقیت دانلود و بازیابی شد (${resolvedApiUsed || item.apiUsed})`,
+          lastTriedAt: now
+        };
+        return updatedEntry;
+      }
+      return item;
+    });
+
+    if (changed) {
+      saveDatabase(db);
+    }
+    return updatedEntry;
+  } catch {
+    return null;
+  }
+}
+
+export async function extractMetadataForUrl(
+  targetUrl: string,
+  options: { bypassCache?: boolean; contentId?: string } = {}
+): Promise<ExtractedMetaResult> {
   if (!targetUrl) {
     return {
       success: false,
@@ -1146,16 +1599,20 @@ export async function extractMetadataForUrl(targetUrl: string): Promise<Extracte
 
   const cleanUrl = targetUrl.trim().startsWith('http') ? targetUrl.trim() : `https://${targetUrl.trim()}`;
   const cacheKey = getExtractCacheKey(cleanUrl);
-  const cached = recentExtractCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.data;
-  }
-  const existingInFlight = inFlightExtractors.get(cacheKey);
-  if (existingInFlight) {
-    return existingInFlight;
+  if (options.bypassCache) {
+    recentExtractCache.delete(cacheKey);
+  } else {
+    const cached = recentExtractCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+    const existingInFlight = inFlightExtractors.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
   }
 
-  const job = extractMetadataForUrlInternal(cleanUrl).then((res) => {
+  const job = extractMetadataForUrlInternal(cleanUrl, options).then((res) => {
     if (res && res.success && !res.data?.instantFallback) {
       recentExtractCache.set(cacheKey, { data: res, expiresAt: Date.now() + 5 * 60_000 });
       if (recentExtractCache.size > 200) {
@@ -1182,12 +1639,13 @@ async function runApifyActorWithAutoInput(
   rawActorId: string,
   token: string,
   targetUrl: string,
-  options: { timeoutSec?: number; resultsLimit?: number; isProfileUrl?: boolean } = {}
+  options: { timeoutSec?: number; resultsLimit?: number; isProfileUrl?: boolean; sessionCookie?: string } = {}
 ): Promise<any[]> {
   const actorId = normalizeApifyActorId(rawActorId);
   const timeoutSec = options.timeoutSec ?? 45;
   const resultsLimit = options.resultsLimit ?? 1;
   const isProfileUrl = options.isProfileUrl ?? false;
+  const sessionCookie = String(options.sessionCookie || '').trim();
   const actorEndpoint = `https://api.apify.com/v2/acts/${encodeURIComponent(actorId)}/run-sync-get-dataset-items?token=${encodeURIComponent(token)}&timeout=${timeoutSec}`;
   const httpTimeoutMs = (timeoutSec + 10) * 1000;
 
@@ -1210,6 +1668,12 @@ async function runApifyActorWithAutoInput(
   })();
 
   const candidates: Array<{ key: string; payload: Record<string, any> }> = [];
+  if (sessionCookie) {
+    candidates.push(
+      { key: 'directUrls_session_cookie', payload: { directUrls: [targetUrl], resultsType: 'posts', resultsLimit, sessionId: sessionCookie } },
+      { key: 'directUrls_cookies_str', payload: { directUrls: [targetUrl], resultsLimit, cookies: sessionCookie } }
+    );
+  }
   if (prefersUsername) {
     candidates.push({ key: 'username_url_array', payload: { username: [targetUrl], resultsLimit } });
     if (usernameExtract) {
@@ -1693,17 +2157,836 @@ async function runApifyWithFailover(
   throw lastErr || new Error('تمامی توکن‌های Apify با خطا مواجه شدند یا اعتبار آن‌ها به پایان رسیده است.');
 }
 
-async function extractMetadataForUrlInternal(cleanUrl: string): Promise<ExtractedMetaResult> {
+// Detect 18+ / age-restriction errors or block notices from extractors, API responses, or embed HTML
+function detectAgeRestrictionSignal(...inputs: any[]): { matched: boolean; reason: string } {
+  const patterns: Array<{ regex: RegExp; label: string }> = [
+    { regex: /restricted_page|age_restricted|age-restricted|age_gate|age_gating|age_check_required|age_verification|gating_info|"is_restricted"\s*:\s*true/i, label: 'محتوای دارای محدودیت سنی (Age-Restricted)' },
+    { regex: /must be (?:at least )?18|18 years (?:old|or older)|over 18|18\+|under 18|minimum age|not be appropriate/i, label: 'محدودیت سنی بالای ۱۸ سال (+18)' },
+    { regex: /confirm your age|verify your age|sign in to confirm your age|login_required.*age|restricted (?:video|post|reel|profile|content|media)/i, label: 'نیاز به تایید سن بالای ۱۸ سال' },
+    { regex: /inappropriate for some (?:users|people)|sensitive content|adult content|mature content|explicit content|nsfw/i, label: 'محتوای بزرگسال یا دارای محدودیت سنی (+18)' },
+    { regex: /محدودیت سنی|بالای\s*(?:۱۸|18)|(?:۱۸|18)\s*سال/i, label: 'محدودیت سنی بالای ۱۸ سال' }
+  ];
+
+  for (const input of inputs) {
+    if (!input) continue;
+    const text = typeof input === 'string'
+      ? input
+      : (() => {
+          try {
+            return JSON.stringify(input);
+          } catch {
+            return String(input);
+          }
+        })();
+    if (!text) continue;
+    for (const p of patterns) {
+      if (p.regex.test(text)) {
+        return { matched: true, reason: p.label };
+      }
+    }
+  }
+  return { matched: false, reason: '' };
+}
+
+interface AgeRestrictedAltApiResolvedConfig {
+  enabled: boolean;
+  provider: 'socialcrawl' | 'apify' | 'custom_http';
+  apifyToken: string;
+  apifyActorId: string;
+  sessionCookie: string;
+  endpointUrl: string;
+  apiKey: string;
+  apiHeaderName: string;
+}
+
+const DEFAULT_SOCIALCRAWL_BASE_URL = 'https://www.socialcrawl.dev';
+
+function getAgeRestrictedAltApiConfig(dbInput?: any, override?: Partial<AgeRestrictedAltApiResolvedConfig>): AgeRestrictedAltApiResolvedConfig {
+  const db = dbInput || loadDatabase();
+  const s = db.settings || {};
+  const enabled = override?.enabled !== undefined ? Boolean(override.enabled) : Boolean(s.enableAgeRestrictedAltApi);
+  const rawProv = override?.provider || s.ageRestrictedAltApiProvider;
+  const provider: 'socialcrawl' | 'apify' | 'custom_http' =
+    rawProv === 'apify' ? 'apify' : (rawProv === 'custom_http' ? 'custom_http' : 'socialcrawl');
+
+  const fallbackPoolToken = getOrderedApifyCandidates(db, { includeFallbackExhausted: false })[0]?.token || '';
+  const apifyToken = String(override?.apifyToken ?? s.ageRestrictedAltApifyToken ?? '').trim() || fallbackPoolToken;
+  const apifyActorId = normalizeApifyActorId(
+    String(override?.apifyActorId ?? s.ageRestrictedAltApifyActorId ?? s.apifyActorId ?? 'apify~instagram-scraper').trim() || 'apify~instagram-scraper'
+  );
+  const sessionCookie = String(override?.sessionCookie ?? s.ageRestrictedAltSessionCookie ?? '').trim();
+  const rawEndpoint = String(override?.endpointUrl ?? s.ageRestrictedAltEndpointUrl ?? '').trim();
+  const endpointUrl = provider === 'socialcrawl'
+    ? (rawEndpoint || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '')
+    : rawEndpoint;
+  const apiKey = String(override?.apiKey ?? s.ageRestrictedAltApiKey ?? '').trim();
+  const apiHeaderName = String(override?.apiHeaderName ?? s.ageRestrictedAltApiHeaderName ?? (provider === 'socialcrawl' ? 'x-api-key' : 'Authorization')).trim() || 'x-api-key';
+
+  return {
+    enabled,
+    provider,
+    apifyToken,
+    apifyActorId,
+    sessionCookie,
+    endpointUrl,
+    apiKey,
+    apiHeaderName
+  };
+}
+
+function isAgeRestrictedAltApiReady(cfg: AgeRestrictedAltApiResolvedConfig): boolean {
+  if (!cfg.enabled) return false;
+  if (cfg.provider === 'socialcrawl') {
+    return Boolean(cfg.apiKey && cfg.endpointUrl && /^https?:\/\//i.test(cfg.endpointUrl));
+  }
+  if (cfg.provider === 'custom_http') {
+    return Boolean(cfg.endpointUrl && /^https?:\/\//i.test(cfg.endpointUrl));
+  }
+  return Boolean(cfg.apifyToken && cfg.apifyActorId);
+}
+
+async function buildInstagramMetaFromApifyItems(
+  items: any[],
+  instagramUrl: string,
+  cleanDirectUrl: string,
+  extraData: Record<string, any> = {}
+): Promise<ExtractedMetaResult | null> {
+  const shortcode = extractInstagramShortcode(cleanDirectUrl || instagramUrl);
+  if (!Array.isArray(items) || items.length === 0 || items[0]?.error) {
+    return null;
+  }
+
+  const item = items[0];
+  const pickImgFromNode = (node: any): string => {
+    if (!node) return '';
+    if (typeof node === 'string') return node.trim();
+    const displayResLast = Array.isArray(node.display_resources) && node.display_resources.length > 0
+      ? node.display_resources[node.display_resources.length - 1]?.src
+      : '';
+    const candidateFirst = Array.isArray(node.image_versions2?.candidates) && node.image_versions2.candidates.length > 0
+      ? node.image_versions2.candidates[0]?.url
+      : '';
+    const raw = (
+      node.displayUrl ||
+      node.display_url ||
+      node.src ||
+      node.image ||
+      (Array.isArray(node.images) && node.images[0]) ||
+      displayResLast ||
+      candidateFirst ||
+      node.thumbnailUrl ||
+      node.thumbnail_url ||
+      ''
+    );
+    return typeof raw === 'string' ? raw.trim() : '';
+  };
+
+  const pickVidFromNode = (node: any): string => {
+    if (!node || typeof node === 'string') return '';
+    const raw = (
+      node.videoUrl ||
+      node.video_url ||
+      node.video_play_url ||
+      (Array.isArray(node.videoVersions) && node.videoVersions[0]?.url) ||
+      (Array.isArray(node.video_versions) && node.video_versions[0]?.url) ||
+      ''
+    );
+    return typeof raw === 'string' ? raw.trim() : '';
+  };
+
+  const rawVideoUrl = pickVidFromNode(item);
+  const rawDisplayUrl = pickImgFromNode(item) || '';
+  const rawImages: string[] = Array.isArray(item.images)
+    ? item.images.map((x: any) => (typeof x === 'string' ? x.trim() : pickImgFromNode(x))).filter(Boolean)
+    : [];
+  const rawVideos: string[] = Array.isArray(item.videos)
+    ? item.videos.map((x: any) => (typeof x === 'string' ? x.trim() : pickVidFromNode(x))).filter(Boolean)
+    : [];
+  const caption = item.caption || item.text || '';
+  const ownerUsername = item.ownerUsername || item.owner_username || item.owner?.username || 'instagram';
+  const cleanUsername = ownerUsername.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'general';
+  const ownerFullName = item.ownerFullName || item.owner_fullname || item.owner?.full_name || `@${ownerUsername}`;
+
+  const rawSlidesInput: Array<{ type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }> = [];
+  const seenSlideKeys = new Set<string>();
+
+  const mediaDedupeKey = (urlStr?: string): string => {
+    if (!urlStr) return '';
+    try {
+      const u = new URL(urlStr);
+      return `${u.hostname}${u.pathname}`;
+    } catch {
+      return urlStr.split('?')[0].trim();
+    }
+  };
+
+  const pushRawSlide = (type: 'video' | 'image', vidUrl?: string, imgUrl?: string) => {
+    const cleanVid = vidUrl ? vidUrl.trim() : '';
+    const cleanImg = imgUrl ? imgUrl.trim() : '';
+    if (!cleanVid && !cleanImg) return;
+    const primary = type === 'video' ? (cleanVid || cleanImg) : (cleanImg || cleanVid);
+    const key = mediaDedupeKey(primary);
+    if (!key || seenSlideKeys.has(key)) return;
+    seenSlideKeys.add(key);
+    if (cleanImg && key !== mediaDedupeKey(cleanImg)) {
+      seenSlideKeys.add(mediaDedupeKey(cleanImg));
+    }
+    if (type === 'video' && cleanVid) {
+      rawSlidesInput.push({ type: 'video', videoUrl: cleanVid, imageUrl: cleanImg || undefined });
+    } else if (cleanImg) {
+      rawSlidesInput.push({ type: 'image', imageUrl: cleanImg });
+    }
+  };
+
+  const edgeChildren = Array.isArray(item.edge_sidecar_to_children?.edges)
+    ? item.edge_sidecar_to_children.edges.map((e: any) => e?.node).filter(Boolean)
+    : [];
+  const childSources = [
+    item.childPosts,
+    item.sidecarChildPosts,
+    item.carouselMedia,
+    item.carousel_media,
+    item.child_posts,
+    item.children,
+    item.attachments,
+    edgeChildren
+  ];
+
+  for (const childList of childSources) {
+    if (!Array.isArray(childList) || childList.length === 0) continue;
+    for (const child of childList) {
+      if (typeof child === 'string') {
+        pushRawSlide('image', undefined, child);
+        continue;
+      }
+      if (!child || typeof child !== 'object') continue;
+      const vidUrl = pickVidFromNode(child);
+      const imgUrl = pickImgFromNode(child);
+      const isVid = Boolean(
+        vidUrl && (
+          child.type === 'Video' ||
+          child.type === 'video' ||
+          child.media_type === 2 ||
+          child.is_video ||
+          vidUrl
+        )
+      );
+      if (isVid && vidUrl) {
+        pushRawSlide('video', vidUrl, imgUrl);
+      } else if (imgUrl) {
+        pushRawSlide('image', undefined, imgUrl);
+      }
+    }
+  }
+
+  const baseShortCode = String(item.shortCode || shortcode || '').toLowerCase();
+  if (items.length > 1) {
+    for (const extraItem of items.slice(1)) {
+      if (!extraItem || extraItem.error) continue;
+      const extraSc = String(extraItem.shortCode || '').toLowerCase();
+      if (baseShortCode && extraSc && extraSc !== baseShortCode) continue;
+      const extraVid = pickVidFromNode(extraItem);
+      const extraImg = pickImgFromNode(extraItem);
+      if (extraVid) pushRawSlide('video', extraVid, extraImg);
+      else if (extraImg) pushRawSlide('image', undefined, extraImg);
+      if (Array.isArray(extraItem.images)) {
+        for (const u of extraItem.images) {
+          const s = typeof u === 'string' ? u.trim() : pickImgFromNode(u);
+          if (s) pushRawSlide('image', undefined, s);
+        }
+      }
+    }
+  }
+
+  if (rawVideoUrl) {
+    pushRawSlide('video', rawVideoUrl, rawDisplayUrl);
+  }
+  for (const vid of rawVideos) {
+    pushRawSlide('video', vid, rawDisplayUrl);
+  }
+  for (const imgUrl of rawImages) {
+    pushRawSlide('image', undefined, imgUrl);
+  }
+  if (rawSlidesInput.length === 0 && rawDisplayUrl) {
+    pushRawSlide('image', undefined, rawDisplayUrl);
+  }
+
+  const cdnSlides: MediaSlide[] = [];
+  const cdnImages: string[] = [];
+  let cdnPrimaryVideo = rawVideoUrl;
+  let cdnPrimaryThumb = '';
+
+  const nowPfx = Date.now();
+  const targetSlides = rawSlidesInput.slice(0, 16);
+  const slideResults: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string; thumbOnly: string } | null>> = [];
+
+  const cacheSingleSlide = async (slide: { type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }, i: number) => {
+    if (slide.type === 'video' && slide.videoUrl) {
+      const [cachedVideo, cachedThumb] = await Promise.all([
+        Promise.race([
+          downloadAndCacheVideo(slide.videoUrl, `ig_vid_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
+          new Promise<string>((resolve) => setTimeout(() => resolve(slide.videoUrl || ''), 24000))
+        ]),
+        slide.imageUrl
+          ? Promise.race([
+              downloadAndCacheImage(slide.imageUrl, `ig_thumb_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
+              new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(slide.imageUrl!)}`), 20000))
+            ])
+          : Promise.resolve('')
+      ]);
+      const resolvedThumb = cachedThumb || (slide.imageUrl ? `/api/proxy-image?url=${encodeURIComponent(slide.imageUrl)}` : '');
+      return {
+        type: 'video' as const,
+        url: cachedVideo || slide.videoUrl,
+        thumbnail: resolvedThumb || cachedVideo || slide.videoUrl,
+        thumbOnly: resolvedThumb
+      };
+    } else if (slide.imageUrl) {
+      const cachedImg = await Promise.race([
+        downloadAndCacheImage(slide.imageUrl, `ig_img_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
+        new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(slide.imageUrl!)}`), 22000))
+      ]);
+      const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(slide.imageUrl)}`;
+      return {
+        type: 'image' as const,
+        url: finalImg,
+        thumbnail: finalImg,
+        thumbOnly: finalImg
+      };
+    }
+    return null;
+  };
+
+  const BATCH_SIZE = 4;
+  for (let start = 0; start < targetSlides.length; start += BATCH_SIZE) {
+    const chunk = targetSlides.slice(start, start + BATCH_SIZE);
+    const chunkSettled = await Promise.allSettled(
+      chunk.map((slide, offset) => cacheSingleSlide(slide, start + offset))
+    );
+    slideResults.push(...chunkSettled);
+  }
+
+  for (const res of slideResults) {
+    if (res.status === 'fulfilled' && res.value) {
+      const val = res.value;
+      cdnSlides.push({ type: val.type, url: val.url, thumbnail: val.thumbnail });
+      if (val.type === 'video') {
+        if (!cdnPrimaryVideo || cdnPrimaryVideo === rawVideoUrl) cdnPrimaryVideo = val.url;
+        if (!cdnPrimaryThumb && val.thumbOnly) cdnPrimaryThumb = val.thumbOnly;
+      } else {
+        cdnImages.push(val.url);
+        if (!cdnPrimaryThumb) cdnPrimaryThumb = val.url;
+      }
+    }
+  }
+
+  if (!cdnPrimaryThumb && rawDisplayUrl) {
+    cdnPrimaryThumb = await downloadAndCacheImage(rawDisplayUrl, `ig_cover_${nowPfx}`, 'instagram', cleanUsername);
+  }
+
+  let title = '';
+  if (caption) {
+    const firstLine = caption.split('\n')[0].replace(/#[\w\u0600-\u06FF]+/g, '').trim();
+    if (firstLine.length > 5) {
+      title = firstLine.length > 90 ? firstLine.substring(0, 87) + '...' : firstLine;
+    }
+  }
+  if (!title) {
+    title = cdnPrimaryVideo ? `ویدیوی اینستاگرام از @${ownerUsername}` : `پست اینستاگرام از @${ownerUsername}`;
+  }
+
+  const finalMediaType = cdnSlides.length > 1 ? 'carousel' : (cdnSlides[0]?.type || (cdnPrimaryVideo ? 'video' : 'image'));
+
+  if (!cdnPrimaryThumb && !cdnPrimaryVideo && cdnSlides.length === 0 && !caption) {
+    return null;
+  }
+
+  return {
+    success: true,
+    platform: 'instagram',
+    title,
+    description: caption || `محتوای اشتراک‌گذاری شده از صفحه @${ownerUsername} در اینستاگرام.`,
+    authorName: ownerFullName,
+    sourceName: ownerFullName,
+    sourceHandle: ownerUsername ? `@${ownerUsername.replace(/^@+/, '')}` : '@instagram',
+    author: ownerFullName,
+    thumbnail: cdnPrimaryThumb,
+    image: cdnPrimaryThumb,
+    videoUrl: cdnPrimaryVideo,
+    mediaType: finalMediaType,
+    images: cdnImages.length > 0 ? cdnImages : (cdnPrimaryThumb ? [cdnPrimaryThumb] : []),
+    slides: cdnSlides,
+    embedUrl: cleanDirectUrl.replace(/\/$/, '') + '/embed',
+    readingOrWatchTime: cdnSlides.length > 1 ? `${cdnSlides.length} اسلاید اینستاگرام` : (cdnPrimaryVideo ? 'ویدیو اینستاگرام' : 'پست اینستاگرام'),
+    tags: ['اینستاگرام', 'ویدیو', 'رسانه', ownerUsername].filter(Boolean),
+    data: {
+      apify: true,
+      ownerUsername,
+      likesCount: item.likesCount,
+      commentsCount: item.commentsCount,
+      videoUrl: cdnPrimaryVideo,
+      slidesCount: cdnSlides.length,
+      ...extraData
+    }
+  };
+}
+
+interface AltApiExtractionOutcome {
+  result: ExtractedMetaResult | null;
+  apiLabel: string;
+  errorReason?: string;
+}
+
+// Alternative & Complementary API fallback when primary API fails with 18+ / age-restriction notice
+async function extractViaAgeRestrictedAltApi(
+  targetUrl: string,
+  platform: 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article',
+  restrictionReason: string,
+  override?: Partial<AgeRestrictedAltApiResolvedConfig>
+): Promise<ExtractedMetaResult | null> {
+  const outcome = await extractViaAgeRestrictedAltApiDetailed(targetUrl, platform, restrictionReason, override);
+  return outcome.result;
+}
+
+async function extractViaAgeRestrictedAltApiDetailed(
+  targetUrl: string,
+  platform: 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article',
+  restrictionReason: string,
+  override?: Partial<AgeRestrictedAltApiResolvedConfig>
+): Promise<AltApiExtractionOutcome> {
+  const db = loadDatabase();
+  const cfg = getAgeRestrictedAltApiConfig(db, override);
+  const apiLabel =
+    cfg.provider === 'socialcrawl'
+      ? 'SocialCrawl.dev (+18)'
+      : cfg.provider === 'apify'
+        ? `Apify +18 (${cfg.apifyActorId})`
+        : 'Custom HTTP (+18)';
+
+  if (!isAgeRestrictedAltApiReady(cfg)) {
+    return {
+      result: null,
+      apiLabel,
+      errorReason: !cfg.enabled ? 'API جایگزین (+18) در تنظیمات غیرفعال است' : 'کلید یا آدرس API جایگزین (+18) پیکربندی نشده است'
+    };
+  }
+
+  console.log(`[18+ Alt API] Triggering complementary API (${cfg.provider}) for ${platform}: ${targetUrl} | Reason: ${restrictionReason}`);
+
+  try {
+    // Provider A: SocialCrawl.dev unified API (/v1/instagram/post, /v1/youtube/video, ...)
+    if (cfg.provider === 'socialcrawl') {
+      const baseUrl = (cfg.endpointUrl || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '');
+      const parsedBase = new URL(baseUrl);
+      if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+        throw new Error('Only HTTP/HTTPS URLs are allowed');
+      }
+      await assertPublicHost(parsedBase.hostname);
+
+      const lowerTarget = targetUrl.toLowerCase();
+      let requestUrl = '';
+      if (platform === 'instagram' || lowerTarget.includes('instagram.com') || lowerTarget.includes('instagr.am')) {
+        requestUrl = `${baseUrl}/v1/instagram/post?url=${encodeURIComponent(targetUrl)}`;
+      } else if (platform === 'youtube' || lowerTarget.includes('youtube.com') || lowerTarget.includes('youtu.be')) {
+        requestUrl = `${baseUrl}/v1/youtube/video?url=${encodeURIComponent(targetUrl)}`;
+      } else if (lowerTarget.includes('tiktok.com')) {
+        requestUrl = `${baseUrl}/v1/tiktok/video?url=${encodeURIComponent(targetUrl)}`;
+      } else if (lowerTarget.includes('x.com/') || lowerTarget.includes('twitter.com/')) {
+        requestUrl = `${baseUrl}/v1/x/post?url=${encodeURIComponent(targetUrl)}`;
+      } else if (lowerTarget.includes('reddit.com')) {
+        requestUrl = `${baseUrl}/v1/reddit/post?url=${encodeURIComponent(targetUrl)}`;
+      } else {
+        requestUrl = `${baseUrl}/v1/instagram/post?url=${encodeURIComponent(targetUrl)}`;
+      }
+
+      const scRes = await axios.get(requestUrl, {
+        headers: {
+          'x-api-key': cfg.apiKey,
+          'Accept': 'application/json',
+          'User-Agent': 'GeekClub-SocialCrawl-Alt/1.0'
+        },
+        timeout: 45000
+      });
+
+      const envelope = scRes?.data || {};
+      const post = envelope?.data?.post || envelope?.data || {};
+      if (!post || typeof post !== 'object') {
+        return { result: null, apiLabel, errorReason: 'پاسخ خالی از سرویس SocialCrawl.dev دریافت شد' };
+      }
+
+      const contentObj = post.content && typeof post.content === 'object' ? post.content : {};
+      const extObj = post.ext && typeof post.ext === 'object' ? post.ext : {};
+      const authorObj = post.author && typeof post.author === 'object' ? post.author : {};
+
+      const rawCaption = String(contentObj.text || post.description || post.caption || post.text || '').trim();
+      const rawTitle = String(post.title || contentObj.title || '').trim();
+      const rawThumb = String(contentObj.thumbnail_url || post.thumbnail_url || post.thumbnail || '').trim();
+
+      const rawMediaList: string[] = [];
+      const pushMediaCandidate = (val: any) => {
+        if (!val) return;
+        if (typeof val === 'string') {
+          const clean = val.trim();
+          if (clean && !rawMediaList.includes(clean)) rawMediaList.push(clean);
+        } else if (Array.isArray(val)) {
+          val.forEach(pushMediaCandidate);
+        } else if (typeof val === 'object') {
+          const u = val.url || val.src || val.video_url || val.image_url;
+          if (u) pushMediaCandidate(String(u));
+        }
+      };
+
+      pushMediaCandidate(extObj.download_media_urls);
+      pushMediaCandidate(contentObj.media_urls);
+      pushMediaCandidate(post.media_urls);
+      if (post.video_url) pushMediaCandidate(post.video_url);
+
+      const authorHandle = String(authorObj.username || post.username || '').replace(/^@+/, '').trim();
+      const authorDisplayName = String(
+        authorObj.display_name || authorObj.name || (authorHandle ? `@${authorHandle}` : '') || platform
+      ).trim();
+      const safeUserKey = authorHandle.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'socialcrawl';
+      const nowPfx = Date.now();
+
+      const cdnThumb = rawThumb
+        ? await downloadAndCacheImage(rawThumb, `sc18_cover_${nowPfx}`, platform, safeUserKey)
+        : '';
+
+      const cdnSlides: MediaSlide[] = [];
+      const cdnImages: string[] = [];
+      let cdnPrimaryVideo = '';
+      let cdnPrimaryThumb = cdnThumb;
+
+      const mediaTypeHint = String(extObj.media_type || post.media_type || '').toLowerCase();
+      const hasDuration = Number(contentObj.duration_seconds || post.duration_seconds || 0) > 0;
+
+      for (let i = 0; i < Math.min(rawMediaList.length, 16); i++) {
+        const mediaUrl = rawMediaList[i];
+        const looksLikeVideo =
+          /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(mediaUrl) ||
+          /video|reel|mp4/i.test(mediaUrl) ||
+          (rawMediaList.length === 1 && (mediaTypeHint === 'video' || hasDuration));
+
+        if (looksLikeVideo) {
+          const cachedVid = await downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey);
+          const finalVid = cachedVid || mediaUrl;
+          if (!cdnPrimaryVideo) cdnPrimaryVideo = finalVid;
+          cdnSlides.push({
+            type: 'video',
+            url: finalVid,
+            thumbnail: cdnPrimaryThumb || ''
+          });
+        } else {
+          const cachedImg = await downloadAndCacheImage(mediaUrl, `sc18_img_${nowPfx}_${i}`, platform, safeUserKey);
+          const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`;
+          cdnImages.push(finalImg);
+          if (!cdnPrimaryThumb) cdnPrimaryThumb = finalImg;
+          cdnSlides.push({
+            type: 'image',
+            url: finalImg,
+            thumbnail: finalImg
+          });
+        }
+      }
+
+      if (!cdnPrimaryThumb && !cdnPrimaryVideo && cdnSlides.length === 0 && !rawCaption && !rawTitle) {
+        return { result: null, apiLabel, errorReason: 'مدیا یا کپشنی در پاسخ SocialCrawl.dev وجود نداشت' };
+      }
+
+      let resolvedTitle = rawTitle;
+      if (!resolvedTitle && rawCaption) {
+        const firstLine = rawCaption.split('\n')[0].replace(/#[\w\u0600-\u06FF]+/g, '').trim();
+        if (firstLine.length > 4) {
+          resolvedTitle = firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine;
+        }
+      }
+      if (!resolvedTitle) {
+        resolvedTitle = platform === 'instagram'
+          ? (cdnPrimaryVideo ? `ویدیوی اینستاگرام از ${authorDisplayName}` : `پست اینستاگرام از ${authorDisplayName}`)
+          : 'محتوای دریافت‌شده با SocialCrawl (+18)';
+      }
+
+      const finalMediaType: 'image' | 'video' | 'carousel' =
+        cdnSlides.length > 1 ? 'carousel' : (cdnPrimaryVideo ? 'video' : 'image');
+
+      const shortcode = platform === 'instagram' ? extractInstagramShortcode(targetUrl) : null;
+      const resolvedEmbedUrl = platform === 'instagram' && shortcode
+        ? `https://www.instagram.com/p/${shortcode}/embed`
+        : targetUrl;
+
+      console.log(`[18+ Alt API SocialCrawl SUCCESS] Extracted ${targetUrl} | Slides: ${cdnSlides.length} | Video: ${!!cdnPrimaryVideo} | Credits remaining: ${envelope?.credits_remaining ?? 'n/a'}`);
+
+      return {
+        apiLabel,
+        result: {
+          success: true,
+          platform,
+          title: resolvedTitle,
+          description: rawCaption || 'محتوای دارای محدودیت سنی دریافت‌شده از طریق SocialCrawl API',
+          authorName: authorDisplayName,
+          sourceName: authorDisplayName,
+          sourceHandle: authorHandle ? `@${authorHandle}` : '',
+          author: authorDisplayName,
+          thumbnail: cdnPrimaryThumb,
+          image: cdnPrimaryThumb,
+          videoUrl: cdnPrimaryVideo || undefined,
+          mediaType: finalMediaType,
+          images: cdnImages.length > 0 ? cdnImages : (cdnPrimaryThumb ? [cdnPrimaryThumb] : []),
+          slides: cdnSlides.length > 0 ? cdnSlides : undefined,
+          embedUrl: resolvedEmbedUrl,
+          readingOrWatchTime: cdnSlides.length > 1
+            ? `${cdnSlides.length} اسلاید (+18)`
+            : (cdnPrimaryVideo ? 'ویدیو (+18)' : 'پست (+18)'),
+          tags: ['+18', platform, authorHandle].filter(Boolean),
+          data: {
+            ageRestrictedAltApi: true,
+            ageRestrictionBypassed: true,
+            restrictionReason,
+            altProvider: 'socialcrawl',
+            creditsUsed: envelope?.credits_used,
+            creditsRemaining: envelope?.credits_remaining,
+            videoUrl: cdnPrimaryVideo || undefined,
+            slidesCount: cdnSlides.length
+          }
+        }
+      };
+    }
+
+    if (cfg.provider === 'apify') {
+      const items = await runApifyActorWithAutoInput(cfg.apifyActorId, cfg.apifyToken, targetUrl, {
+        timeoutSec: 50,
+        resultsLimit: 1,
+        sessionCookie: cfg.sessionCookie || undefined
+      });
+
+      if (!Array.isArray(items) || items.length === 0 || items[0]?.error) {
+        const errText = JSON.stringify(items)?.slice(0, 260) || 'Empty dataset';
+        console.warn('[18+ Alt API] Apify alternative returned empty/error:', errText);
+        return { result: null, apiLabel, errorReason: `خطای Apify جایگزین: ${items?.[0]?.error || errText}` };
+      }
+
+      if (platform === 'instagram') {
+        const sc = extractInstagramShortcode(targetUrl);
+        const cleanDirect = sc ? `https://www.instagram.com/${/\/(?:reel|reels)\//i.test(targetUrl) ? 'reel' : 'p'}/${sc}/` : targetUrl.split('?')[0];
+        const igResult = await buildInstagramMetaFromApifyItems(items, targetUrl, cleanDirect, {
+          ageRestrictedAltApi: true,
+          ageRestrictionBypassed: true,
+          restrictionReason,
+          altProvider: 'apify'
+        });
+        if (igResult) return { result: igResult, apiLabel };
+      }
+
+      // Generic mapping for non-Instagram actors (YouTube/Web/etc.)
+      const first = items[0] || {};
+      const rawThumb = String(first.thumbnailUrl || first.thumbnail || first.displayUrl || first.image || '').trim();
+      const rawVideo = String(first.videoUrl || first.video_url || first.url_video || '').trim();
+      const rawTitle = String(first.title || first.caption || '').trim();
+      const rawDesc = String(first.description || first.text || first.caption || '').trim();
+      const author = String(first.channelName || first.author || first.ownerUsername || '').trim();
+      const cachedThumb = rawThumb ? await downloadAndCacheImage(rawThumb, `alt18_cover_${Date.now()}`, platform, 'alt18') : '';
+      const cachedVideo = rawVideo ? await downloadAndCacheVideo(rawVideo, `alt18_vid_${Date.now()}`, platform, 'alt18') : '';
+
+      if (!cachedThumb && !cachedVideo && !rawTitle && !rawDesc) {
+        return { result: null, apiLabel, errorReason: 'اطلاعات یا رسانه‌ای از Apify جایگزین بازگردانده نشد' };
+      }
+
+      return {
+        apiLabel,
+        result: {
+          success: true,
+          platform,
+          title: rawTitle || 'محتوای بازیابی‌شده با API جایگزین (+18)',
+          description: rawDesc || `محتوای دارای محدودیت سنی دریافت‌شده از طریق API جایگزین`,
+          authorName: author || platform,
+          sourceName: author || platform,
+          author: author || platform,
+          thumbnail: cachedThumb || '',
+          image: cachedThumb || '',
+          videoUrl: cachedVideo || undefined,
+          mediaType: cachedVideo ? 'video' : 'image',
+          embedUrl: targetUrl,
+          readingOrWatchTime: cachedVideo ? 'ویدیو (+18)' : 'محتوای (+18)',
+          tags: ['+18', 'جایگزین', platform],
+          data: {
+            ageRestrictedAltApi: true,
+            ageRestrictionBypassed: true,
+            restrictionReason,
+            altProvider: 'apify'
+          }
+        }
+      };
+    }
+
+    // Provider B: custom_http REST API endpoint
+    const endpoint = cfg.endpointUrl;
+    const isTemplated = /\{\{?\s*url\s*\}?\}/i.test(endpoint);
+    const resolvedGetUrl = isTemplated
+      ? endpoint.replace(/\{\{?\s*url\s*\}?\}/gi, encodeURIComponent(targetUrl))
+      : `${endpoint}${endpoint.includes('?') ? '&' : '?'}url=${encodeURIComponent(targetUrl)}`;
+
+    const parsedEndpoint = new URL(isTemplated ? resolvedGetUrl : endpoint);
+    if (parsedEndpoint.protocol !== 'http:' && parsedEndpoint.protocol !== 'https:') {
+      throw new Error('Only HTTP/HTTPS endpoint URLs are allowed');
+    }
+    await assertPublicHost(parsedEndpoint.hostname);
+
+    const headers: Record<string, string> = {
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'GeekClub-Alt18-Fetcher/1.0'
+    };
+    if (cfg.apiKey) {
+      if (cfg.apiHeaderName.toLowerCase() === 'authorization' && !/^(?:Bearer|Basic|Token)\s+/i.test(cfg.apiKey)) {
+        headers[cfg.apiHeaderName] = `Bearer ${cfg.apiKey}`;
+      } else {
+        headers[cfg.apiHeaderName] = cfg.apiKey;
+      }
+    }
+
+    let resp: any;
+    if (isTemplated) {
+      resp = await axios.get(resolvedGetUrl, { headers, timeout: 45000 });
+    } else {
+      try {
+        resp = await axios.post(
+          endpoint,
+          {
+            url: targetUrl,
+            platform,
+            ageRestricted: true,
+            ...(cfg.sessionCookie ? { cookies: cfg.sessionCookie, sessionId: cfg.sessionCookie } : {})
+          },
+          { headers, timeout: 45000 }
+        );
+      } catch (postErr: any) {
+        if (postErr?.response?.status === 405 || postErr?.response?.status === 404) {
+          resp = await axios.get(resolvedGetUrl, { headers, timeout: 45000 });
+        } else {
+          throw postErr;
+        }
+      }
+    }
+
+    const payload = resp?.data?.data || resp?.data?.result || resp?.data || {};
+    if (!payload || typeof payload !== 'object') {
+      return { result: null, apiLabel, errorReason: 'پاسخ معتبر از سرویس HTTP جایگزین دریافت نشد' };
+    }
+
+    const rawThumb = String(
+      payload.thumbnail || payload.thumbnailUrl || payload.thumbnail_url || payload.cover || payload.image || payload.displayUrl || payload.display_url || payload.thumb || ''
+    ).trim();
+    const rawVideo = String(
+      payload.videoUrl || payload.video_url || payload.video || (payload.status === 'tunnel' || payload.status === 'redirect' ? payload.url : '') || ''
+    ).trim();
+    const pickerList: any[] = Array.isArray(payload.slides)
+      ? payload.slides
+      : Array.isArray(payload.picker)
+        ? payload.picker
+        : Array.isArray(payload.media)
+          ? payload.media
+          : Array.isArray(payload.images)
+            ? payload.images
+            : [];
+
+    const nowPfx = Date.now();
+    const cleanAuthor = String(payload.authorName || payload.author || payload.username || payload.ownerUsername || platform).trim();
+    const safeUserKey = cleanAuthor.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'alt18';
+
+    const cdnThumb = rawThumb
+      ? await downloadAndCacheImage(rawThumb, `alt18_cover_${nowPfx}`, platform, safeUserKey)
+      : '';
+    const cdnVideo = rawVideo
+      ? await downloadAndCacheVideo(rawVideo, `alt18_vid_${nowPfx}`, platform, safeUserKey)
+      : '';
+
+    const cdnSlides: MediaSlide[] = [];
+    const cdnImages: string[] = [];
+    for (let i = 0; i < Math.min(pickerList.length, 16); i++) {
+      const entry = pickerList[i];
+      const u = typeof entry === 'string' ? entry.trim() : String(entry?.url || entry?.src || entry?.videoUrl || entry?.imageUrl || '').trim();
+      const thumbHint = typeof entry === 'object' ? String(entry?.thumbnail || entry?.thumb || '').trim() : '';
+      if (!u) continue;
+      const isVid = typeof entry === 'object' && (entry?.type === 'video' || entry?.isVideo || /\.(?:mp4|webm|mov)(?:\?|$)/i.test(u));
+      if (isVid) {
+        const cachedVid = await downloadAndCacheVideo(u, `alt18_slide_vid_${nowPfx}_${i}`, platform, safeUserKey);
+        const cachedSlideThumb = thumbHint ? await downloadAndCacheImage(thumbHint, `alt18_slide_th_${nowPfx}_${i}`, platform, safeUserKey) : (cdnThumb || '');
+        cdnSlides.push({ type: 'video', url: cachedVid || u, thumbnail: cachedSlideThumb });
+      } else {
+        const cachedImg = await downloadAndCacheImage(u, `alt18_slide_img_${nowPfx}_${i}`, platform, safeUserKey);
+        const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(u)}`;
+        cdnImages.push(finalImg);
+        cdnSlides.push({ type: 'image', url: finalImg, thumbnail: finalImg });
+      }
+    }
+
+    const finalThumb = cdnThumb || cdnImages[0] || '';
+    const finalVideo = cdnVideo || cdnSlides.find((s) => s.type === 'video')?.url || undefined;
+    const rawCaption = String(payload.description || payload.caption || payload.text || '').trim();
+    const rawTitle = String(payload.title || '').trim() || (rawCaption ? rawCaption.split('\n')[0].slice(0, 90) : '');
+
+    if (!finalThumb && !finalVideo && cdnSlides.length === 0 && !rawTitle) {
+      return { result: null, apiLabel, errorReason: 'مدیا یا عنوانی در پاسخ HTTP جایگزین یافت نشد' };
+    }
+
+    return {
+      apiLabel,
+      result: {
+        success: true,
+        platform,
+        title: rawTitle || (platform === 'instagram' ? `محتوای اینستاگرام از ${cleanAuthor}` : 'محتوای استخراج‌شده (+18)'),
+        description: rawCaption || 'محتوای دارای محدودیت سنی دریافت‌شده با API جایگزین',
+        authorName: cleanAuthor,
+        sourceName: cleanAuthor,
+        sourceHandle: cleanAuthor.startsWith('@') ? cleanAuthor : (platform === 'instagram' ? `@${cleanAuthor}` : ''),
+        author: cleanAuthor,
+        thumbnail: finalThumb,
+        image: finalThumb,
+        videoUrl: finalVideo,
+        mediaType: cdnSlides.length > 1 ? 'carousel' : (finalVideo ? 'video' : 'image'),
+        images: cdnImages.length > 0 ? cdnImages : (finalThumb ? [finalThumb] : []),
+        slides: cdnSlides.length > 0 ? cdnSlides : undefined,
+        embedUrl: String(payload.embedUrl || targetUrl),
+        readingOrWatchTime: cdnSlides.length > 1 ? `${cdnSlides.length} اسلاید (+18)` : (finalVideo ? 'ویدیو (+18)' : 'محتوای (+18)'),
+        tags: ['+18', platform],
+        data: {
+          ageRestrictedAltApi: true,
+          ageRestrictionBypassed: true,
+          restrictionReason,
+          altProvider: 'custom_http',
+          videoUrl: finalVideo,
+          slidesCount: cdnSlides.length
+        }
+      }
+    };
+  } catch (err: any) {
+    const httpStatus = err?.response?.status;
+    const remoteMsg = err?.response?.data?.message || err?.response?.data?.error || err?.message || String(err);
+    const formattedReason = httpStatus ? `HTTP ${httpStatus}: ${typeof remoteMsg === 'string' ? remoteMsg : JSON.stringify(remoteMsg)}` : String(remoteMsg);
+    console.warn(`[18+ Alt API Error] (${cfg.provider}): ${formattedReason}`);
+    return { result: null, apiLabel, errorReason: formattedReason };
+  }
+}
+
+async function extractMetadataForUrlInternal(
+  cleanUrl: string,
+  options: { bypassCache?: boolean; contentId?: string } = {}
+): Promise<ExtractedMetaResult> {
 
   // 1. YouTube metadata extraction & cover download + CDN transfer
   const ytMatch = cleanUrl.match(/(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i);
   if (ytMatch && ytMatch[1]) {
     const videoId = ytMatch[1];
-    let title = cleanUrl.includes('shorts') ? 'ویدیو کوتاه یوتیوب (Shorts)' : 'ویدیو آموزشی در یوتیوب';
+    const defaultYtTitle = cleanUrl.includes('shorts') ? 'ویدیو کوتاه یوتیوب (Shorts)' : 'ویدیو آموزشی در یوتیوب';
+    let title = defaultYtTitle;
+    let hasRealYtTitle = false;
     let authorName = 'کانال یوتیوب';
     let sourceHandle = '';
     let description = '';
     let rawThumb = `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`;
+    let ytAgeReason = '';
+    const ytErrors: string[] = [];
+    const ytApisTried: string[] = ['YouTube oEmbed'];
 
     const extractYtHandle = (urlOrPath?: string): string => {
       if (!urlOrPath) return '';
@@ -1718,23 +3001,34 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
     try {
       const oeRes = await axios.get(`https://www.youtube.com/oembed?url=${encodeURIComponent(cleanUrl)}&format=json`, { timeout: 6000 });
       if (oeRes.data) {
-        if (oeRes.data.title) title = oeRes.data.title;
+        if (oeRes.data.title) { title = oeRes.data.title; hasRealYtTitle = true; }
         if (oeRes.data.author_name) authorName = oeRes.data.author_name;
         if (oeRes.data.thumbnail_url) rawThumb = oeRes.data.thumbnail_url;
         if (!sourceHandle && oeRes.data.author_url) sourceHandle = extractYtHandle(oeRes.data.author_url);
       }
-    } catch {
+    } catch (oeErr: any) {
+      const status = oeErr?.response?.status;
+      if (status === 401 || status === 403) {
+        ytAgeReason = `YouTube oEmbed restricted (${status})`;
+      }
+      ytErrors.push(`oEmbed: ${status ? `HTTP ${status}` : oeErr?.message || 'failed'}`);
+      ytApisTried.push('YouTube noembed');
       try {
         const noembed = await axios.get(`https://noembed.com/embed?url=${encodeURIComponent(cleanUrl)}`, { timeout: 5000 });
-        if (noembed.data) {
-          if (noembed.data.title) title = noembed.data.title;
+        if (noembed.data && !noembed.data.error) {
+          if (noembed.data.title) { title = noembed.data.title; hasRealYtTitle = true; }
           if (noembed.data.author_name) authorName = noembed.data.author_name;
           if (noembed.data.thumbnail_url) rawThumb = noembed.data.thumbnail_url;
           if (!sourceHandle && noembed.data.author_url) sourceHandle = extractYtHandle(noembed.data.author_url);
+        } else if (noembed.data?.error) {
+          ytErrors.push(`noembed: ${noembed.data.error}`);
         }
-      } catch {}
+      } catch (neErr: any) {
+        ytErrors.push(`noembed: ${neErr?.message || 'failed'}`);
+      }
     }
 
+    ytApisTried.push('YouTube HTML');
     try {
       const pageRes = await safeAxiosGet(cleanUrl, {
         timeout: 6000,
@@ -1744,6 +3038,13 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
         }
       });
       const html = typeof pageRes.data === 'string' ? pageRes.data : '';
+      const ytHtmlSig = detectAgeRestrictionSignal(
+        html.includes('AGE_CHECK_REQUIRED') || html.includes('LOGIN_REQUIRED') ? 'age_check_required confirm your age' : '',
+        html.match(/playabilityStatus[\s\S]{0,600}/i)?.[0] || ''
+      );
+      if (ytHtmlSig.matched) {
+        ytAgeReason = ytHtmlSig.reason;
+      }
       const descMatch = html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']+)["']/i) ||
                         html.match(/<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i);
       if (descMatch && descMatch[1] && descMatch[1].trim()) {
@@ -1756,7 +3057,26 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
           sourceHandle = extractYtHandle(canonicalMatch[1]);
         }
       }
-    } catch {}
+    } catch (htmlErr: any) {
+      ytErrors.push(`HTML: ${htmlErr?.message || 'failed'}`);
+    }
+
+    // If YouTube hit age-restriction and primary extractor couldn't retrieve title/description, try 18+ Alternative API
+    if (ytAgeReason && (!hasRealYtTitle || !description)) {
+      const altYtOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'youtube', ytAgeReason);
+      ytApisTried.push(altYtOutcome.apiLabel);
+      if (altYtOutcome.result && altYtOutcome.result.success) {
+        markFailedDownloadResolved(cleanUrl, altYtOutcome.apiLabel);
+        return {
+          ...altYtOutcome.result,
+          platform: 'youtube',
+          embedUrl: altYtOutcome.result.embedUrl && altYtOutcome.result.embedUrl !== cleanUrl ? altYtOutcome.result.embedUrl : `https://www.youtube.com/embed/${videoId}`
+        };
+      }
+      if (altYtOutcome.errorReason) {
+        ytErrors.push(`${altYtOutcome.apiLabel}: ${altYtOutcome.errorReason}`);
+      }
+    }
 
     if (!description) {
       description = `ویدیوی جذاب منتشر شده در پلتفرم یوتیوب توسط ${authorName}. جهت مشاهده کامل ویدیو روی دکمه پخش کلیک کنید.`;
@@ -1764,6 +3084,20 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
 
     // Download thumbnail on server and upload to CDN
     const finalThumbnail = await downloadAndCacheImage(rawThumb, `cover_yt_${videoId}`);
+
+    if (!hasRealYtTitle && (!finalThumbnail || ytAgeReason)) {
+      recordFailedDownload({
+        url: cleanUrl,
+        platform: 'youtube',
+        contentId: options.contentId,
+        apiUsed: ytApisTried.join(' → '),
+        reason: ytAgeReason || ytErrors[0] || 'امکان دریافت عنوان و کاور ویدیو از یوتیوب وجود نداشت',
+        errorDetails: ytErrors.join(' | '),
+        ageRestricted: Boolean(ytAgeReason)
+      });
+    } else {
+      markFailedDownloadResolved(cleanUrl, ytApisTried[0]);
+    }
 
     return {
       success: true,
@@ -1783,7 +3117,8 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
         title,
         author_name: authorName,
         sourceHandle,
-        thumbnail_url: finalThumbnail
+        thumbnail_url: finalThumbnail,
+        ...(ytAgeReason ? { ageRestricted: true, restrictionReason: ytAgeReason } : {})
       }
     };
   }
@@ -1798,6 +3133,9 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
     let description = '';
     let readingOrWatchTime = 'ویدیو آپارات';
     let rawThumb = '';
+    let aparatFound = false;
+    let aparatErrReason = '';
+    const aparatApisTried: string[] = ['Aparat Official API'];
 
     try {
       // Primary: Official Aparat API
@@ -1810,6 +3148,7 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
       });
       const v = apRes.data?.video;
       if (v) {
+        aparatFound = true;
         if (v.title) title = v.title;
         if (v.description) description = v.description;
         if (v.sender_name) authorName = v.sender_name;
@@ -1818,7 +3157,9 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
         rawThumb = v.big_poster || v.small_poster || '';
       }
     } catch (err: any) {
+      aparatErrReason = err?.message || 'Aparat official API failed';
       console.log('Aparat official API fetch failed, trying v1 fallback:', err.message);
+      aparatApisTried.push('Aparat v1 Fallback');
       try {
         const fallbackRes = await axios.get(`https://www.aparat.com/api/fa/v1/video/video/show/videohash/${hash}`, {
           timeout: 5000,
@@ -1828,6 +3169,7 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
         });
         const attr = fallbackRes.data?.data?.attributes;
         if (attr) {
+          aparatFound = true;
           if (attr.title) title = attr.title;
           if (attr.description) description = attr.description;
           if (attr.sender_name) authorName = attr.sender_name;
@@ -1838,7 +3180,9 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
           if (attr.duration) readingOrWatchTime = `${Math.ceil(attr.duration / 60)} دقیقه ویدیو`;
           rawThumb = attr.big_poster || attr.poster || attr.medium_poster || attr.small_poster || '';
         }
-      } catch {}
+      } catch (fbErr: any) {
+        aparatErrReason = `${aparatErrReason} | v1: ${fbErr?.message || 'failed'}`;
+      }
     }
 
     if (!description) {
@@ -1848,6 +3192,18 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
     let finalThumbnail = rawThumb;
     if (rawThumb) {
       finalThumbnail = await downloadAndCacheImage(rawThumb, `cover_aparat_${hash}`);
+    }
+
+    if (!aparatFound && !finalThumbnail) {
+      recordFailedDownload({
+        url: cleanUrl,
+        platform: 'aparat',
+        contentId: options.contentId,
+        apiUsed: aparatApisTried.join(' → '),
+        reason: aparatErrReason || 'ویدیوی آپارات یافت نشد یا امکان دریافت اطلاعات آن وجود نداشت'
+      });
+    } else {
+      markFailedDownloadResolved(cleanUrl, aparatApisTried[aparatApisTried.length - 1]);
     }
 
     return {
@@ -1873,8 +3229,19 @@ async function extractMetadataForUrlInternal(cleanUrl: string): Promise<Extracte
     };
   }
 
+interface InstagramExtractorAttemptOutcome {
+  result: ExtractedMetaResult | null;
+  apiLabel: string;
+  errorReason?: string;
+}
+
 // Helper to fetch Instagram post details and media files using Apify API (with multi-token automatic failover)
 async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMetaResult | null> {
+  const outcome = await fetchInstagramViaApifyDetailed(instagramUrl);
+  return outcome.result;
+}
+
+async function fetchInstagramViaApifyDetailed(instagramUrl: string): Promise<InstagramExtractorAttemptOutcome> {
   const db = loadDatabase();
   const candidates = getOrderedApifyCandidates(db, { includeFallbackExhausted: true });
   const defaultActorId = normalizeApifyActorId(
@@ -1882,6 +3249,7 @@ async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMe
     db.settings?.apifyActorId ||
     'apify~instagram-scraper'
   );
+  const apiLabel = `Apify (${defaultActorId})`;
 
   let resolvedUrl = instagramUrl.trim();
   if (/instagram\.com\/share\//i.test(resolvedUrl)) {
@@ -1908,7 +3276,7 @@ async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMe
   console.log(`[Apify Pipeline] Checking Instagram URL via Apify: ${cleanDirectUrl} (shortcode: ${shortcode || 'unknown'}, pool size: ${candidates.length})`);
   if (candidates.length === 0) {
     console.warn(`[Apify Pipeline Notice] No Apify API tokens are configured in process.env or settings. Falling back to multi-tier extraction.`);
-    return null;
+    return { result: null, apiLabel, errorReason: 'توکن Apify فعال در تنظیمات ثبت نشده است' };
   }
 
   try {
@@ -1917,302 +3285,73 @@ async function fetchInstagramViaApify(instagramUrl: string): Promise<ExtractedMe
       timeoutSec: 42,
       resultsLimit: 1
     });
+    const usedLabel = `Apify (${actorId})`;
     if (usedEntry) {
       console.log(`[Apify Pipeline] Active token used: ${usedEntry.label || usedEntry.id} (${maskApifyToken(usedEntry.token)}) | actor: ${actorId}`);
     }
     if (Array.isArray(items) && items.length > 0 && !items[0]?.error) {
-      const item = items[0];
-      console.log(`[Apify Pipeline SUCCESS] Dataset item received for ${instagramUrl}:`, {
-        id: item.id || item.shortCode,
-        type: item.type,
-        itemsCount: items.length,
-        childCount: Array.isArray(item.childPosts) ? item.childPosts.length : (Array.isArray(item.carouselMedia) ? item.carouselMedia.length : 0),
-        imagesCount: Array.isArray(item.images) ? item.images.length : 0,
-        hasVideo: !!(item.videoUrl || item.video_url || item.videoVersions),
-        caption: (item.caption || item.text || '').substring(0, 40)
-      });
-
-      const pickImgFromNode = (node: any): string => {
-        if (!node) return '';
-        if (typeof node === 'string') return node.trim();
-        const displayResLast = Array.isArray(node.display_resources) && node.display_resources.length > 0
-          ? node.display_resources[node.display_resources.length - 1]?.src
-          : '';
-        const candidateFirst = Array.isArray(node.image_versions2?.candidates) && node.image_versions2.candidates.length > 0
-          ? node.image_versions2.candidates[0]?.url
-          : '';
-        const raw = (
-          node.displayUrl ||
-          node.display_url ||
-          node.src ||
-          node.image ||
-          (Array.isArray(node.images) && node.images[0]) ||
-          displayResLast ||
-          candidateFirst ||
-          node.thumbnailUrl ||
-          node.thumbnail_url ||
-          ''
-        );
-        return typeof raw === 'string' ? raw.trim() : '';
-      };
-
-      const pickVidFromNode = (node: any): string => {
-        if (!node || typeof node === 'string') return '';
-        const raw = (
-          node.videoUrl ||
-          node.video_url ||
-          node.video_play_url ||
-          (Array.isArray(node.videoVersions) && node.videoVersions[0]?.url) ||
-          (Array.isArray(node.video_versions) && node.video_versions[0]?.url) ||
-          ''
-        );
-        return typeof raw === 'string' ? raw.trim() : '';
-      };
-
-      const rawVideoUrl = pickVidFromNode(item);
-      const rawDisplayUrl = pickImgFromNode(item) || '';
-      const rawImages: string[] = Array.isArray(item.images)
-        ? item.images.map((x: any) => (typeof x === 'string' ? x.trim() : pickImgFromNode(x))).filter(Boolean)
-        : [];
-      const rawVideos: string[] = Array.isArray(item.videos)
-        ? item.videos.map((x: any) => (typeof x === 'string' ? x.trim() : pickVidFromNode(x))).filter(Boolean)
-        : [];
-      const caption = item.caption || item.text || '';
-      const ownerUsername = item.ownerUsername || item.owner_username || item.owner?.username || 'instagram';
-      const cleanUsername = ownerUsername.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'general';
-      const ownerFullName = item.ownerFullName || item.owner_fullname || item.owner?.full_name || `@${ownerUsername}`;
-
-      // Extract & merge ALL raw carousel slides (childPosts + sidecar + images + videos + multi-item dataset)
-      const rawSlidesInput: Array<{ type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }> = [];
-      const seenSlideKeys = new Set<string>();
-
-      const mediaDedupeKey = (urlStr?: string): string => {
-        if (!urlStr) return '';
-        try {
-          const u = new URL(urlStr);
-          return `${u.hostname}${u.pathname}`;
-        } catch {
-          return urlStr.split('?')[0].trim();
-        }
-      };
-
-      const pushRawSlide = (type: 'video' | 'image', vidUrl?: string, imgUrl?: string) => {
-        const cleanVid = vidUrl ? vidUrl.trim() : '';
-        const cleanImg = imgUrl ? imgUrl.trim() : '';
-        if (!cleanVid && !cleanImg) return;
-        const primary = type === 'video' ? (cleanVid || cleanImg) : (cleanImg || cleanVid);
-        const key = mediaDedupeKey(primary);
-        if (!key || seenSlideKeys.has(key)) return;
-        seenSlideKeys.add(key);
-        if (cleanImg && key !== mediaDedupeKey(cleanImg)) {
-          seenSlideKeys.add(mediaDedupeKey(cleanImg));
-        }
-        if (type === 'video' && cleanVid) {
-          rawSlidesInput.push({ type: 'video', videoUrl: cleanVid, imageUrl: cleanImg || undefined });
-        } else if (cleanImg) {
-          rawSlidesInput.push({ type: 'image', imageUrl: cleanImg });
-        }
-      };
-
-      const edgeChildren = Array.isArray(item.edge_sidecar_to_children?.edges)
-        ? item.edge_sidecar_to_children.edges.map((e: any) => e?.node).filter(Boolean)
-        : [];
-      const childSources = [
-        item.childPosts,
-        item.sidecarChildPosts,
-        item.carouselMedia,
-        item.carousel_media,
-        item.child_posts,
-        item.children,
-        item.attachments,
-        edgeChildren
-      ];
-
-      for (const childList of childSources) {
-        if (!Array.isArray(childList) || childList.length === 0) continue;
-        for (const child of childList) {
-          if (typeof child === 'string') {
-            pushRawSlide('image', undefined, child);
-            continue;
-          }
-          if (!child || typeof child !== 'object') continue;
-          const vidUrl = pickVidFromNode(child);
-          const imgUrl = pickImgFromNode(child);
-          const isVid = Boolean(
-            vidUrl && (
-              child.type === 'Video' ||
-              child.type === 'video' ||
-              child.media_type === 2 ||
-              child.is_video ||
-              vidUrl
-            )
-          );
-          if (isVid && vidUrl) {
-            pushRawSlide('video', vidUrl, imgUrl);
-          } else if (imgUrl) {
-            pushRawSlide('image', undefined, imgUrl);
-          }
-        }
-      }
-
-      // Also inspect additional dataset items if actor emitted multiple rows for the same post/shortcode
-      const baseShortCode = String(item.shortCode || shortcode || '').toLowerCase();
-      if (items.length > 1) {
-        for (const extraItem of items.slice(1)) {
-          if (!extraItem || extraItem.error) continue;
-          const extraSc = String(extraItem.shortCode || '').toLowerCase();
-          if (baseShortCode && extraSc && extraSc !== baseShortCode) continue;
-          const extraVid = pickVidFromNode(extraItem);
-          const extraImg = pickImgFromNode(extraItem);
-          if (extraVid) pushRawSlide('video', extraVid, extraImg);
-          else if (extraImg) pushRawSlide('image', undefined, extraImg);
-          if (Array.isArray(extraItem.images)) {
-            for (const u of extraItem.images) {
-              const s = typeof u === 'string' ? u.trim() : pickImgFromNode(u);
-              if (s) pushRawSlide('image', undefined, s);
-            }
-          }
-        }
-      }
-
-      // Always merge rawVideoUrl + rawVideos + rawImages so partial childPosts never hide remaining carousel images!
-      if (rawVideoUrl) {
-        pushRawSlide('video', rawVideoUrl, rawDisplayUrl);
-      }
-      for (const vid of rawVideos) {
-        pushRawSlide('video', vid, rawDisplayUrl);
-      }
-      for (const imgUrl of rawImages) {
-        pushRawSlide('image', undefined, imgUrl);
-      }
-      if (rawSlidesInput.length === 0 && rawDisplayUrl) {
-        pushRawSlide('image', undefined, rawDisplayUrl);
-      }
-
-      console.log(`[Apify Pipeline] Extracted ${rawSlidesInput.length} unique media slide(s) for ${instagramUrl}`);
-
-      // Cache slides in bounded batches (4 concurrent) so CDN uploads finish reliably without thundering-herd timeouts
-      const cdnSlides: MediaSlide[] = [];
-      const cdnImages: string[] = [];
-      let cdnPrimaryVideo = rawVideoUrl;
-      let cdnPrimaryThumb = '';
-
-      const nowPfx = Date.now();
-      const targetSlides = rawSlidesInput.slice(0, 16);
-      const slideResults: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string; thumbOnly: string } | null>> = [];
-
-      const cacheSingleSlide = async (slide: { type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }, i: number) => {
-        if (slide.type === 'video' && slide.videoUrl) {
-          const [cachedVideo, cachedThumb] = await Promise.all([
-            Promise.race([
-              downloadAndCacheVideo(slide.videoUrl, `ig_vid_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
-              new Promise<string>((resolve) => setTimeout(() => resolve(slide.videoUrl || ''), 24000))
-            ]),
-            slide.imageUrl
-              ? Promise.race([
-                  downloadAndCacheImage(slide.imageUrl, `ig_thumb_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
-                  new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(slide.imageUrl!)}`), 20000))
-                ])
-              : Promise.resolve('')
-          ]);
-          const resolvedThumb = cachedThumb || (slide.imageUrl ? `/api/proxy-image?url=${encodeURIComponent(slide.imageUrl)}` : '');
-          return {
-            type: 'video' as const,
-            url: cachedVideo || slide.videoUrl,
-            thumbnail: resolvedThumb || cachedVideo || slide.videoUrl,
-            thumbOnly: resolvedThumb
-          };
-        } else if (slide.imageUrl) {
-          const cachedImg = await Promise.race([
-            downloadAndCacheImage(slide.imageUrl, `ig_img_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
-            new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(slide.imageUrl!)}`), 22000))
-          ]);
-          const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(slide.imageUrl)}`;
-          return {
-            type: 'image' as const,
-            url: finalImg,
-            thumbnail: finalImg,
-            thumbOnly: finalImg
-          };
-        }
-        return null;
-      };
-
-      const BATCH_SIZE = 4;
-      for (let start = 0; start < targetSlides.length; start += BATCH_SIZE) {
-        const chunk = targetSlides.slice(start, start + BATCH_SIZE);
-        const chunkSettled = await Promise.allSettled(
-          chunk.map((slide, offset) => cacheSingleSlide(slide, start + offset))
-        );
-        slideResults.push(...chunkSettled);
-      }
-
-      for (const res of slideResults) {
-        if (res.status === 'fulfilled' && res.value) {
-          const val = res.value;
-          cdnSlides.push({ type: val.type, url: val.url, thumbnail: val.thumbnail });
-          if (val.type === 'video') {
-            if (!cdnPrimaryVideo || cdnPrimaryVideo === rawVideoUrl) cdnPrimaryVideo = val.url;
-            if (!cdnPrimaryThumb && val.thumbOnly) cdnPrimaryThumb = val.thumbOnly;
-          } else {
-            cdnImages.push(val.url);
-            if (!cdnPrimaryThumb) cdnPrimaryThumb = val.url;
-          }
-        }
-      }
-
-      if (!cdnPrimaryThumb && rawDisplayUrl) {
-        cdnPrimaryThumb = await downloadAndCacheImage(rawDisplayUrl, `ig_cover_${nowPfx}`, 'instagram', cleanUsername);
-      }
-
-      // Determine clean title from caption or author
-      let title = '';
-      if (caption) {
-        const firstLine = caption.split('\n')[0].replace(/#[\w\u0600-\u06FF]+/g, '').trim();
-        if (firstLine.length > 5) {
-          title = firstLine.length > 90 ? firstLine.substring(0, 87) + '...' : firstLine;
-        }
-      }
-      if (!title) {
-        title = cdnPrimaryVideo ? `ویدیوی اینستاگرام از @${ownerUsername}` : `پست اینستاگرام از @${ownerUsername}`;
-      }
-
-      const finalMediaType = cdnSlides.length > 1 ? 'carousel' : (cdnSlides[0]?.type || (cdnPrimaryVideo ? 'video' : 'image'));
-
-      return {
-        success: true,
-        platform: 'instagram',
-        title,
-        description: caption || `محتوای اشتراک‌گذاری شده از صفحه @${ownerUsername} در اینستاگرام.`,
-        authorName: ownerFullName,
-        sourceName: ownerFullName,
-        sourceHandle: ownerUsername ? `@${ownerUsername.replace(/^@+/, '')}` : '@instagram',
-        author: ownerFullName,
-        thumbnail: cdnPrimaryThumb,
-        image: cdnPrimaryThumb,
-        videoUrl: cdnPrimaryVideo,
-        mediaType: finalMediaType,
-        images: cdnImages.length > 0 ? cdnImages : (cdnPrimaryThumb ? [cdnPrimaryThumb] : []),
-        slides: cdnSlides,
-        embedUrl: cleanDirectUrl.replace(/\/$/, '') + '/embed',
-        readingOrWatchTime: cdnSlides.length > 1 ? `${cdnSlides.length} اسلاید اینستاگرام` : (cdnPrimaryVideo ? 'ویدیو اینستاگرام' : 'پست اینستاگرام'),
-        tags: ['اینستاگرام', 'ویدیو', 'رسانه', ownerUsername].filter(Boolean),
-        data: {
-          apify: true,
-          ownerUsername,
-          likesCount: item.likesCount,
-          commentsCount: item.commentsCount,
-          videoUrl: cdnPrimaryVideo,
-          slidesCount: cdnSlides.length
-        }
-      };
+      const built = await buildInstagramMetaFromApifyItems(items, instagramUrl, cleanDirectUrl);
+      if (built) return { result: built, apiLabel: usedLabel };
+      return { result: null, apiLabel: usedLabel, errorReason: 'مدیای قابل دانلود در خروجی Apify یافت نشد' };
     } else {
-      console.warn(`[Apify Pipeline Notice] Empty or error dataset returned by Apify for ${cleanDirectUrl}:`, JSON.stringify(items)?.substring(0, 300));
+      const rawErrSummary = JSON.stringify(items)?.substring(0, 500) || '';
+      console.warn(`[Apify Pipeline Notice] Empty or error dataset returned by Apify for ${cleanDirectUrl}:`, rawErrSummary);
+      const ageSig = detectAgeRestrictionSignal(items?.[0], rawErrSummary);
+      if (ageSig.matched) {
+        return {
+          apiLabel: usedLabel,
+          errorReason: ageSig.reason,
+          result: {
+            success: false,
+            platform: 'instagram',
+            title: '',
+            description: '',
+            image: '',
+            thumbnail: '',
+            author: '',
+            authorName: '',
+            embedUrl: cleanDirectUrl.replace(/\/$/, '') + '/embed',
+            readingOrWatchTime: 'پست اینستاگرام',
+            tags: ['اینستاگرام'],
+            error: ageSig.reason,
+            data: { ageRestricted: true, restrictionReason: ageSig.reason }
+          }
+        };
+      }
+      return {
+        result: null,
+        apiLabel: usedLabel,
+        errorReason: items?.[0]?.error
+          ? `خطای Apify: ${String(items[0].errorDescription || items[0].error)}`
+          : 'دیتاست Apify خالی برگشت (پست خصوصی، حذف‌شده یا نیازمند ورود)'
+      };
     }
   } catch (err: any) {
     console.error(`[Apify Pipeline Error] ${err.message}`, err.response?.data || '');
+    const ageSig = detectAgeRestrictionSignal(err?.message, err?.response?.data);
+    if (ageSig.matched) {
+      return {
+        apiLabel,
+        errorReason: ageSig.reason,
+        result: {
+          success: false,
+          platform: 'instagram',
+          title: '',
+          description: '',
+          image: '',
+          thumbnail: '',
+          author: '',
+          authorName: '',
+          embedUrl: cleanDirectUrl.replace(/\/$/, '') + '/embed',
+          readingOrWatchTime: 'پست اینستاگرام',
+          tags: ['اینستاگرام'],
+          error: ageSig.reason,
+          data: { ageRestricted: true, restrictionReason: ageSig.reason }
+        }
+      };
+    }
+    return { result: null, apiLabel, errorReason: err?.message || 'خطای اجرای Apify' };
   }
-  return null;
 }
 
 function decodeInstagramEscapedUrl(raw: string): string {
@@ -2306,6 +3445,8 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     }
   };
 
+  const ageGateClues: string[] = [];
+
   // Tier 1: Instagram Public Embed Captioned Frame
   try {
     const embedRes = await axios.get(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
@@ -2316,10 +3457,13 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     });
     if (typeof embedRes.data === 'string') {
+      const sig = detectAgeRestrictionSignal(embedRes.data);
+      if (sig.matched) ageGateClues.push(sig.reason);
       parseEmbedHtml(embedRes.data);
     }
   } catch (err: any) {
     console.warn(`[Instagram Bridge] Embed captioned frame notice:`, err.message);
+    ageGateClues.push(err?.message || '');
   }
 
   // Tier 2: Plain /embed/ endpoint (runs if media missing or carousel still has <= 1 slide)
@@ -2333,6 +3477,8 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
         }
       });
       if (typeof plainEmbedRes.data === 'string') {
+        const sig = detectAgeRestrictionSignal(plainEmbedRes.data);
+        if (sig.matched) ageGateClues.push(sig.reason);
         parseEmbedHtml(plainEmbedRes.data);
       }
     } catch {}
@@ -2350,6 +3496,8 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       });
       const html = typeof directRes.data === 'string' ? directRes.data : '';
       if (html) {
+        const sig = detectAgeRestrictionSignal(html);
+        if (sig.matched) ageGateClues.push(sig.reason);
         if (!rawThumb) {
           const ogImg =
             html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
@@ -2464,6 +3612,25 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     };
   }
 
+  const bridgeAgeSig = detectAgeRestrictionSignal(...ageGateClues);
+  if (bridgeAgeSig.matched) {
+    return {
+      success: false,
+      platform: 'instagram',
+      title: '',
+      description: '',
+      image: '',
+      thumbnail: '',
+      author: '',
+      authorName: '',
+      embedUrl: `https://www.instagram.com/p/${shortcode}/embed`,
+      readingOrWatchTime: 'پست اینستاگرام',
+      tags: ['اینستاگرام'],
+      error: bridgeAgeSig.reason,
+      data: { ageRestricted: true, restrictionReason: bridgeAgeSig.reason }
+    };
+  }
+
   return null;
 }
 
@@ -2471,38 +3638,111 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
   if (cleanUrl.includes('instagram.com') || cleanUrl.includes('instagr.am')) {
     const db = loadDatabase();
     const hasApifyToken = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
+    let apifyResult: any = null;
+    let bridgeResult: any = null;
+    let apifyNotice = '';
+    let bridgeNotice = '';
+    const apisTried: string[] = [];
+    const failureReasons: string[] = [];
 
     // If Apify is configured, prioritize Apify extraction with full 85s timeout (actor run + batch media download)
     if (hasApifyToken) {
       try {
         console.log(`[Instagram Pipeline] Priority Tier 1: Executing Apify extraction for ${cleanUrl}...`);
-        const apifyPromise = fetchInstagramViaApify(cleanUrl);
-        const apifyTimeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Apify timeout after 85s')), 85000));
-        const apifyResult: any = await Promise.race([apifyPromise, apifyTimeout]);
+        const apifyPromise = fetchInstagramViaApifyDetailed(cleanUrl);
+        const apifyTimeout = new Promise<InstagramExtractorAttemptOutcome>((_, reject) => setTimeout(() => reject(new Error('Apify timeout after 85s')), 85000));
+        const apifyOutcome = await Promise.race([apifyPromise, apifyTimeout]);
+        apisTried.push(apifyOutcome.apiLabel);
+        apifyResult = apifyOutcome.result;
         if (apifyResult && apifyResult.success) {
           console.log(`[Instagram Pipeline SUCCESS] Apify extracted details for ${cleanUrl}`);
+          markFailedDownloadResolved(cleanUrl, apifyOutcome.apiLabel);
           return apifyResult;
         }
+        if (apifyOutcome.errorReason) {
+          apifyNotice = apifyOutcome.errorReason;
+          failureReasons.push(`${apifyOutcome.apiLabel}: ${apifyOutcome.errorReason}`);
+        }
       } catch (err: any) {
+        apisTried.push('Apify');
+        apifyNotice = err?.message || 'خطای Apify';
+        failureReasons.push(`Apify: ${apifyNotice}`);
         console.warn('Apify extraction notice:', err.message);
       }
     }
 
     // Fallback Tier: Public Instagram embed & OpenGraph parser
+    apisTried.push('Instagram Public Bridge');
     try {
       const bridgePromise = fetchInstagramViaPublicBridges(cleanUrl);
-      const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Bridge timeout')), 18000));
-      const bridgeResult: any = await Promise.race([bridgePromise, timeoutPromise]);
+      const timeoutPromise = new Promise<ExtractedMetaResult | null>((_, reject) => setTimeout(() => reject(new Error('Bridge timeout')), 18000));
+      bridgeResult = await Promise.race([bridgePromise, timeoutPromise]);
       if (bridgeResult && bridgeResult.success && (bridgeResult.thumbnail || bridgeResult.videoUrl)) {
+        markFailedDownloadResolved(cleanUrl, 'Instagram Public Bridge');
         return bridgeResult;
       }
+      if (bridgeResult?.error) {
+        bridgeNotice = bridgeResult.error;
+        failureReasons.push(`Instagram Public Bridge: ${bridgeResult.error}`);
+      } else {
+        failureReasons.push('Instagram Public Bridge: مدیا یا تصویر پست در Embed/OpenGraph قابل دسترس نبود');
+      }
     } catch (err: any) {
+      bridgeNotice = err?.message || 'Bridge failed';
+      failureReasons.push(`Instagram Public Bridge: ${bridgeNotice}`);
       console.warn('Instagram Public Bridge fast notice:', err.message);
     }
 
-    // Fast Instant Fallback
+    // Tier 3: Complementary 18+ / Age-Restricted Alternative API when regular download failed with age restriction
+    const igAgeSig = detectAgeRestrictionSignal(
+      apifyResult?.data?.restrictionReason,
+      apifyResult?.error,
+      bridgeResult?.data?.restrictionReason,
+      bridgeResult?.error,
+      apifyNotice,
+      bridgeNotice
+    );
+    const hasAgeRestriction = Boolean(
+      apifyResult?.data?.ageRestricted ||
+      bridgeResult?.data?.ageRestricted ||
+      igAgeSig.matched
+    );
+    const resolvedAgeReason =
+      apifyResult?.data?.restrictionReason ||
+      bridgeResult?.data?.restrictionReason ||
+      igAgeSig.reason ||
+      '';
+
+    if (hasAgeRestriction) {
+      const altOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'instagram', resolvedAgeReason);
+      apisTried.push(altOutcome.apiLabel);
+      if (altOutcome.result && altOutcome.result.success) {
+        console.log(`[Instagram Pipeline SUCCESS] Complementary 18+ Alternative API recovered post for ${cleanUrl}`);
+        markFailedDownloadResolved(cleanUrl, altOutcome.apiLabel);
+        return altOutcome.result;
+      }
+      if (altOutcome.errorReason) {
+        failureReasons.push(`${altOutcome.apiLabel}: ${altOutcome.errorReason}`);
+      }
+    }
+
+    // Fast Instant Fallback — record failed media download so admin can inspect reason & retry
     const shortcode = extractInstagramShortcode(cleanUrl) || 'post';
     const isReel = cleanUrl.includes('reel');
+    const summaryApiUsed = apisTried.join(' → ') || 'Instagram Public Bridge';
+    const summaryReason = hasAgeRestriction
+      ? `${resolvedAgeReason}${failureReasons.length > 0 ? ` — ${failureReasons[failureReasons.length - 1]}` : ''}`
+      : (failureReasons[0] || (!hasApifyToken ? 'توکن Apify تنظیم نشده و Bridge عمومی موفق به دانلود مدیا نشد' : 'استخراج مدیای اینستاگرام ناموفق بود'));
+
+    recordFailedDownload({
+      url: cleanUrl,
+      platform: 'instagram',
+      contentId: options.contentId,
+      apiUsed: summaryApiUsed,
+      reason: summaryReason,
+      errorDetails: failureReasons.join(' | '),
+      ageRestricted: hasAgeRestriction
+    });
 
     return {
       success: true,
@@ -2520,13 +3760,16 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       data: {
         instantFallback: true,
         hasApifyToken,
-        shortcode
+        shortcode,
+        apiUsed: summaryApiUsed,
+        failureReason: summaryReason,
+        ...(hasAgeRestriction ? { ageRestricted: true, restrictionReason: resolvedAgeReason } : {})
       }
     };
   }
 
   // 3.5. Telegram post / channel metadata extraction
-  const tgMatch = cleanUrl.match(/(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{4,})(?:\/(\d+))?/i);
+  const tgMatch = cleanUrl.match(/(?:t\.me|telegram\.me)\/(?:s\/)?([a-zA-Z0-9_]{3,})(?:\/(\d+))?/i);
   if (tgMatch && tgMatch[1] && !['joinchat', 'addstickers', 'addtheme', 'proxy', 'socks', 'share', 'iv'].includes(tgMatch[1].toLowerCase())) {
     const channel = tgMatch[1];
     const msgId = tgMatch[2] || '';
@@ -2553,16 +3796,19 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     let rawVideo = '';
     const rawImages: string[] = [];
 
+    const tgHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
+    };
+
+    let tgFetchError = '';
     try {
       const fetchTarget = msgId
         ? `https://t.me/s/${channel}?before=${Number(msgId) + 1}`
         : `https://t.me/s/${channel}`;
       const tgRes = await safeAxiosGet(fetchTarget, {
         timeout: 9000,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-          'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
-        }
+        headers: tgHeaders
       });
       const html = typeof tgRes.data === 'string' ? tgRes.data : '';
       if (html) {
@@ -2590,22 +3836,42 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
             textContent = decodeTgHtml(textMatch[1]);
           }
 
-          const photoMatches = [...targetBlock.matchAll(/class=["'][^"']*tgme_widget_message_photo_wrap[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/gi)];
-          for (const pm of photoMatches) {
-            if (pm[1] && !rawImages.includes(pm[1])) {
-              rawImages.push(pm[1].replace(/&amp;/g, '&'));
+          const extracted = extractTelegramMediaFromBlock(targetBlock);
+          for (const ph of extracted.photos) {
+            if (!rawImages.includes(ph)) rawImages.push(ph);
+          }
+          if (extracted.videoUrl) rawVideo = extracted.videoUrl;
+          if (extracted.videoThumb) rawThumb = extracted.videoThumb;
+        }
+
+        // Second-pass fallback via ?embed=1&mode=tme when single post block or video wasn't found in /s/
+        if (msgId && (!targetBlock || !rawVideo)) {
+          try {
+            const embedRes = await safeAxiosGet(`https://t.me/${encodeURIComponent(channel)}/${msgId}?embed=1&mode=tme`, {
+              timeout: 9000,
+              headers: tgHeaders
+            });
+            const embedHtml = typeof embedRes.data === 'string' ? embedRes.data : '';
+            if (embedHtml) {
+              const extracted = extractTelegramMediaFromBlock(embedHtml);
+              if (!rawVideo && extracted.videoUrl) rawVideo = extracted.videoUrl;
+              if (!rawThumb && extracted.videoThumb) rawThumb = extracted.videoThumb;
+              for (const ph of extracted.photos) {
+                if (!rawImages.includes(ph)) rawImages.push(ph);
+              }
+              if (!textContent) {
+                const emText = embedHtml.match(/class=["'][^"']*tgme_widget_message_text[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+                if (emText?.[1]) textContent = decodeTgHtml(emText[1]);
+              }
+              if (channelTitle === `@${channel}`) {
+                const emAuthor = embedHtml.match(/class=["'][^"']*tgme_widget_message_author[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+                if (emAuthor?.[1]) {
+                  const parsedEmAuthor = decodeTgHtml(emAuthor[1]);
+                  if (parsedEmAuthor) channelTitle = parsedEmAuthor;
+                }
+              }
             }
-          }
-
-          const videoMatch = targetBlock.match(/<video[^>]+src=["']([^"']+)["']/i);
-          if (videoMatch?.[1]) {
-            rawVideo = videoMatch[1].replace(/&amp;/g, '&');
-          }
-
-          const vidThumbMatch = targetBlock.match(/class=["'][^"']*tgme_widget_message_video_thumb[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i);
-          if (vidThumbMatch?.[1]) {
-            rawThumb = vidThumbMatch[1].replace(/&amp;/g, '&');
-          }
+          } catch {}
         }
 
         if (!rawThumb && rawImages.length > 0) {
@@ -2620,6 +3886,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
         }
       }
     } catch (err: any) {
+      tgFetchError = err?.message || 'خطا در دریافت صفحه تلگرام';
       console.warn('[Telegram Extractor] Warning:', err.message);
     }
 
@@ -2635,6 +3902,18 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     }
     if (rawVideo) {
       cachedSlides.unshift({ type: 'video', url: rawVideo, thumbnail: finalThumb || rawThumb });
+    }
+
+    if (tgFetchError || (!textContent && !finalThumb && !rawVideo && cachedSlides.length === 0)) {
+      recordFailedDownload({
+        url: cleanUrl,
+        platform: 'telegram',
+        contentId: options.contentId,
+        apiUsed: 'Telegram Web Bridge (t.me/s & ?embed=1)',
+        reason: tgFetchError || 'پست یا کانال خصوصی است و متنی/رسانه‌ای در صفحه عمومی تلگرام یافت نشد'
+      });
+    } else {
+      markFailedDownloadResolved(cleanUrl, 'Telegram Web Bridge (t.me/s & ?embed=1)');
     }
 
     const firstLine = (textContent || '').split('\n').map((s) => s.trim()).find((s) => s.length > 4) || '';
@@ -2673,63 +3952,132 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     const pageRes = await safeAxiosGet(cleanUrl, {
       timeout: 8000,
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
       }
     });
 
     const html = typeof pageRes.data === 'string' ? pageRes.data : '';
-    let title = '';
-    let description = '';
+    const decodeHtmlEntities = (raw: string): string => {
+      if (!raw) return '';
+      return raw
+        .replace(/<[^>]*>/g, ' ')
+        .replace(/&amp;/gi, '&')
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;|&apos;/gi, "'")
+        .replace(/&lt;/gi, '<')
+        .replace(/&gt;/gi, '>')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/&laquo;/gi, '«')
+        .replace(/&raquo;/gi, '»')
+        .replace(/&ndash;/gi, '–')
+        .replace(/&mdash;/gi, '—')
+        .replace(/&zwnj;/gi, '\u200c')
+        .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+          const code = parseInt(hex, 16);
+          return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+        })
+        .replace(/&#(\d+);/g, (_, dec) => {
+          const code = parseInt(dec, 10);
+          return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+        })
+        .replace(/\s+/g, ' ')
+        .trim();
+    };
+
+    const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+    const getMetaAttr = (tag: string, attrName: string): string => {
+      const re = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i');
+      const m = tag.match(re);
+      return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+    };
+    const extractMetaValues = (candidates: Array<{ attr: 'property' | 'name'; key: string }>): string => {
+      for (const { attr, key } of candidates) {
+        const lowerKey = key.toLowerCase();
+        for (const tag of metaTags) {
+          const attrVal = getMetaAttr(tag, attr).toLowerCase();
+          if (attrVal === lowerKey) {
+            const content = decodeHtmlEntities(getMetaAttr(tag, 'content'));
+            if (content) return content;
+          }
+        }
+      }
+      return '';
+    };
+
+    let title = extractMetaValues([
+      { attr: 'property', key: 'og:title' },
+      { attr: 'name', key: 'twitter:title' },
+      { attr: 'property', key: 'twitter:title' },
+      { attr: 'name', key: 'title' }
+    ]);
+    if (!title) {
+      const titleTagMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      if (titleTagMatch?.[1]) {
+        title = decodeHtmlEntities(titleTagMatch[1]);
+      }
+    }
+
+    let description = extractMetaValues([
+      { attr: 'property', key: 'og:description' },
+      { attr: 'name', key: 'description' },
+      { attr: 'name', key: 'twitter:description' },
+      { attr: 'property', key: 'twitter:description' }
+    ]);
+
+    if (!description) {
+      const jsonLdMatch = html.match(/"description"\s*:\s*"((?:[^"\\]|\\.)*)"/i);
+      if (jsonLdMatch?.[1]) {
+        try {
+          const parsedDesc = decodeHtmlEntities(JSON.parse(`"${jsonLdMatch[1]}"`));
+          if (parsedDesc.length >= 20) description = parsedDesc;
+        } catch {
+          const fallbackJsonDesc = decodeHtmlEntities(jsonLdMatch[1]);
+          if (fallbackJsonDesc.length >= 20) description = fallbackJsonDesc;
+        }
+      }
+    }
+
+    if (!description) {
+      const bodyScopeMatch = html.match(/<article[^>]*>([\s\S]*?)<\/article>/i) ||
+        html.match(/<main[^>]*>([\s\S]*?)<\/main>/i) ||
+        html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+      const scopeHtml = (bodyScopeMatch?.[1] || html)
+        .replace(/<(script|style|noscript|nav|header|footer|aside)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+      const pMatches = scopeHtml.match(/<p\b[^>]*>([\s\S]*?)<\/p>/gi) || [];
+      for (const pTag of pMatches) {
+        const cleanP = decodeHtmlEntities(pTag);
+        if (cleanP.length >= 45) {
+          description = cleanP.length > 280 ? `${cleanP.slice(0, 277).trim()}...` : cleanP;
+          break;
+        }
+      }
+    }
+
     let image = '';
-    let author = '';
+    const ogImgFromTags = extractMetaValues([
+      { attr: 'property', key: 'og:image' },
+      { attr: 'property', key: 'og:image:secure_url' },
+      { attr: 'name', key: 'twitter:image' },
+      { attr: 'name', key: 'twitter:image:src' },
+      { attr: 'property', key: 'twitter:image' }
+    ]);
 
-    const titleMatches = [
-      html.match(/<meta\s+property=["']og:title["']\s+content=["']([^"']+)["']/i),
-      html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:title["']/i),
-      html.match(/<title[^>]*>(.*?)<\/title>/i),
-      html.match(/<meta\s+name=["']twitter:title["']\s+content=["']([^"']+)["']/i)
-    ];
-    for (const tm of titleMatches) {
-      if (tm && tm[1] && tm[1].trim()) {
-        title = tm[1].replace(/<[^>]*>/g, '').trim();
-        break;
-      }
-    }
-
-    const descMatches = [
-      html.match(/<meta\s+property=["']og:description["']\s+content=["']([^"']+)["']/i),
-      html.match(/<meta\s+content=["']([^"']+)["']\s+property=["']og:description["']/i),
-      html.match(/<meta\s+name=["']description["']\s+content=["']([^"']+)["']/i),
-      html.match(/<meta\s+content=["']([^"']+)["']\s+name=["']description["']/i),
-      html.match(/<meta\s+name=["']twitter:description["']\s+content=["']([^"']+)["']/i)
-    ];
-    for (const m of descMatches) {
-      if (m && m[1] && m[1].trim()) {
-        description = m[1].trim();
-        break;
-      }
-    }
-
-    const imgMatches = [
-      html.match(/<meta\s+[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i),
-      html.match(/<meta\s+[^>]*content=["']([^"']+)["'][^>]*property=["']og:image["']/i),
-      html.match(/<meta\s+[^>]*property=["']og:image:secure_url["'][^>]*content=["']([^"']+)["']/i),
-      html.match(/<meta\s+[^>]*name=["']twitter:image["'][^>]*content=["']([^"']+)["']/i),
-      html.match(/<meta\s+[^>]*name=["']twitter:image:src["'][^>]*content=["']([^"']+)["']/i),
-      html.match(/<meta\s+[^>]*content=["']([^"']+)["'][^>]*name=["']twitter:image["']/i),
-      html.match(/<link\s+[^>]*rel=["']image_src["'][^>]*href=["']([^"']+)["']/i),
-      html.match(/"image"\s*:\s*["']([^"']+)["']/i),
-      html.match(/"thumbnailUrl"\s*:\s*["']([^"']+)["']/i),
-      html.match(/<img[^>]+class=["'][^"']*(?:wp-post-image|attachment-post-thumbnail|featured-image|entry-thumb|post-cover)[^"']*["'][^>]+src=["']([^"']+)["']/i),
-      html.match(/<img[^>]+src=["']([^"']+)["'][^>]+class=["'][^"']*(?:wp-post-image|attachment-post-thumbnail|featured-image|entry-thumb|post-cover)[^"']*["']/i),
-      html.match(/<img[^>]+data-src=["']([^"']+)["']/i),
-      html.match(/<img[^>]+src=["']([^"']+)["']/i)
+    const imgCandidates = [
+      ogImgFromTags,
+      html.match(/<link\s+[^>]*rel=["']image_src["'][^>]*href=["']([^"']+)["']/i)?.[1] || '',
+      html.match(/"image"\s*:\s*["']([^"']+)["']/i)?.[1] || '',
+      html.match(/"thumbnailUrl"\s*:\s*["']([^"']+)["']/i)?.[1] || '',
+      html.match(/<img[^>]+class=["'][^"']*(?:wp-post-image|attachment-post-thumbnail|featured-image|entry-thumb|post-cover)[^"']*["'][^>]+src=["']([^"']+)["']/i)?.[1] || '',
+      html.match(/<img[^>]+src=["']([^"']+)["'][^>]+class=["'][^"']*(?:wp-post-image|attachment-post-thumbnail|featured-image|entry-thumb|post-cover)[^"']*["']/i)?.[1] || '',
+      html.match(/<img[^>]+data-src=["']([^"']+)["']/i)?.[1] || '',
+      html.match(/<img[^>]+src=["']([^"']+)["']/i)?.[1] || ''
     ];
 
-    for (const im of imgMatches) {
-      if (im && im[1] && im[1].trim()) {
-        let rawImg = im[1].trim().replace(/&amp;/g, '&');
+    for (const candidateImg of imgCandidates) {
+      if (candidateImg && candidateImg.trim()) {
+        let rawImg = candidateImg.trim().replace(/&amp;/g, '&');
         if (rawImg.startsWith('//')) {
           rawImg = 'https:' + rawImg;
         } else if (rawImg.startsWith('/')) {
@@ -2748,16 +4096,10 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     }
 
-    const authorMatches = [
-      html.match(/<meta\s+name=["']author["']\s+content=["']([^"']+)["']/i),
-      html.match(/<meta\s+property=["']article:author["']\s+content=["']([^"']+)["']/i)
-    ];
-    for (const am of authorMatches) {
-      if (am && am[1] && am[1].trim()) {
-        author = am[1].trim();
-        break;
-      }
-    }
+    const author = extractMetaValues([
+      { attr: 'name', key: 'author' },
+      { attr: 'property', key: 'article:author' }
+    ]);
 
     let siteName = '';
     const siteNameMatches = [
@@ -2792,6 +4134,37 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     }
 
+    const htmlAgeSig = detectAgeRestrictionSignal(title, description, html.slice(0, 8000));
+    const webApisTried = ['Web Scraper (HTTP/OG)'];
+    if (htmlAgeSig.matched && !finalThumbnail) {
+      const altWebOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'article', htmlAgeSig.reason);
+      webApisTried.push(altWebOutcome.apiLabel);
+      if (altWebOutcome.result && altWebOutcome.result.success) {
+        markFailedDownloadResolved(cleanUrl, altWebOutcome.apiLabel);
+        return altWebOutcome.result;
+      }
+      if (!title && !description) {
+        recordFailedDownload({
+          url: cleanUrl,
+          platform: 'article',
+          contentId: options.contentId,
+          apiUsed: webApisTried.join(' → '),
+          reason: htmlAgeSig.reason + (altWebOutcome.errorReason ? ` — ${altWebOutcome.errorReason}` : ''),
+          ageRestricted: true
+        });
+      }
+    } else if (!title && !description && !finalThumbnail) {
+      recordFailedDownload({
+        url: cleanUrl,
+        platform: 'article',
+        contentId: options.contentId,
+        apiUsed: webApisTried[0],
+        reason: 'عنوان، توضیح یا تصویر کاوری در صفحه وب یافت نشد'
+      });
+    } else {
+      markFailedDownloadResolved(cleanUrl, webApisTried[0]);
+    }
+
     return {
       success: true,
       platform: 'article',
@@ -2813,6 +4186,33 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     };
   } catch (err: any) {
+    const errAgeSig = detectAgeRestrictionSignal(err?.message, err?.response?.data);
+    const webApisTried = ['Web Scraper (HTTP/OG)'];
+    let altErrDetail = '';
+    if (errAgeSig.matched) {
+      const altWebOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'article', errAgeSig.reason);
+      webApisTried.push(altWebOutcome.apiLabel);
+      if (altWebOutcome.result && altWebOutcome.result.success) {
+        markFailedDownloadResolved(cleanUrl, altWebOutcome.apiLabel);
+        return altWebOutcome.result;
+      }
+      if (altWebOutcome.errorReason) {
+        altErrDetail = ` — ${altWebOutcome.errorReason}`;
+      }
+    }
+    const status = err?.response?.status;
+    const reasonText = errAgeSig.matched
+      ? `${errAgeSig.reason}${altErrDetail}`
+      : (status ? `خطای HTTP ${status}: ${err.message}` : (err?.message || 'خطا در اتصال و دریافت صفحه'));
+    recordFailedDownload({
+      url: cleanUrl,
+      platform: 'article',
+      contentId: options.contentId,
+      apiUsed: webApisTried.join(' → '),
+      reason: reasonText,
+      errorDetails: err?.message,
+      ageRestricted: errAgeSig.matched
+    });
     return {
       success: false,
       platform: 'article',
@@ -2839,11 +4239,118 @@ async function extractMetadataHandler(targetUrl: string, res: Response) {
   return res.json(result);
 }
 
+function isPlaceholderContentText(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t) return true;
+  return (
+    t.includes('محتوای اشتراک‌گذاری شده از صفحه') ||
+    t.includes('محتوای به اشتراک گذاشته شده از اینستاگرام') ||
+    t.includes('محتوای اشتراک‌گذاری شده از اینستاگرام') ||
+    t.includes('به اشتراک گذاشته شده') ||
+    t.startsWith('مقاله تخصصی در ') ||
+    t.startsWith('مقاله و بررسی تحلیلی منتشر شده در وبسایت ') ||
+    t.startsWith('محتوای منتشر شده در کانال') ||
+    t.startsWith('ویدیوی جذاب منتشر شده در پلتفرم ')
+  );
+}
+
+function applyExtractedMetaToContentItem(item: any, meta: ExtractedMetaResult): boolean {
+  let changed = false;
+  if (!item || !meta || meta.data?.instantFallback) return false;
+
+  if (item.platform !== 'instagram' && !item.hasCustomTitle && meta.title && meta.title.trim() && meta.title !== item.title) {
+    item.title = meta.title.trim();
+    changed = true;
+  }
+  const incomingDesc = (meta.description || '').trim();
+  const isGenericMetaDesc = isPlaceholderContentText(incomingDesc);
+  const shouldReplaceDescription = Boolean(
+    incomingDesc &&
+    !isGenericMetaDesc &&
+    !item.hasCustomDescription &&
+    (isPlaceholderContentText(item.description || '') || (item.description || '').trim().length < 20)
+  );
+  if (shouldReplaceDescription) {
+    item.description = incomingDesc;
+    if (item.platform === 'article' && (isPlaceholderContentText(item.articleContent || '') || (item.articleContent || '').trim().length < 20)) {
+      item.articleContent = incomingDesc;
+    }
+    changed = true;
+  }
+  if (meta.thumbnail && meta.thumbnail.trim()) {
+    let cleanThumb = meta.thumbnail.trim();
+    if (cleanThumb.includes('upc.geekclub.ir/uploads/')) {
+      cleanThumb = cleanThumb.substring(cleanThumb.indexOf('/uploads/'));
+    }
+    item.thumbnail = cleanThumb;
+    changed = true;
+  }
+  if (meta.videoUrl && meta.videoUrl.trim() && item.videoUrl !== meta.videoUrl) {
+    item.videoUrl = meta.videoUrl.trim();
+    changed = true;
+  }
+  if (meta.images && meta.images.length > 0 && meta.images.length >= (Array.isArray(item.images) ? item.images.length : 0)) {
+    item.images = meta.images;
+    changed = true;
+  }
+  if (meta.slides && meta.slides.length > 0 && meta.slides.length >= (Array.isArray(item.slides) ? item.slides.length : 0)) {
+    item.slides = meta.slides;
+    changed = true;
+  }
+  if (meta.mediaType) {
+    const nextMediaType = Array.isArray(item.slides) && item.slides.length > 1 ? 'carousel' : meta.mediaType;
+    if (item.mediaType !== nextMediaType) {
+      item.mediaType = nextMediaType;
+      changed = true;
+    }
+  }
+  if (meta.data?.apify) {
+    item.apifyFetched = true;
+    changed = true;
+  }
+  if (meta.sourceName && meta.sourceName !== item.sourceName) {
+    item.sourceName = meta.sourceName;
+    changed = true;
+  }
+  if (meta.sourceHandle && meta.sourceHandle !== item.sourceHandle) {
+    item.sourceHandle = meta.sourceHandle;
+    changed = true;
+  }
+  if (meta.authorName && (!item.author?.name || item.author.name === 'کاربر گیک کلاب' || item.author.name === 'پیج اینستاگرام')) {
+    if (!item.author) item.author = { name: meta.authorName, handle: meta.sourceHandle || `@${meta.authorName.replace(/\s+/g, '_')}` };
+    else {
+      item.author.name = meta.authorName;
+      if (meta.sourceHandle) item.author.handle = meta.sourceHandle;
+    }
+    changed = true;
+  } else if (meta.sourceHandle && item.author && (!item.author.handle || item.author.handle === '@geek' || item.author.handle === '@admin')) {
+    item.author.handle = meta.sourceHandle;
+    changed = true;
+  }
+  if (meta.readingOrWatchTime) {
+    item.readingOrWatchTime = meta.readingOrWatchTime;
+    changed = true;
+  }
+  if (meta.tags && meta.tags.length > 0 && (!item.tags || item.tags.length <= 2)) {
+    item.tags = Array.from(new Set([...(item.tags || []), ...meta.tags]));
+    changed = true;
+  }
+  if (meta.embedUrl && (!item.embedUrl || item.embedUrl === item.url)) {
+    item.embedUrl = meta.embedUrl;
+    changed = true;
+  }
+  if (item.needsEnrichment) {
+    delete item.needsEnrichment;
+    changed = true;
+  }
+  return changed;
+}
+
 // Background enrichment helper: When a user registers a link quickly without waiting for metadata,
 // the server extracts source metadata, downloads the cover image to the CDN, and updates the database record.
-async function enrichDatabaseContent(id: string, url: string) {
+async function enrichDatabaseContent(id: string, url: string, options: { bypassCache?: boolean } = {}) {
   try {
-    const meta = await extractMetadataForUrl(url);
+    const meta = await extractMetadataForUrl(url, { bypassCache: options.bypassCache, contentId: id });
     if (!meta || !meta.success) {
       return null;
     }
@@ -2856,12 +4363,14 @@ async function enrichDatabaseContent(id: string, url: string) {
     let item = db.contents.find((c: any) => c.id === id || (url && c.url && c.url.trim().toLowerCase() === url.trim().toLowerCase()));
     
     if (!item) {
+      const resolvedDesc = (meta.platform === 'instagram' && isPlaceholderContentText(meta.description || ''))
+        ? ''
+        : (meta.description || '');
       item = {
         id: id || `content-${Date.now()}`,
         title: meta.platform === 'instagram' ? '' : (meta.title || 'محتوای اشتراک‌گذاری شده'),
-        description: (meta.platform === 'instagram' && (!meta.description || meta.description.includes('محتوای اشتراک‌گذاری شده از صفحه') || meta.description.includes('محتوای به اشتراک گذاشته شده از اینستاگرام') || meta.description.includes('محتوای اشتراک‌گذاری شده از اینستاگرام')))
-          ? ''
-          : (meta.description || ''),
+        description: resolvedDesc,
+        articleContent: meta.platform === 'article' ? resolvedDesc : '',
         url,
         platform: meta.platform || 'article',
         embedUrl: meta.embedUrl || url,
@@ -2905,15 +4414,19 @@ async function enrichDatabaseContent(id: string, url: string) {
       item.title = meta.title.trim();
       changed = true;
     }
-    const isGenericMetaDesc = Boolean(
-      meta.description && (
-        meta.description.includes('محتوای اشتراک‌گذاری شده از صفحه') ||
-        meta.description.includes('محتوای به اشتراک گذاشته شده از اینستاگرام') ||
-        meta.description.includes('محتوای اشتراک‌گذاری شده از اینستاگرام')
-      )
+    const incomingDesc = (meta.description || '').trim();
+    const isGenericMetaDesc = isPlaceholderContentText(incomingDesc);
+    const shouldReplaceDescription = Boolean(
+      incomingDesc &&
+      !isGenericMetaDesc &&
+      !item.hasCustomDescription &&
+      (isPlaceholderContentText(item.description || '') || (item.description || '').trim().length < 20)
     );
-    if (meta.description && meta.description.trim() && !isGenericMetaDesc && (!item.description || item.description.includes('به اشتراک گذاشته شده') || item.description.length < 20)) {
-      item.description = meta.description.trim();
+    if (shouldReplaceDescription) {
+      item.description = incomingDesc;
+      if (item.platform === 'article' && (isPlaceholderContentText(item.articleContent || '') || (item.articleContent || '').trim().length < 20)) {
+        item.articleContent = incomingDesc;
+      }
       changed = true;
     }
     if (meta.thumbnail && meta.thumbnail.trim()) {
@@ -3174,24 +4687,33 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
     images: req.body.images || [],
     slides: req.body.slides || [],
     apifyFetched: Boolean(req.body.apifyFetched),
-    hasCustomTitle: Boolean(req.body.hasCustomTitle && typeof title === 'string' && title.trim())
+    hasCustomTitle: Boolean(req.body.hasCustomTitle && typeof title === 'string' && title.trim()),
+    hasCustomDescription: Boolean(req.body.hasCustomDescription && typeof description === 'string' && description.trim())
   };
 
   if (existingIdx >= 0) {
-    db.contents[existingIdx] = { ...db.contents[existingIdx], ...newItem };
+    const existingItem = db.contents[existingIdx];
+    if (existingItem && existingItem.needsEnrichment === false && newItem.needsEnrichment === true) {
+      db.contents[existingIdx] = { ...newItem, ...existingItem };
+    } else {
+      db.contents[existingIdx] = { ...existingItem, ...newItem };
+    }
   } else {
     db.contents.unshift(newItem);
   }
   saveDatabase(db);
 
-  // Background enrichment: If the user didn't wait and submitted quickly with generic title/thumbnail
+  // Background enrichment: If the user didn't wait and submitted quickly with generic title/description/thumbnail
   const isGenericTitle = (newItem.platform !== 'instagram' && !newItem.title) || 
     newItem.title === 'ویدیوی یوتیوب' || 
     newItem.title === 'ویدیوی آپارات' || 
     newItem.title === 'پست اینستاگرام' || 
     newItem.title === 'محتوای اشتراک‌گذاری شده' || 
     newItem.title === 'مقاله وب' ||
-    newItem.title.startsWith('مقاله در ');
+    newItem.title.startsWith('مقاله در ') ||
+    newItem.title.startsWith('مقاله تخصصی در ');
+
+  const isGenericDescription = !newItem.hasCustomDescription && isPlaceholderContentText(newItem.description || '');
 
   const needsThumbnail = !newItem.thumbnail || 
     (!newItem.thumbnail.includes('upc.geekclub.ir') && !newItem.thumbnail.startsWith('/uploads/')) || 
@@ -3203,7 +4725,7 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
     (Array.isArray(newItem.slides) && newItem.slides.length > 1)
   );
 
-  if (!igAlreadyEnriched && (isGenericTitle || needsThumbnail || needsEnrichment)) {
+  if (!igAlreadyEnriched && (isGenericTitle || isGenericDescription || needsThumbnail || needsEnrichment)) {
     setImmediate(async () => {
       try {
         await enrichDatabaseContent(newItem.id, newItem.url);
@@ -3264,7 +4786,7 @@ function isTombstoned(db: DatabaseSchema, id: string): boolean {
 
 // Fields a NON-admin owner or background metadata enrichment may update
 const NON_ADMIN_UPDATABLE_FIELDS = new Set([
-  'title', 'description', 'url', 'category', 'hasCustomTitle', 'thumbnail', 'videoUrl', 'mediaType', 'images', 'slides',
+  'title', 'description', 'url', 'category', 'hasCustomTitle', 'hasCustomDescription', 'thumbnail', 'videoUrl', 'mediaType', 'images', 'slides',
   'needsEnrichment', 'apifyFetched', 'articleContent', 'embedUrl', 'readingOrWatchTime', 'tags', 'sourceDomain',
   'sourceName', 'sourceHandle', 'author'
 ]);
@@ -3850,6 +5372,187 @@ app.post('/api/test-apify', requireAdminAuth, async (req: Request, res: Response
   });
 });
 
+// Test 18+ / Age-Restricted Complementary Alternative API configuration (Admin Protected)
+app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Response) => {
+  try {
+    const {
+      provider,
+      apifyToken,
+      apifyActorId,
+      sessionCookie,
+      endpointUrl,
+      apiKey,
+      apiHeaderName,
+      testUrl
+    } = req.body || {};
+
+    const db = loadDatabase();
+    const normalizedProvider = provider === 'apify' ? 'apify' : (provider === 'custom_http' ? 'custom_http' : 'socialcrawl');
+    const cfg = getAgeRestrictedAltApiConfig(db, {
+      enabled: true,
+      provider: normalizedProvider,
+      apifyToken,
+      apifyActorId,
+      sessionCookie,
+      endpointUrl,
+      apiKey,
+      apiHeaderName
+    });
+
+    if (cfg.provider === 'socialcrawl') {
+      if (!cfg.apiKey) {
+        return res.status(400).json({
+          success: false,
+          message: 'لطفاً کلید API سرویس SocialCrawl (x-api-key) را وارد کنید.'
+        });
+      }
+      const baseUrl = (cfg.endpointUrl || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '');
+      const parsedBase = new URL(baseUrl);
+      await assertPublicHost(parsedBase.hostname);
+
+      let balanceText = '';
+      try {
+        const balRes = await axios.get(`${baseUrl}/v1/credits/balance`, {
+          headers: {
+            'x-api-key': cfg.apiKey,
+            'Accept': 'application/json'
+          },
+          timeout: 12000
+        });
+        const bal = balRes.data?.data?.balance ?? balRes.data?.balance;
+        if (typeof bal === 'number') {
+          balanceText = `اعتبار باقیمانده: ${bal} کردیت`;
+        }
+      } catch (balErr: any) {
+        const status = balErr?.response?.status;
+        if (status === 401 || status === 403) {
+          return res.status(400).json({
+            success: false,
+            message: 'کلید API سرویس SocialCrawl نامعتبر است یا دسترسی ندارد (401/403).',
+            details: balErr?.response?.data?.message || balErr?.message
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: `خطا در اتصال به SocialCrawl.dev: ${balErr?.response?.data?.message || balErr?.message || 'خطای شبکه'}`
+        });
+      }
+
+      if (typeof testUrl === 'string' && testUrl.trim()) {
+        const cleanTest = testUrl.trim().startsWith('http') ? testUrl.trim() : `https://${testUrl.trim()}`;
+        const detectedPlatform = cleanTest.includes('instagram.com') || cleanTest.includes('instagr.am')
+          ? 'instagram'
+          : (cleanTest.includes('youtube.com') || cleanTest.includes('youtu.be') ? 'youtube' : 'article');
+        const extracted = await extractViaAgeRestrictedAltApi(cleanTest, detectedPlatform, 'Admin live SocialCrawl 18+ test', cfg);
+        if (extracted && extracted.success) {
+          return res.json({
+            success: true,
+            message: `تست واقعی لینک با SocialCrawl موفق بود: ${extracted.title || 'محتوا دریافت شد'}`,
+            details: `${balanceText ? `${balanceText} | ` : ''}ویدیو: ${extracted.videoUrl ? 'دارد' : 'ندارد'} | اسلایدها: ${extracted.slides?.length || 1}`
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: 'اتصال کلید SocialCrawl برقرار است اما استخراج لینک تست نتیجه‌ای برنگرداند.',
+          details: balanceText || `Host: ${parsedBase.hostname}`
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `اتصال به SocialCrawl.dev با موفقیت تایید شد.${balanceText ? ` (${balanceText})` : ''}`,
+        details: `Endpoint: ${baseUrl} | بررسی اعتبار بدون مصرف کردیت (0 credit)`
+      });
+    }
+
+    if (cfg.provider === 'apify') {
+      if (!cfg.apifyToken) {
+        return res.status(400).json({
+          success: false,
+          message: 'لطفاً توکن Apify برای API جایگزین را وارد کنید یا حداقل یک توکن فعال Apify ثبت نمایید.'
+        });
+      }
+      const tokenCheck = await testSingleApifyToken(cfg.apifyToken, cfg.apifyActorId);
+      if (!tokenCheck.ok) {
+        return res.status(400).json({
+          success: false,
+          message: tokenCheck.message,
+          details: `Actor: ${cfg.apifyActorId}`
+        });
+      }
+
+      if (typeof testUrl === 'string' && testUrl.trim()) {
+        const cleanTest = testUrl.trim().startsWith('http') ? testUrl.trim() : `https://${testUrl.trim()}`;
+        const detectedPlatform = cleanTest.includes('instagram.com') || cleanTest.includes('instagr.am')
+          ? 'instagram'
+          : (cleanTest.includes('youtube.com') || cleanTest.includes('youtu.be') ? 'youtube' : 'article');
+        const extracted = await extractViaAgeRestrictedAltApi(cleanTest, detectedPlatform, 'Admin live 18+ test', cfg);
+        if (extracted && extracted.success) {
+          return res.json({
+            success: true,
+            message: `تست واقعی لینک با API جایگزین (+18) موفق بود: ${extracted.title || 'محتوا دریافت شد'}`,
+            details: `حساب: @${tokenCheck.username || 'apify'} | اکتور: ${cfg.apifyActorId} | ویدیو: ${extracted.videoUrl ? 'بله' : 'خیر'} | اسلایدها: ${extracted.slides?.length || 1}`
+          });
+        }
+        return res.status(400).json({
+          success: false,
+          message: 'اتصال توکن Apify برقرار است اما استخراج لینک تست با این اکتور/کوکی نتیجه‌ای برنگرداند.',
+          details: `Actor: ${cfg.apifyActorId}`
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: `اتصال API جایگزین (+18) از طریق Apify تایید شد (${tokenCheck.username || 'تایید شده'}).`,
+        details: `Actor: ${cfg.apifyActorId}${cfg.sessionCookie ? ' | Session Cookie ثبت شده' : ''}`
+      });
+    }
+
+    // custom_http validation & test
+    if (!cfg.endpointUrl || !/^https?:\/\//i.test(cfg.endpointUrl)) {
+      return res.status(400).json({
+        success: false,
+        message: 'آدرس Endpoint معتبر (با http:// یا https://) وارد نشده است.'
+      });
+    }
+
+    const baseCheckUrl = cfg.endpointUrl.replace(/\{\{?\s*url\s*\}?\}/gi, encodeURIComponent('https://www.instagram.com/'));
+    const parsedUrl = new URL(baseCheckUrl);
+    await assertPublicHost(parsedUrl.hostname);
+
+    if (typeof testUrl === 'string' && testUrl.trim()) {
+      const cleanTest = testUrl.trim().startsWith('http') ? testUrl.trim() : `https://${testUrl.trim()}`;
+      const detectedPlatform = cleanTest.includes('instagram.com') || cleanTest.includes('instagr.am')
+        ? 'instagram'
+        : (cleanTest.includes('youtube.com') || cleanTest.includes('youtu.be') ? 'youtube' : 'article');
+      const extracted = await extractViaAgeRestrictedAltApi(cleanTest, detectedPlatform, 'Admin live 18+ test', cfg);
+      if (extracted && extracted.success) {
+        return res.json({
+          success: true,
+          message: `تست واقعی سرویس جایگزین (+18) موفق بود: ${extracted.title || 'محتوا دریافت شد'}`,
+          details: `Endpoint: ${parsedUrl.hostname} | ویدیو: ${extracted.videoUrl ? 'دارد' : 'ندارد'} | تصویر: ${extracted.thumbnail ? 'دارد' : 'ندارد'}`
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: 'درخواست به Endpoint جایگزین ارسال شد اما داده‌ای قابل استخراج برگردانده نشد.',
+        details: `میزبان: ${parsedUrl.hostname}`
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `ساختار Endpoint سرویس جایگزین (+18) روی دامنه ${parsedUrl.hostname} معتبر و قابل دسترس است.`,
+      details: 'برای بررسی استخراج واقعی، یک لینک دارای محدودیت سنی در کادر تست وارد و مجدداً تست کنید.'
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      message: `خطا در بررسی API جایگزین: ${err?.message || 'خطای ناشناخته'}`
+    });
+  }
+});
+
 // 3. POST /api/contents/:id/reaction - Like or Dislike
 app.post('/api/contents/:id/reaction', (req: Request, res: Response) => {
   const { id } = req.params;
@@ -3982,6 +5685,10 @@ app.get('/api/site-settings', async (req: Request, res: Response) => {
     delete settings.apifyApiToken;
     delete settings.apifyApiTokens;
     delete settings.apifyToken;
+    delete settings.ageRestrictedAltApifyToken;
+    delete settings.ageRestrictedAltSessionCookie;
+    delete settings.ageRestrictedAltApiKey;
+    delete settings.ageRestrictedAltEndpointUrl;
     delete settings.adminKey;
     delete settings.cdnSecret;
     delete settings.composioApiKey;
@@ -3996,6 +5703,12 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   if (typeof incoming.apifyApiToken === 'string') incoming.apifyApiToken = incoming.apifyApiToken.trim();
   if (typeof incoming.apifyToken === 'string') incoming.apifyToken = incoming.apifyToken.trim();
   if (typeof incoming.apifyActorId === 'string') incoming.apifyActorId = incoming.apifyActorId.trim() || 'apify~instagram-scraper';
+  if (typeof incoming.ageRestrictedAltApifyToken === 'string') incoming.ageRestrictedAltApifyToken = incoming.ageRestrictedAltApifyToken.trim();
+  if (typeof incoming.ageRestrictedAltApifyActorId === 'string') incoming.ageRestrictedAltApifyActorId = incoming.ageRestrictedAltApifyActorId.trim() || 'apify~instagram-scraper';
+  if (typeof incoming.ageRestrictedAltSessionCookie === 'string') incoming.ageRestrictedAltSessionCookie = incoming.ageRestrictedAltSessionCookie.trim();
+  if (typeof incoming.ageRestrictedAltEndpointUrl === 'string') incoming.ageRestrictedAltEndpointUrl = incoming.ageRestrictedAltEndpointUrl.trim();
+  if (typeof incoming.ageRestrictedAltApiKey === 'string') incoming.ageRestrictedAltApiKey = incoming.ageRestrictedAltApiKey.trim();
+  if (typeof incoming.ageRestrictedAltApiHeaderName === 'string') incoming.ageRestrictedAltApiHeaderName = incoming.ageRestrictedAltApiHeaderName.trim() || 'Authorization';
   if (Array.isArray(incoming.apifyApiTokens)) {
     const normalizedList: ApifyApiKeyEntry[] = [];
     const seen = new Set<string>();
@@ -4172,11 +5885,15 @@ function resolveBatchInputSource(rawInput: string, requestedType: string): {
     const url = trimmed.startsWith('http')
       ? trimmed
       : `https://www.youtube.com/${trimmed.startsWith('@') ? trimmed : `@${trimmed}`}`;
-    const handleMatch = url.match(/youtube\.com\/(@[a-zA-Z0-9_.-]+|channel\/[a-zA-Z0-9_-]+|c\/[a-zA-Z0-9_.-]+|user\/[a-zA-Z0-9_.-]+)/i);
+    const handleMatch = url.match(/youtube\.com\/(@[^/?#\s]+|channel\/[^/?#\s]+|c\/[^/?#\s]+|user\/[^/?#\s]+)/i);
+    let displayHandle = handleMatch?.[1] || trimmed;
+    try {
+      displayHandle = decodeURIComponent(displayHandle);
+    } catch {}
     return {
       platform: 'youtube',
       normalizedUrl: url,
-      handle: handleMatch?.[1] || trimmed
+      handle: displayHandle
     };
   }
   const webUrl = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
@@ -4192,43 +5909,42 @@ function resolveBatchInputSource(rawInput: string, requestedType: string): {
 }
 
 app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, res: Response) => {
-  const { url, sourceType = 'auto', page = 1 } = req.body || {};
-  const pageNum = Math.max(1, Number(page) || 1);
-  const PAGE_SIZE = 10;
-
-  if (!url || !String(url).trim()) {
-    return res.status(400).json({ success: false, message: 'آدرس منبع یا شناسه کانال/صفحه را وارد کنید.' });
-  }
-
-  const resolved = resolveBatchInputSource(String(url), String(sourceType));
-  const cacheKey = `${resolved.platform}:${resolved.normalizedUrl.toLowerCase()}`;
-  const db = loadDatabase();
-  const existingSet = new Set(
-    (db.contents || [])
-      .filter((c: any) => !c.isDeleted && c.url)
-      .map((c: any) => normalizeFeedUrlForDedup(c.url))
-  );
-
-  const annotatePage = (items: BatchSourceFeedItem[], sourceName: string, sourceHandle: string, hasMore: boolean, totalCount?: number, message?: string) => {
-    const annotated = items.map((it) => ({
-      ...it,
-      alreadyExists: existingSet.has(normalizeFeedUrlForDedup(it.url))
-    }));
-    return res.json({
-      success: true,
-      platform: resolved.platform,
-      sourceName,
-      sourceHandle,
-      page: pageNum,
-      pageSize: PAGE_SIZE,
-      totalCount: totalCount ?? null,
-      hasMore,
-      items: annotated,
-      message
-    });
-  };
-
   try {
+    const { url, sourceType = 'auto', page = 1 } = req.body || {};
+    const pageNum = Math.max(1, Number(page) || 1);
+    const PAGE_SIZE = 10;
+
+    if (!url || !String(url).trim()) {
+      return res.status(400).json({ success: false, message: 'آدرس منبع یا شناسه کانال/صفحه را وارد کنید.' });
+    }
+
+    const resolved = resolveBatchInputSource(String(url), String(sourceType));
+    const cacheKey = `${resolved.platform}:${resolved.normalizedUrl.toLowerCase()}`;
+    const db = loadDatabase();
+    const existingSet = new Set(
+      (db.contents || [])
+        .filter((c: any) => !c.isDeleted && c.url)
+        .map((c: any) => normalizeFeedUrlForDedup(c.url))
+    );
+
+    const annotatePage = (items: BatchSourceFeedItem[], sourceName: string, sourceHandle: string, hasMore: boolean, totalCount?: number, message?: string) => {
+      const annotated = items.map((it) => ({
+        ...it,
+        alreadyExists: existingSet.has(normalizeFeedUrlForDedup(it.url))
+      }));
+      return res.json({
+        success: true,
+        platform: resolved.platform,
+        sourceName,
+        sourceHandle,
+        page: pageNum,
+        pageSize: PAGE_SIZE,
+        totalCount: totalCount ?? null,
+        hasMore,
+        items: annotated,
+        message
+      });
+    };
     // 1. APARAT CHANNEL FEED (Native 10-per-page API)
     if (resolved.platform === 'aparat') {
       const uname = resolved.handle;
@@ -4325,14 +6041,10 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
           const textMatch = block.match(/class=["'][^"']*tgme_widget_message_text[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
           const textContent = textMatch?.[1] ? decodeFeedText(textMatch[1]) : '';
 
-          const photos: string[] = [];
-          for (const pm of block.matchAll(/class=["'][^"']*tgme_widget_message_photo_wrap[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/gi)) {
-            if (pm[1]) photos.push(pm[1].replace(/&amp;/g, '&'));
-          }
-          const videoMatch = block.match(/<video[^>]+src=["']([^"']+)["']/i);
-          const rawVideo = videoMatch?.[1] ? videoMatch[1].replace(/&amp;/g, '&') : '';
-          const vidThumbMatch = block.match(/class=["'][^"']*tgme_widget_message_video_thumb[^"']*["'][^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i);
-          const thumb = vidThumbMatch?.[1]?.replace(/&amp;/g, '&') || photos[0] || '';
+          const extracted = extractTelegramMediaFromBlock(block);
+          const photos = extracted.photos;
+          const rawVideo = extracted.videoUrl;
+          const thumb = extracted.videoThumb || photos[0] || '';
           const timeMatch = block.match(/<time[^>]+datetime=["']([^"']+)["']/i);
 
           // Skip pure service notices with neither text nor media
@@ -4392,12 +6104,24 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
     if (resolved.platform === 'youtube') {
       let cached = sourceFeedCache.get(cacheKey);
       if (!cached || Date.now() - cached.fetchedAt > 10 * 60_000) {
-        let baseUrl = resolved.normalizedUrl.replace(/\/+$/, '');
+        let baseUrl = resolved.normalizedUrl;
+        try {
+          const parsedYt = new URL(baseUrl);
+          parsedYt.search = '';
+          parsedYt.hash = '';
+          baseUrl = parsedYt.toString().replace(/\/+$/, '');
+        } catch {
+          baseUrl = baseUrl.split('?')[0].split('#')[0].replace(/\/+$/, '');
+        }
         if (!/\/(videos|shorts|streams)$/i.test(baseUrl)) {
           baseUrl = `${baseUrl}/videos`;
         }
         let sourceName = resolved.handle || 'کانال یوتیوب';
-        let sourceHandle = resolved.handle.startsWith('@') ? resolved.handle : `@${resolved.handle.replace(/^@/, '')}`;
+        let sourceHandle = resolved.handle.startsWith('@')
+          ? resolved.handle
+          : resolved.handle.includes('/')
+            ? resolved.handle
+            : `@${resolved.handle.replace(/^@/, '')}`;
         const items: BatchSourceFeedItem[] = [];
         const seenIds = new Set<string>();
         let channelId = '';
@@ -4407,13 +6131,16 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
             timeout: 12000,
             headers: {
               'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-              'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
+              'Accept-Language': 'en-US,en;q=0.9,fa;q=0.8',
+              'Cookie': 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+417'
             }
           });
           const html = typeof chRes.data === 'string' ? chRes.data : '';
           if (html) {
-            const cidMatch = html.match(/"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"/i) ||
-              html.match(/<meta[^>]+itemprop=["']channelId["'][^>]+content=["']([^"']+)["']/i);
+            const cidMatch =
+              html.match(/"(?:channelId|externalId|browseId)"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"/i) ||
+              html.match(/<meta[^>]+itemprop=["'](?:channelId|identifier)["'][^>]+content=["'](UC[a-zA-Z0-9_-]{20,})["']/i) ||
+              html.match(/youtube\.com\/channel\/(UC[a-zA-Z0-9_-]{20,})/i);
             if (cidMatch?.[1]) channelId = cidMatch[1];
 
             const titleMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
@@ -4429,7 +6156,18 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
                   for (const el of node) walkVideos(el);
                   return;
                 }
-                const vr = node.videoRenderer || node.gridVideoRenderer;
+                const pickBestYtThumb = (list: any[] | undefined, fallbackId: string): string => {
+                  if (Array.isArray(list) && list.length > 0) {
+                    const sorted = [...list]
+                      .filter((t) => t && typeof t.url === 'string' && t.url.startsWith('http'))
+                      .sort((a, b) => (Number(b.width) || 0) - (Number(a.width) || 0));
+                    if (sorted[0] && (Number(sorted[0].width) || 0) >= 480) {
+                      return sorted[0].url;
+                    }
+                  }
+                  return `https://img.youtube.com/vi/${fallbackId}/hqdefault.jpg`;
+                };
+                const vr = node.videoRenderer || node.gridVideoRenderer || node.playlistVideoRenderer;
                 if (vr?.videoId && !seenIds.has(vr.videoId)) {
                   seenIds.add(vr.videoId);
                   const vidTitle = vr.title?.runs?.[0]?.text || vr.title?.simpleText || `ویدیو ${vr.videoId}`;
@@ -4443,7 +6181,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
                     url: `https://www.youtube.com/watch?v=${vr.videoId}`,
                     platform: 'youtube',
                     embedUrl: `https://www.youtube.com/embed/${vr.videoId}`,
-                    thumbnail: `https://img.youtube.com/vi/${vr.videoId}/hqdefault.jpg`,
+                    thumbnail: pickBestYtThumb(vr.thumbnail?.thumbnails, vr.videoId),
                     mediaType: 'video',
                     sourceName,
                     sourceHandle,
@@ -4451,9 +6189,51 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
                     readingOrWatchTime: duration,
                     tags: ['یوتیوب', 'ویدیو', sourceName]
                   });
+                  return;
+                }
+                const lvm = node.lockupViewModel;
+                const lvmId = typeof lvm?.contentId === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(lvm.contentId) ? lvm.contentId : '';
+                if (lvmId && !seenIds.has(lvmId)) {
+                  seenIds.add(lvmId);
+                  const lm = lvm.metadata?.lockupMetadataViewModel;
+                  const vidTitle = lm?.title?.content || `ویدیو ${lvmId}`;
+                  const overlays = lvm.contentImage?.thumbnailViewModel?.overlays || [];
+                  let duration = 'ویدیو یوتیوب';
+                  for (const ov of overlays) {
+                    const badgeText = ov?.thumbnailBottomOverlayViewModel?.badges?.[0]?.thumbnailBadgeViewModel?.text;
+                    if (badgeText) {
+                      duration = badgeText;
+                      break;
+                    }
+                  }
+                  const metaRows = lm?.metadata?.contentMetadataViewModel?.metadataRows || [];
+                  const flatParts: string[] = [];
+                  for (const row of metaRows) {
+                    for (const part of row?.metadataParts || []) {
+                      const txt = part?.text?.content;
+                      if (txt) flatParts.push(txt);
+                    }
+                  }
+                  const pub = flatParts.find((p) => /ago|پیش|day|week|month|year|hour|minute/i.test(p)) || flatParts[flatParts.length - 1] || 'یوتیوب';
+                  items.push({
+                    tempId: `yt_${lvmId}`,
+                    title: vidTitle,
+                    description: `ویدیوی منتشر شده در کانال یوتیوب ${sourceName}`,
+                    url: `https://www.youtube.com/watch?v=${lvmId}`,
+                    platform: 'youtube',
+                    embedUrl: `https://www.youtube.com/embed/${lvmId}`,
+                    thumbnail: pickBestYtThumb(lvm.contentImage?.thumbnailViewModel?.image?.sources, lvmId),
+                    mediaType: 'video',
+                    sourceName,
+                    sourceHandle,
+                    publishedAt: pub,
+                    readingOrWatchTime: duration,
+                    tags: ['یوتیوب', 'ویدیو', sourceName]
+                  });
+                  return;
                 }
                 for (const key of Object.keys(node)) {
-                  if (key !== 'videoRenderer' && key !== 'gridVideoRenderer') {
+                  if (key !== 'videoRenderer' && key !== 'gridVideoRenderer' && key !== 'playlistVideoRenderer' && key !== 'lockupViewModel') {
                     walkVideos(node[key]);
                   }
                 }
@@ -4465,26 +6245,39 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
           console.warn('[YouTube Batch Feed] HTML parse notice:', ytErr.message);
         }
 
-        // Supplement / fallback with YouTube RSS Feed when channelId is known
-        if (channelId && items.length < 15) {
+        // Supplement / enrich with YouTube RSS Feed when channelId is known (provides real <media:description> captions)
+        if (channelId) {
           try {
-            const rssRes = await safeAxiosGet(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { timeout: 9000 });
+            const rssRes = await safeAxiosGet(`https://www.youtube.com/feeds/videos.xml?channel_id=${channelId}`, { timeout: 7000 });
             const xml = typeof rssRes.data === 'string' ? rssRes.data : '';
             const feedTitleMatch = xml.match(/<author>\s*<name>([\s\S]*?)<\/name>/i) || xml.match(/<title>([\s\S]*?)<\/title>/i);
             if (feedTitleMatch?.[1]) sourceName = decodeFeedText(feedTitleMatch[1]);
             for (const em of xml.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)) {
               const entry = em[1];
               const vidMatch = entry.match(/<yt:videoId>([^<]+)<\/yt:videoId>/i);
-              if (!vidMatch?.[1] || seenIds.has(vidMatch[1])) continue;
-              seenIds.add(vidMatch[1]);
+              if (!vidMatch?.[1]) continue;
               const vId = vidMatch[1].trim();
               const tMatch = entry.match(/<title>([\s\S]*?)<\/title>/i);
               const dMatch = entry.match(/<media:description>([\s\S]*?)<\/media:description>/i);
               const pMatch = entry.match(/<published>([^<]+)<\/published>/i);
+              const decodedDesc = dMatch?.[1] ? decodeFeedText(dMatch[1]).slice(0, 1500) : '';
+
+              if (seenIds.has(vId)) {
+                const existing = items.find((it) => it.tempId === `yt_${vId}`);
+                if (
+                  existing &&
+                  decodedDesc &&
+                  (!existing.description || existing.description.startsWith('ویدیوی منتشر شده در کانال یوتیوب'))
+                ) {
+                  existing.description = decodedDesc;
+                }
+                continue;
+              }
+              seenIds.add(vId);
               items.push({
                 tempId: `yt_${vId}`,
                 title: tMatch?.[1] ? decodeFeedText(tMatch[1]) : `ویدیو ${vId}`,
-                description: dMatch?.[1] ? decodeFeedText(dMatch[1]).slice(0, 600) : `ویدیوی یوتیوب از ${sourceName}`,
+                description: decodedDesc || `ویدیوی یوتیوب از ${sourceName}`,
                 url: `https://www.youtube.com/watch?v=${vId}`,
                 platform: 'youtube',
                 embedUrl: `https://www.youtube.com/embed/${vId}`,
@@ -4500,12 +6293,58 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
           } catch {}
         }
 
-        cached = { fetchedAt: Date.now(), platform: 'youtube', sourceName, sourceHandle, items };
+        cached = {
+          fetchedAt: Date.now(),
+          platform: 'youtube',
+          sourceName,
+          sourceHandle,
+          items,
+          extraMeta: { descCheckedIds: new Set<string>() }
+        };
         sourceFeedCache.set(cacheKey, cached);
       }
 
       const start = (pageNum - 1) * PAGE_SIZE;
       const slice = cached.items.slice(start, start + PAGE_SIZE);
+
+      // Enrich any sliced YouTube items that still lack a real caption via fast parallel watch shortDescription fetch
+      const descCheckedIds: Set<string> = cached.extraMeta?.descCheckedIds || new Set<string>();
+      const needDescItems = slice.filter(
+        (it) =>
+          !descCheckedIds.has(it.tempId) &&
+          (!it.description ||
+            it.description.startsWith('ویدیوی منتشر شده در کانال یوتیوب') ||
+            it.description.startsWith('ویدیوی یوتیوب از'))
+      );
+      if (needDescItems.length > 0) {
+        await Promise.allSettled(
+          needDescItems.map(async (it) => {
+            descCheckedIds.add(it.tempId);
+            const vId = it.tempId.replace(/^yt_/, '');
+            if (!vId) return;
+            try {
+              const wRes = await safeAxiosGet(`https://www.youtube.com/watch?v=${vId}`, {
+                timeout: 4500,
+                headers: {
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+                  'Accept-Language': 'en-US,en;q=0.9,fa;q=0.8',
+                  'Cookie': 'SOCS=CAI; CONSENT=YES+cb.20210328-17-p0.en+FX+417'
+                }
+              });
+              const wHtml = typeof wRes.data === 'string' ? wRes.data : '';
+              const sdMatch = wHtml.match(/"shortDescription"\s*:\s*"((?:\\.|[^"\\])*)"/);
+              if (sdMatch?.[1]) {
+                const decoded = JSON.parse(`"${sdMatch[1]}"`).trim();
+                if (decoded) {
+                  it.description = decoded.slice(0, 1500);
+                }
+              }
+            } catch {}
+          })
+        );
+        if (cached.extraMeta) cached.extraMeta.descCheckedIds = descCheckedIds;
+      }
+
       return annotatePage(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
     }
 
@@ -4522,7 +6361,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
 
         if (hasApifyPool) {
           const { items: rawPosts } = await runApifyWithFailover(actorId, resolved.normalizedUrl, {
-            timeoutSec: 55,
+            timeoutSec: 28,
             resultsLimit: needed,
             isProfileUrl: true
           });
@@ -4585,16 +6424,33 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
 
     // 5. WEBSITE / BLOG FEED (WordPress REST -> RSS/Atom -> HTML Article Links, 10 per page)
     const targetWebUrl = resolved.normalizedUrl;
-    const baseOrigin = new URL(targetWebUrl).origin;
-    const siteHost = new URL(targetWebUrl).hostname.replace(/^www\./, '');
-
-    // Tier A: Try WordPress REST API natively paged 10 per page
-    try {
-      const wpRes = await safeAxiosGet(`${baseOrigin}/wp-json/wp/v2/posts?per_page=${PAGE_SIZE}&page=${pageNum}&_embed=1`, {
-        timeout: 9000,
-        headers: { 'Accept': 'application/json' }
+    const urlCheck = isSafeUrl(targetWebUrl);
+    if (!urlCheck.safe || !urlCheck.parsedUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'آدرس وب‌سایت واردشده معتبر نیست.'
       });
-      if (Array.isArray(wpRes.data) && wpRes.data.length > 0) {
+    }
+    const baseOrigin = urlCheck.parsedUrl.origin;
+    const siteHost = urlCheck.parsedUrl.hostname.replace(/^www\./, '');
+
+    // Tier A & Main HTML in parallel with tight timeouts to avoid gateway 504 HTML timeouts
+    const wpPromise = safeAxiosGet(`${baseOrigin}/wp-json/wp/v2/posts?per_page=${PAGE_SIZE}&page=${pageNum}&_embed=1`, {
+      timeout: 5000,
+      headers: { 'Accept': 'application/json' }
+    });
+    const htmlPromise = safeAxiosGet(targetWebUrl, {
+      timeout: 7000,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+        'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
+      }
+    });
+
+    const [wpSettled, htmlSettled] = await Promise.allSettled([wpPromise, htmlPromise]);
+    if (wpSettled.status === 'fulfilled') {
+      const wpRes = wpSettled.value;
+      if (Array.isArray(wpRes?.data) && wpRes.data.length > 0) {
         const totalHeader = Number(wpRes.headers?.['x-wp-total'] || 0) || undefined;
         const totalPages = Number(wpRes.headers?.['x-wp-totalpages'] || 0) || undefined;
         const items: BatchSourceFeedItem[] = wpRes.data.map((post: any) => {
@@ -4619,7 +6475,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
         const hasMore = totalPages ? pageNum < totalPages : items.length >= PAGE_SIZE;
         return annotatePage(items, siteHost, `@${siteHost}`, hasMore, totalHeader);
       }
-    } catch {}
+    }
 
     // Tier B/C: RSS/Atom Feed discovery or HTML article listing (cached & sliced 10 per page)
     let cached = sourceFeedCache.get(cacheKey);
@@ -4628,17 +6484,10 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
       const seenLinks = new Set<string>();
       let sourceName = siteHost;
 
-      let mainHtml = '';
-      try {
-        const pageRes = await safeAxiosGet(targetWebUrl, {
-          timeout: 11000,
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
-            'Accept-Language': 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7'
-          }
-        });
-        mainHtml = typeof pageRes.data === 'string' ? pageRes.data : '';
-      } catch {}
+      const mainHtml =
+        htmlSettled.status === 'fulfilled' && typeof htmlSettled.value?.data === 'string'
+          ? htmlSettled.value.data
+          : '';
 
       if (mainHtml) {
         const siteTitleMatch = mainHtml.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)["']/i) ||
@@ -4648,7 +6497,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
         }
       }
 
-      // Discover RSS / Atom feed links
+      // Discover RSS / Atom feed links (probed in parallel with 4.5s timeout so total stays under gateway limit)
       const feedCandidates: string[] = [];
       if (targetWebUrl.match(/\.(xml|rss|atom)(\?|$)|\/feed\/?$/i)) {
         feedCandidates.push(targetWebUrl);
@@ -4661,11 +6510,17 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
         }
       }
       feedCandidates.push(`${baseOrigin}/feed`, `${baseOrigin}/rss`, `${baseOrigin}/rss.xml`, `${baseOrigin}/atom.xml`);
+      const uniqueFeedCandidates = Array.from(new Set(feedCandidates)).slice(0, 4);
 
-      for (const feedUrl of Array.from(new Set(feedCandidates))) {
+      const feedSettled = await Promise.allSettled(
+        uniqueFeedCandidates.map((feedUrl) => safeAxiosGet(feedUrl, { timeout: 4500 }))
+      );
+
+      for (const feedOutcome of feedSettled) {
         if (items.length > 0) break;
+        if (feedOutcome.status !== 'fulfilled') continue;
         try {
-          const feedRes = await safeAxiosGet(feedUrl, { timeout: 8000 });
+          const feedRes = feedOutcome.value;
           const xml = typeof feedRes.data === 'string' ? feedRes.data : '';
           if (!xml || (!xml.includes('<item') && !xml.includes('<entry'))) continue;
 
@@ -5288,36 +7143,55 @@ app.post('/api/composio/sync-dms', requireAdminAuth, async (req: Request, res: R
 
 app.post('/api/composio/register-webhook', requireAdminAuth, async (req: Request, res: Response) => {
   const db = loadDatabase();
-  const apiKey = req.body?.apiKey || db.settings?.composioApiKey || process.env.COMPOSIO_API_KEY || 'ck_o6j3ZmMqGcodzVON_NYQ';
+  const apiKey = req.body?.apiKey || db.settings?.composioApiKey || process.env.COMPOSIO_API_KEY || '';
   const callbackUrl = req.body?.callbackUrl || 'https://geekclub.ir/api/composio/webhook';
 
-  try {
-    const composioClient = new Composio({ apiKey });
-    const response = await (composioClient.triggers.enable as any)({
-      app: 'instagram',
-      triggerName: 'instagram_new_direct_message',
-      callbackUrl
-    });
-
+  if (!apiKey) {
     db.settings = {
       ...(db.settings || {}),
-      composioApiKey: apiKey,
-      composioWebhookRegistered: true,
       composioWebhookUrl: callbackUrl
     };
     saveDatabase(db);
-
-    console.log('[Composio SDK Webhook SUCCESS]:', response);
-
     return res.json({
-      success: true,
-      message: `آدرس وب‌هوک (${callbackUrl}) با موفقیت توسط SDK کامپوزیو ثبت و تریگر instagram_new_direct_message فعال گردید.`,
-      data: response
+      success: false,
+      message: 'کلید API کامپوزیو تنظیم نشده است. لطفاً کلید API را وارد کرده و ذخیره کنید.'
     });
+  }
+
+  try {
+    const composioClient = new Composio({ apiKey });
+    const triggersList = await composioClient.triggers.list({ appNames: ['instagram'] }).catch(() => []);
+    const matchedTrigger: any = Array.isArray(triggersList)
+      ? triggersList.find(
+          (t: any) =>
+            String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
+            String(t?.id || t?.triggerId || '').length > 0
+        )
+      : null;
+    const triggerId = matchedTrigger?.id || matchedTrigger?.triggerId;
+
+    if (triggerId) {
+      const response = await composioClient.triggers.enable({ triggerId });
+      db.settings = {
+        ...(db.settings || {}),
+        composioApiKey: apiKey,
+        composioWebhookRegistered: true,
+        composioWebhookUrl: callbackUrl
+      };
+      saveDatabase(db);
+
+      return res.json({
+        success: true,
+        message: `آدرس وب‌هوک (${callbackUrl}) با موفقیت توسط SDK کامپوزیو ثبت و تریگر instagram_new_direct_message فعال گردید.`,
+        data: response
+      });
+    }
+
+    throw new Error('No pre-existing Instagram trigger instance found; using direct REST setup.');
   } catch (err: any) {
     console.warn('[Composio Webhook Registration Notice]:', err.message);
 
-    // Fallback to direct REST call if SDK method throws
+    // Fallback to direct REST call if no existing trigger instance was found
     try {
       const compRes = await axios.post(
         'https://backend.composio.dev/v1/triggers/enable',
@@ -6068,6 +7942,212 @@ app.post('/api/diagnostics/fix-tombstones', requireAdminAuth, (req: Request, res
   });
 });
 
+// 8.20. Failed Downloads Tracking & Retry Endpoints (Admin Protected)
+async function executeFailedDownloadRetry(entryId: string): Promise<{
+  found: boolean;
+  resolved: boolean;
+  item: FailedDownloadEntry | null;
+  contentUpdated: boolean;
+  message: string;
+}> {
+  const db = loadDatabase();
+  const list = Array.isArray(db.failedDownloads) ? db.failedDownloads : [];
+  const target = list.find((f) => f.id === entryId);
+  if (!target) {
+    return { found: false, resolved: false, item: null, contentUpdated: false, message: 'گزارش مورد نظر یافت نشد.' };
+  }
+
+  const norm = normalizeFailedDownloadUrl(target.url);
+  const meta = await extractMetadataForUrl(target.url, { bypassCache: true, contentId: target.contentId });
+
+  const hasValidInstagramMedia = Boolean(
+    meta.thumbnail ||
+    meta.videoUrl ||
+    (Array.isArray(meta.slides) && meta.slides.length > 0)
+  );
+  const succeeded = Boolean(
+    meta &&
+    meta.success &&
+    !meta.data?.instantFallback &&
+    (target.platform !== 'instagram' || hasValidInstagramMedia)
+  );
+
+  // Also check if extractMetadataForUrlInternal kept status = 'failed' due to partial failure (e.g. YouTube/Telegram/Aparat without real metadata)
+  const freshDbAfterExtract = loadDatabase();
+  const afterEntry = (freshDbAfterExtract.failedDownloads || []).find((f) => f.id === entryId || normalizeFailedDownloadUrl(f.url) === norm);
+
+  if (succeeded && afterEntry?.status !== 'failed') {
+    let contentUpdated = false;
+    const matchedContent = (freshDbAfterExtract.contents || []).find(
+      (c: any) => !c?.isDeleted && (
+        (target.contentId && c?.id === target.contentId) ||
+        (c?.url && normalizeFailedDownloadUrl(c.url) === norm)
+      )
+    );
+    if (matchedContent) {
+      const changed = applyExtractedMetaToContentItem(matchedContent, meta);
+      if (changed) {
+        saveDatabase(freshDbAfterExtract);
+        contentUpdated = true;
+      }
+    }
+    const resolvedEntry = markFailedDownloadResolved(
+      target.url,
+      meta.data?.ageRestrictedAltApi
+        ? (meta.data?.altProvider === 'socialcrawl' ? 'SocialCrawl.dev (+18)' : meta.data?.altProvider || 'Alt API (+18)')
+        : meta.data?.apify
+          ? 'Apify'
+          : meta.data?.bridge
+            ? 'Instagram Public Bridge'
+            : undefined
+    );
+    const finalDb = loadDatabase();
+    const finalItem = (finalDb.failedDownloads || []).find((f) => f.id === entryId || normalizeFailedDownloadUrl(f.url) === norm) || resolvedEntry || target;
+    return {
+      found: true,
+      resolved: true,
+      item: finalItem,
+      contentUpdated,
+      message: 'دانلود و استخراج محتوا با موفقیت انجام شد.'
+    };
+  }
+
+  return {
+    found: true,
+    resolved: false,
+    item: afterEntry || target,
+    contentUpdated: false,
+    message: afterEntry?.reason || meta?.error || 'تلاش مجدد ناموفق بود.'
+  };
+}
+
+app.get('/api/admin/failed-downloads', requireAdminAuth, (req: Request, res: Response) => {
+  const statusFilter = String(req.query.status || 'all');
+  const db = loadDatabase();
+  const allItems = Array.isArray(db.failedDownloads) ? db.failedDownloads : [];
+  const sorted = [...allItems].sort((a, b) => new Date(b.lastTriedAt).getTime() - new Date(a.lastTriedAt).getTime());
+  const filtered = statusFilter === 'failed' || statusFilter === 'resolved'
+    ? sorted.filter((i) => i.status === statusFilter)
+    : sorted;
+
+  res.json({
+    success: true,
+    data: filtered,
+    summary: {
+      total: sorted.length,
+      failedCount: sorted.filter((i) => i.status === 'failed').length,
+      resolvedCount: sorted.filter((i) => i.status === 'resolved').length
+    }
+  });
+});
+
+app.post('/api/admin/failed-downloads/:id/retry', requireAdminAuth, async (req: Request, res: Response) => {
+  const { id } = req.params;
+  if (!id) {
+    return res.status(400).json({ success: false, message: 'شناسه گزارش الزامی است.' });
+  }
+  const outcome = await executeFailedDownloadRetry(id);
+  if (!outcome.found) {
+    return res.status(404).json({ success: false, message: outcome.message });
+  }
+  return res.json({
+    success: outcome.resolved,
+    resolved: outcome.resolved,
+    contentUpdated: outcome.contentUpdated,
+    item: outcome.item,
+    message: outcome.message
+  });
+});
+
+app.post('/api/admin/failed-downloads/retry-all', requireAdminAuth, async (req: Request, res: Response) => {
+  const db = loadDatabase();
+  const requestedIds: string[] | undefined = Array.isArray(req.body?.ids) ? req.body.ids : undefined;
+  const targets = (db.failedDownloads || []).filter((item) => {
+    if (requestedIds && requestedIds.length > 0) {
+      return requestedIds.includes(item.id);
+    }
+    return item.status === 'failed';
+  });
+
+  if (targets.length === 0) {
+    return res.json({
+      success: true,
+      totalProcessed: 0,
+      succeededCount: 0,
+      failedCount: 0,
+      results: [],
+      data: db.failedDownloads || [],
+      message: 'مورد ناموفقی برای تلاش مجدد وجود ندارد.'
+    });
+  }
+
+  let succeededCount = 0;
+  let failedCount = 0;
+  const results: Array<{ id: string; url: string; resolved: boolean; apiUsed?: string; reason?: string }> = [];
+
+  for (const target of targets) {
+    const outcome = await executeFailedDownloadRetry(target.id);
+    if (outcome.resolved) {
+      succeededCount++;
+    } else {
+      failedCount++;
+    }
+    results.push({
+      id: target.id,
+      url: target.url,
+      resolved: outcome.resolved,
+      apiUsed: outcome.item?.apiUsed,
+      reason: outcome.item?.reason || outcome.message
+    });
+  }
+
+  const finalDb = loadDatabase();
+  const sortedFinal = [...(finalDb.failedDownloads || [])].sort(
+    (a, b) => new Date(b.lastTriedAt).getTime() - new Date(a.lastTriedAt).getTime()
+  );
+
+  return res.json({
+    success: true,
+    totalProcessed: targets.length,
+    succeededCount,
+    failedCount,
+    results,
+    data: sortedFinal,
+    summary: {
+      total: sortedFinal.length,
+      failedCount: sortedFinal.filter((i) => i.status === 'failed').length,
+      resolvedCount: sortedFinal.filter((i) => i.status === 'resolved').length
+    },
+    message: `تلاش مجدد دسته‌ای کامل شد: ${succeededCount} مورد بازیابی شد و ${failedCount} مورد همچنان ناموفق است.`
+  });
+});
+
+app.delete('/api/admin/failed-downloads/:id', requireAdminAuth, (req: Request, res: Response) => {
+  const { id } = req.params;
+  const db = loadDatabase();
+  const prevLen = (db.failedDownloads || []).length;
+  db.failedDownloads = (db.failedDownloads || []).filter((f) => f.id !== id);
+  if (db.failedDownloads.length !== prevLen) {
+    saveDatabase(db);
+  }
+  return res.json({ success: true, message: 'گزارش با موفقیت حذف شد.' });
+});
+
+app.delete('/api/admin/failed-downloads', requireAdminAuth, (req: Request, res: Response) => {
+  const scope = String(req.query.scope || 'all');
+  const db = loadDatabase();
+  if (scope === 'resolved') {
+    db.failedDownloads = (db.failedDownloads || []).filter((f) => f.status !== 'resolved');
+  } else {
+    db.failedDownloads = [];
+  }
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    message: scope === 'resolved' ? 'موارد برطرف‌شده پاکسازی شدند.' : 'تمام گزارش‌های دانلود ناموفق پاکسازی شدند.'
+  });
+});
+
 
 // 9. GET /api/rss - Public RSS Feed generator
 app.get('/api/rss', (req: Request, res: Response) => {
@@ -6214,6 +8294,22 @@ function injectInitialDataIntoHtml(html: string): string {
   }
 }
 
+  // Ensure unmatched /api/* routes and Express errors on /api/* always return JSON (never HTML)
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ success: false, message: 'مسیر API مورد نظر یافت نشد.' });
+  });
+
+  app.use((err: any, req: Request, res: Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    if (req.originalUrl.startsWith('/api')) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        message: err?.message || 'خطای غیرمنتظره در سرور رخ داد.'
+      });
+    }
+    return next(err);
+  });
+
   const distPath = path.resolve(__dirname, 'dist');
   const distIndexPath = path.resolve(distPath, 'index.html');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distIndexPath);
@@ -6285,17 +8381,40 @@ function injectInitialDataIntoHtml(html: string): string {
 // 6. Automatic Composio Webhook Registration function for server startup
 async function registerComposioWebhookOnBoot() {
   const db = loadDatabase();
-  const apiKey = db.settings?.composioApiKey || process.env.COMPOSIO_API_KEY || 'ck_o6j3ZmMqGcodzVON_NYQ';
-  const callbackUrl = 'https://geekclub.ir/api/composio/webhook';
+  const apiKey = db.settings?.composioApiKey || process.env.COMPOSIO_API_KEY || '';
+  if (!apiKey) return;
+  const callbackUrl = db.settings?.composioWebhookUrl || 'https://geekclub.ir/api/composio/webhook';
 
   try {
     const composioClient = new Composio({ apiKey });
-    const response = await (composioClient.triggers.enable as any)({
-      app: 'instagram',
-      triggerName: 'instagram_new_direct_message',
-      callbackUrl
-    });
-    console.log('[Composio Boot Trigger SUCCESS] Registered instagram_new_direct_message webhook callback:', response);
+    const triggersList = await composioClient.triggers.list({ appNames: ['instagram'], showEnabledOnly: false }).catch(() => []);
+    const matchedTrigger: any = Array.isArray(triggersList)
+      ? triggersList.find(
+          (t: any) =>
+            String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
+            String(t?.id || t?.triggerId || '').length > 0
+        )
+      : null;
+    const triggerId = matchedTrigger?.id || matchedTrigger?.triggerId;
+
+    if (triggerId) {
+      const response = await composioClient.triggers.enable({ triggerId });
+      console.log('[Composio Boot Trigger SUCCESS] Registered instagram_new_direct_message webhook callback:', response);
+      return;
+    }
+
+    await axios.post(
+      'https://backend.composio.dev/v1/triggers/enable',
+      {
+        app: 'instagram',
+        triggerName: 'instagram_new_direct_message',
+        callbackUrl
+      },
+      {
+        headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
+        timeout: 6000
+      }
+    );
   } catch (err: any) {
     console.warn('[Composio Boot Trigger Notice]:', err.message);
   }

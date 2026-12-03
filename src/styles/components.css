@@ -31,7 +31,13 @@ html:not(.light) textarea::placeholder {
   color: #6e7681;
 }
 
-/* Primary Gradient Buttons */
+/* Flat Solid Surfaces Site-Wide (No Background Gradients) */
+[class*="bg-gradient-"],
+[class*="bg-linear-"] {
+  background-image: none !important;
+}
+
+/* Primary Solid Buttons */
 .btn-daily-primary,
 .btn-modal-submit,
 .btn-submit-feedback,
