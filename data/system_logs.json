@@ -1,5 +1,109 @@
 [
   {
+    "id": "log-1796479234781-qqu0l",
+    "timestamp": "2026-12-05T14:00:34.781Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (instagram): https://www.instagram.com/p/DghDZdRopGy/ | API: Instagram Public Bridge → SocialCrawl.dev (+18) | دلیل: محتوای دارای محدودیت سنی (Age-Restricted) — SocialCrawl.dev (+18): API جایگزین (+18) در تنظیمات غیرفعال است",
+    "details": {
+      "id": "fdown-1796478973546-i6jbj",
+      "apiUsed": "Instagram Public Bridge → SocialCrawl.dev (+18)",
+      "reason": "محتوای دارای محدودیت سنی (Age-Restricted) — SocialCrawl.dev (+18): API جایگزین (+18) در تنظیمات غیرفعال است",
+      "ageRestricted": true
+    }
+  },
+  {
+    "id": "log-1796479234432-teptk",
+    "timestamp": "2026-12-05T14:00:34.432Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://virgool.io/@ux_design/modern-ui-principles | API: Web Scraper (HTTP/OG) | دلیل: getaddrinfo ENOTFOUND virgool.io",
+    "details": {
+      "id": "fdown-1796306193603-tmla7",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "getaddrinfo ENOTFOUND virgool.io",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796479234423-txtnl",
+    "timestamp": "2026-12-05T14:00:34.423Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://example.com/test-article | API: Web Scraper (HTTP/OG) | دلیل: خطای HTTP 404: Request failed with status code 404",
+    "details": {
+      "id": "fdown-1796306193595-s9g5l",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "خطای HTTP 404: Request failed with status code 404",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796478973547-s6nat",
+    "timestamp": "2026-12-05T13:56:13.547Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (instagram): https://www.instagram.com/p/DghDZdRopGy/ | API: Instagram Public Bridge | دلیل: Instagram Public Bridge: مدیا یا تصویر پست در Embed/OpenGraph قابل دسترس نبود",
+    "details": {
+      "id": "fdown-1796478973546-i6jbj",
+      "apiUsed": "Instagram Public Bridge",
+      "reason": "Instagram Public Bridge: مدیا یا تصویر پست در Embed/OpenGraph قابل دسترس نبود",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796478947675-xvv9w",
+    "timestamp": "2026-12-05T13:55:47.675Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://techcrunch.ir/startup-lean-validation-guide | API: Web Scraper (HTTP/OG) | دلیل: getaddrinfo EAI_AGAIN techcrunch.ir",
+    "details": {
+      "id": "fdown-1796306204881-wkeur",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "getaddrinfo EAI_AGAIN techcrunch.ir",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796478939538-k1m15",
+    "timestamp": "2026-12-05T13:55:39.538Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://medium.com/@techlead/high-scale-database-strategies | API: Web Scraper (HTTP/OG) | دلیل: خطای HTTP 403: Request failed with status code 403",
+    "details": {
+      "id": "fdown-1796306196762-nvavh",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "خطای HTTP 403: Request failed with status code 403",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796478937290-9dcbq",
+    "timestamp": "2026-12-05T13:55:37.290Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://virgool.io/@ux_design/modern-ui-principles | API: Web Scraper (HTTP/OG) | دلیل: getaddrinfo ENOTFOUND virgool.io",
+    "details": {
+      "id": "fdown-1796306193603-tmla7",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "getaddrinfo ENOTFOUND virgool.io",
+      "ageRestricted": false
+    }
+  },
+  {
+    "id": "log-1796478937275-y5tuw",
+    "timestamp": "2026-12-05T13:55:37.275Z",
+    "level": "warn",
+    "category": "api",
+    "message": "دانلود ناموفق (article): https://example.com/test-article | API: Web Scraper (HTTP/OG) | دلیل: خطای HTTP 404: Request failed with status code 404",
+    "details": {
+      "id": "fdown-1796306193595-s9g5l",
+      "apiUsed": "Web Scraper (HTTP/OG)",
+      "reason": "خطای HTTP 404: Request failed with status code 404",
+      "ageRestricted": false
+    }
+  },
+  {
     "id": "log-1796306294132-2ibtg",
     "timestamp": "2026-12-03T13:58:14.132Z",
     "level": "warn",

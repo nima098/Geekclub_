@@ -2250,9 +2250,9 @@ function extractAgeGateTextFromHtml(rawHtml: string): string {
 // Detect genuine 18+ / age-restriction blocks from extractor errors, API payloads, or stripped gate HTML
 function detectAgeRestrictionSignal(...inputs: any[]): { matched: boolean; reason: string } {
   const patterns: Array<{ regex: RegExp; label: string }> = [
-    { regex: /restricted_page|restricted_post|age_restricted|age-restricted|age_gate|age_gating|age_check_required|age_verification|"is_restricted"\s*:\s*true/i, label: 'محتوای دارای محدودیت سنی (Age-Restricted)' },
-    { regex: /"gating_info"\s*:\s*\{[^}]*(?:age|18|sensitive|restricted|gating)/i, label: 'محتوای دارای محدودیت سنی (Instagram Gating)' },
-    { regex: /\b(?:must be (?:at least )?18|you must be 18|18 years (?:old|or older)|minimum age (?:of )?18|this (?:profile|post|reel|video|page|content) may not be appropriate for some (?:users|people)|inappropriate for some users)\b/i, label: 'محدودیت سنی بالای ۱۸ سال (+18)' },
+    { regex: /restricted_page|restricted_post|restricted_profile|restricted_video|age_restricted|age-restricted|age_gate|age_gating|age_check_required|age_verification|geoblock_required|"is_restricted"\s*:\s*true|"gating_type"\s*:\s*"[^"]+"/i, label: 'محتوای دارای محدودیت سنی (Age-Restricted)' },
+    { regex: /"gating_info"\s*:\s*\{[^}]*(?:age|18|20|21|sensitive|restricted|gating)/i, label: 'محتوای دارای محدودیت سنی (Instagram Gating)' },
+    { regex: /\b(?:people under \d+\s+can(?:'|’)?t see this content|this account has set limits on who can see (?:their )?(?:profile and )?content|must be (?:at least )?(?:18|19|20|21)|you must be (?:18|19|20|21)|(?:18|19|20|21) years (?:old|or older)|must be \d+ or older|minimum age (?:of )?(?:18|19|20|21)|this (?:profile|post|reel|video|page|content) may not be appropriate for some (?:users|people)|inappropriate for some users)\b/i, label: 'محدودیت سنی (+18)' },
     { regex: /\b(?:confirm your age|verify your age|sign in to confirm your age|log in to confirm your age|restricted (?:video|post|reel|profile|page))\b/i, label: 'نیاز به تایید سن بالای ۱۸ سال' },
     { regex: /"contentCheckRequired"\s*:\s*true|"racyCheckOk"\s*:\s*false/i, label: 'محدودیت سنی (+18)' },
     { regex: /محدودیت سنی|تایید سن بالای ۱۸|تأیید سن|محتوای دارای محدودیت سنی/i, label: 'محدودیت سنی بالای ۱۸ سال' }
@@ -2505,7 +2505,10 @@ function markSocialCrawlKeyStatus(
 function getAgeRestrictedAltApiConfig(dbInput?: any, override?: Partial<AgeRestrictedAltApiResolvedConfig>): AgeRestrictedAltApiResolvedConfig {
   const db = dbInput || loadDatabase();
   const s = db.settings || {};
-  const enabled = override?.enabled !== undefined ? Boolean(override.enabled) : Boolean(s.enableAgeRestrictedAltApi);
+  const hasConfiguredSocialCrawl = getConfiguredSocialCrawlEntries(db).length > 0;
+  const enabled = override?.enabled !== undefined
+    ? Boolean(override.enabled)
+    : (typeof s.enableAgeRestrictedAltApi === 'boolean' ? s.enableAgeRestrictedAltApi : hasConfiguredSocialCrawl);
   const rawProv = override?.provider || s.ageRestrictedAltApiProvider;
   const provider: 'socialcrawl' | 'apify' | 'custom_http' =
     rawProv === 'apify' ? 'apify' : (rawProv === 'custom_http' ? 'custom_http' : 'socialcrawl');
@@ -2889,7 +2892,12 @@ async function extractViaAgeRestrictedAltApiDetailed(
       const lowerTarget = targetUrl.toLowerCase();
       let requestUrl = '';
       if (platform === 'instagram' || lowerTarget.includes('instagram.com') || lowerTarget.includes('instagr.am')) {
-        requestUrl = `${baseUrl}/v1/instagram/post?url=${encodeURIComponent(targetUrl)}`;
+        const sc = extractInstagramShortcode(targetUrl);
+        const isReelTarget = /\/(?:reel|reels)\//i.test(targetUrl);
+        const canonicalIgUrl = (sc && !/\/share\//i.test(targetUrl))
+          ? `https://www.instagram.com/${isReelTarget ? 'reel' : 'p'}/${sc}/`
+          : targetUrl.split('?')[0];
+        requestUrl = `${baseUrl}/v1/instagram/post?url=${encodeURIComponent(canonicalIgUrl)}`;
       } else if (platform === 'youtube' || lowerTarget.includes('youtube.com') || lowerTarget.includes('youtu.be')) {
         requestUrl = `${baseUrl}/v1/youtube/video?url=${encodeURIComponent(targetUrl)}`;
       } else if (lowerTarget.includes('tiktok.com')) {
@@ -2968,9 +2976,16 @@ async function extractViaAgeRestrictedAltApiDetailed(
           };
 
           pushMediaCandidate(extObj.download_media_urls);
+          pushMediaCandidate(extObj.media_urls);
           pushMediaCandidate(contentObj.media_urls);
+          pushMediaCandidate(contentObj.video_url);
+          pushMediaCandidate(contentObj.image_url);
+          pushMediaCandidate(contentObj.media);
           pushMediaCandidate(post.media_urls);
+          pushMediaCandidate(post.media);
+          pushMediaCandidate(post.carousel_media);
           if (post.video_url) pushMediaCandidate(post.video_url);
+          if (post.image_url) pushMediaCandidate(post.image_url);
 
           const authorHandle = String(authorObj.username || post.username || '').replace(/^@+/, '').trim();
           const authorDisplayName = String(
@@ -2980,7 +2995,10 @@ async function extractViaAgeRestrictedAltApiDetailed(
           const nowPfx = Date.now();
 
           const cdnThumb = rawThumb
-            ? await downloadAndCacheImage(rawThumb, `sc18_cover_${nowPfx}`, platform, safeUserKey)
+            ? await Promise.race([
+                downloadAndCacheImage(rawThumb, `sc18_cover_${nowPfx}`, platform, safeUserKey),
+                new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(rawThumb)}`), 12000))
+              ])
             : '';
 
           const cdnSlides: MediaSlide[] = [];
@@ -2991,32 +3009,61 @@ async function extractViaAgeRestrictedAltApiDetailed(
           const mediaTypeHint = String(extObj.media_type || post.media_type || '').toLowerCase();
           const hasDuration = Number(contentObj.duration_seconds || post.duration_seconds || 0) > 0;
 
-          for (let i = 0; i < Math.min(rawMediaList.length, 16); i++) {
-            const mediaUrl = rawMediaList[i];
-            const looksLikeVideo =
-              /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(mediaUrl) ||
-              /video|reel|mp4/i.test(mediaUrl) ||
-              (rawMediaList.length === 1 && (mediaTypeHint === 'video' || hasDuration));
+          const limitedMediaList = rawMediaList.slice(0, 16);
+          const scSlideSettled: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string }>> = [];
+          for (let start = 0; start < limitedMediaList.length; start += 4) {
+            const chunk = limitedMediaList.slice(start, start + 4);
+            const settled = await Promise.allSettled(
+              chunk.map(async (mediaUrl, offset) => {
+                const i = start + offset;
+                const explicitlyImage = /\.(?:jpg|jpeg|png|webp|heic|gif)(?:\?|$)/i.test(mediaUrl);
+                const explicitlyVideo = /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(mediaUrl);
+                const looksLikeVideo = explicitlyVideo || (
+                  !explicitlyImage && (
+                    /video_url|mime_type=video/i.test(mediaUrl) ||
+                    (limitedMediaList.length === 1 && (mediaTypeHint === 'video' || mediaTypeHint === 'reel' || hasDuration))
+                  )
+                );
 
-            if (looksLikeVideo) {
-              const cachedVid = await downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey);
-              const finalVid = cachedVid || mediaUrl;
-              if (!cdnPrimaryVideo) cdnPrimaryVideo = finalVid;
-              cdnSlides.push({
-                type: 'video',
-                url: finalVid,
-                thumbnail: cdnPrimaryThumb || ''
-              });
-            } else {
-              const cachedImg = await downloadAndCacheImage(mediaUrl, `sc18_img_${nowPfx}_${i}`, platform, safeUserKey);
-              const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`;
-              cdnImages.push(finalImg);
-              if (!cdnPrimaryThumb) cdnPrimaryThumb = finalImg;
-              cdnSlides.push({
-                type: 'image',
-                url: finalImg,
-                thumbnail: finalImg
-              });
+                if (looksLikeVideo) {
+                  const cachedVid = await Promise.race([
+                    downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey),
+                    new Promise<string>((resolve) => setTimeout(() => resolve(mediaUrl), 18000))
+                  ]);
+                  const finalVid = cachedVid || mediaUrl;
+                  return {
+                    type: 'video' as const,
+                    url: finalVid,
+                    thumbnail: cdnPrimaryThumb || ''
+                  };
+                } else {
+                  const cachedImg = await Promise.race([
+                    downloadAndCacheImage(mediaUrl, `sc18_img_${nowPfx}_${i}`, platform, safeUserKey),
+                    new Promise<string>((resolve) => setTimeout(() => resolve(`/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`), 12000))
+                  ]);
+                  const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`;
+                  return {
+                    type: 'image' as const,
+                    url: finalImg,
+                    thumbnail: finalImg
+                  };
+                }
+              })
+            );
+            scSlideSettled.push(...settled);
+          }
+
+          for (const item of scSlideSettled) {
+            if (item.status === 'fulfilled' && item.value) {
+              const val = item.value;
+              if (val.type === 'video') {
+                if (!cdnPrimaryVideo) cdnPrimaryVideo = val.url;
+                cdnSlides.push({ type: 'video', url: val.url, thumbnail: cdnPrimaryThumb || val.thumbnail || '' });
+              } else {
+                cdnImages.push(val.url);
+                if (!cdnPrimaryThumb) cdnPrimaryThumb = val.url;
+                cdnSlides.push({ type: 'image', url: val.url, thumbnail: val.url });
+              }
             }
           }
 
@@ -3024,7 +3071,8 @@ async function extractViaAgeRestrictedAltApiDetailed(
             if (typeof remCredits === 'number' && remCredits <= 0) {
               markSocialCrawlKeyStatus(candidate.apiKey, 'exhausted', 'اتمام کردیت SocialCrawl', { remainingCredits: 0 });
             }
-            attemptErrors.push(`[${candidate.name}] مدیا یا کپشنی در پاسخ وجود نداشت`);
+            const envelopeMsg = envelope?.message || envelope?.error;
+            attemptErrors.push(`[${candidate.name}] ${envelopeMsg ? String(envelopeMsg) : 'مدیا یا کپشنی در پاسخ وجود نداشت'}`);
             continue;
           }
 
@@ -3643,7 +3691,7 @@ async function fetchInstagramViaApifyDetailed(instagramUrl: string): Promise<Ins
   try {
     console.log(`[Apify Pipeline] Executing Apify failover pipeline (default actor: ${defaultActorId}) for ${cleanDirectUrl}...`);
     const { items, usedEntry, actorId } = await runApifyWithFailover(defaultActorId, cleanDirectUrl, {
-      timeoutSec: 42,
+      timeoutSec: 26,
       resultsLimit: 1
     });
     const usedLabel = `Apify (${actorId})`;
@@ -3807,6 +3855,60 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
   };
 
   const ageGateClues: string[] = [];
+
+  // Tier 0: Instagram official oEmbed check (fast ~400ms detection for geoblock_required / "People under 18/20 can't see this content")
+  try {
+    const canonicalIgPostUrl = `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${shortcode}/`;
+    const oEmbedRes = await axios.get(`https://www.instagram.com/api/v1/oembed/?url=${encodeURIComponent(canonicalIgPostUrl)}`, {
+      timeout: 4500,
+      validateStatus: () => true,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    });
+    const oData = oEmbedRes?.data;
+    if (oData && typeof oData === 'object') {
+      const oSig = detectAgeRestrictionSignal(oData);
+      if (oSig.matched) {
+        console.log(`[Instagram Bridge] Detected age/gating restriction via oEmbed for ${shortcode}: ${oSig.reason}`);
+        return {
+          success: false,
+          platform: 'instagram',
+          title: '',
+          description: '',
+          image: '',
+          thumbnail: '',
+          author: '',
+          authorName: '',
+          embedUrl: `https://www.instagram.com/p/${shortcode}/embed`,
+          readingOrWatchTime: 'پست اینستاگرام',
+          tags: ['اینستاگرام'],
+          error: oSig.reason,
+          data: { ageRestricted: true, restrictionReason: oSig.reason }
+        };
+      }
+      if (oEmbedRes.status >= 200 && oEmbedRes.status < 300) {
+        if (!rawThumb && typeof oData.thumbnail_url === 'string' && !oData.thumbnail_url.includes('rsrc.php')) {
+          rawThumb = decodeInstagramEscapedUrl(oData.thumbnail_url);
+        }
+        if (!authorName && typeof oData.author_name === 'string') {
+          authorName = oData.author_name.replace(/^@+/, '').trim();
+        }
+        if (!caption && typeof oData.title === 'string' && !/Log in|Instagram/i.test(oData.title.slice(0, 25))) {
+          caption = oData.title.trim();
+        }
+      }
+    } else if (typeof oData === 'string') {
+      const oSig = detectAgeRestrictionSignal(oData);
+      if (oSig.matched) {
+        ageGateClues.push(oSig.reason);
+      }
+    }
+  } catch (err: any) {
+    console.warn(`[Instagram Bridge] oEmbed notice:`, err.message);
+  }
 
   // Tier 1: Instagram Public Embed Captioned Frame
   try {
@@ -4010,7 +4112,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       try {
         console.log(`[Instagram Pipeline] Priority Tier 1: Executing Apify extraction for ${cleanUrl}...`);
         const apifyPromise = fetchInstagramViaApifyDetailed(cleanUrl);
-        const apifyTimeout = new Promise<InstagramExtractorAttemptOutcome>((_, reject) => setTimeout(() => reject(new Error('Apify timeout after 85s')), 85000));
+        const apifyTimeout = new Promise<InstagramExtractorAttemptOutcome>((_, reject) => setTimeout(() => reject(new Error('Apify timeout after 35s')), 35000));
         const apifyOutcome = await Promise.race([apifyPromise, apifyTimeout]);
         apisTried.push(apifyOutcome.apiLabel);
         apifyResult = apifyOutcome.result;

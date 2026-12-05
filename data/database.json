@@ -542,6 +542,19 @@
   ],
   "failedDownloads": [
     {
+      "id": "fdown-1796478973546-i6jbj",
+      "url": "https://www.instagram.com/p/DghDZdRopGy/",
+      "platform": "instagram",
+      "apiUsed": "Instagram Public Bridge → SocialCrawl.dev (+18)",
+      "reason": "محتوای دارای محدودیت سنی (Age-Restricted) — SocialCrawl.dev (+18): API جایگزین (+18) در تنظیمات غیرفعال است",
+      "errorDetails": "Instagram Public Bridge: محتوای دارای محدودیت سنی (Age-Restricted) | SocialCrawl.dev (+18): API جایگزین (+18) در تنظیمات غیرفعال است",
+      "ageRestricted": true,
+      "attempts": 2,
+      "status": "failed",
+      "createdAt": "2026-12-05T13:56:13.546Z",
+      "lastTriedAt": "2026-12-05T14:00:34.780Z"
+    },
+    {
       "id": "fdown-1796306193603-tmla7",
       "url": "https://virgool.io/@ux_design/modern-ui-principles",
       "platform": "article",
@@ -550,10 +563,10 @@
       "reason": "getaddrinfo ENOTFOUND virgool.io",
       "errorDetails": "getaddrinfo ENOTFOUND virgool.io",
       "ageRestricted": false,
-      "attempts": 2,
+      "attempts": 4,
       "status": "failed",
       "createdAt": "2026-12-03T13:56:33.603Z",
-      "lastTriedAt": "2026-12-03T13:58:14.131Z"
+      "lastTriedAt": "2026-12-05T14:00:34.431Z"
     },
     {
       "id": "fdown-1796306193595-s9g5l",
@@ -564,10 +577,10 @@
       "reason": "خطای HTTP 404: Request failed with status code 404",
       "errorDetails": "Request failed with status code 404",
       "ageRestricted": false,
-      "attempts": 2,
+      "attempts": 4,
       "status": "failed",
       "createdAt": "2026-12-03T13:56:33.595Z",
-      "lastTriedAt": "2026-12-03T13:58:14.124Z"
+      "lastTriedAt": "2026-12-05T14:00:34.421Z"
     },
     {
       "id": "fdown-1796306204881-wkeur",
@@ -579,10 +592,10 @@
       "reason": "getaddrinfo EAI_AGAIN techcrunch.ir",
       "errorDetails": "getaddrinfo EAI_AGAIN techcrunch.ir",
       "ageRestricted": false,
-      "attempts": 1,
+      "attempts": 2,
       "status": "failed",
       "createdAt": "2026-12-03T13:56:44.881Z",
-      "lastTriedAt": "2026-12-03T13:56:44.881Z"
+      "lastTriedAt": "2026-12-05T13:55:47.673Z"
     },
     {
       "id": "fdown-1796306196762-nvavh",
@@ -594,10 +607,10 @@
       "reason": "خطای HTTP 403: Request failed with status code 403",
       "errorDetails": "Request failed with status code 403",
       "ageRestricted": false,
-      "attempts": 1,
+      "attempts": 2,
       "status": "failed",
       "createdAt": "2026-12-03T13:56:36.762Z",
-      "lastTriedAt": "2026-12-03T13:56:36.762Z"
+      "lastTriedAt": "2026-12-05T13:55:39.537Z"
     }
   ]
 }

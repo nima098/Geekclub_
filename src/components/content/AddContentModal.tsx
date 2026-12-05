@@ -404,6 +404,8 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
         !isLoadingMeta &&
         (
           fetchedMeta.data?.apify ||
+          fetchedMeta.data?.ageRestrictedAltApi ||
+          fetchedMeta.data?.bridge ||
           (Array.isArray(fetchedMeta.slides) && fetchedMeta.slides.length > 0) ||
           Boolean(fetchedMeta.videoUrl) ||
           (fetchedMeta.thumbnail && (fetchedMeta.thumbnail.includes('upc.geekclub.ir') || fetchedMeta.thumbnail.startsWith('/uploads/')))
