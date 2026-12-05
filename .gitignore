@@ -10,5 +10,8 @@ coverage/
 # Runtime data / generated files - do not publish
 data/backups/
 data/*.tmp_*
+data/database.json
+data/system_logs.json
+data/local_settings_vault.json
 .aistudio/
 public/uploads/

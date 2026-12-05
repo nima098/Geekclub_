@@ -400,6 +400,112 @@ interface DatabaseSchema {
   failedDownloads?: FailedDownloadEntry[];
 }
 
+const PERSISTENT_VAULT_KEYS = [
+  'unifiedApiProviders',
+  'apifyApiTokens',
+  'apifyApiToken',
+  'apifyToken',
+  'apifyActorId',
+  'enableApifyInstagram',
+  'enableAgeRestrictedAltApi',
+  'ageRestrictedAltApiProvider',
+  'ageRestrictedAltEndpointUrl',
+  'ageRestrictedAltApiKey',
+  'ageRestrictedAltApiHeaderName',
+  'ageRestrictedAltApifyToken',
+  'ageRestrictedAltApifyActorId',
+  'ageRestrictedAltSessionCookie',
+  'apiNotepadEntries',
+  'cdnSecret',
+  'cdnEndpoint',
+  'composioApiKey',
+  'composioInstagramUsername',
+  'composioBotAccount',
+  'composioSenderAccount',
+  'enableComposioAutoSync',
+  'autoBackup12h',
+  'requireContentApproval',
+  'allowYouTube',
+  'allowInstagram',
+  'allowArticles',
+  'allowAparat',
+  'allowTelegram'
+] as const;
+
+const VAULT_CANDIDATE_PATHS: string[] = [
+  ...(process.env.GEEKCLUB_VAULT_PATH ? [path.resolve(process.env.GEEKCLUB_VAULT_PATH)] : []),
+  ...(IS_VERCEL
+    ? [path.resolve('/tmp', '.geekclub_persistent_settings.json')]
+    : [
+        path.resolve(__dirname, '..', '.geekclub_persistent_settings.json'),
+        path.resolve(__dirname, 'data', 'local_settings_vault.json')
+      ])
+];
+
+function extractPersistentVaultPayload(settings: Record<string, any> | undefined): Record<string, any> {
+  const src = settings && typeof settings === 'object' ? settings : {};
+  const out: Record<string, any> = {};
+  for (const key of PERSISTENT_VAULT_KEYS) {
+    if (src[key] !== undefined) {
+      out[key] = src[key];
+    }
+  }
+  return out;
+}
+
+function hasAnyConfiguredApiOrCdn(settings: Record<string, any> | undefined): boolean {
+  if (!settings || typeof settings !== 'object') return false;
+  if (String(settings.cdnSecret || '').trim()) return true;
+  if (String(settings.apifyApiToken || settings.apifyToken || '').trim()) return true;
+  if (String(settings.ageRestrictedAltApiKey || '').trim()) return true;
+  if (String(settings.composioApiKey || '').trim()) return true;
+  if (Array.isArray(settings.apifyApiTokens) && settings.apifyApiTokens.some((t: any) => t?.token)) return true;
+  if (Array.isArray(settings.unifiedApiProviders) && settings.unifiedApiProviders.some((r: any) =>
+    r?.apifyApi1?.token || r?.apifyApi2?.token || r?.socialcrawl?.apiKey || r?.socialcrawl2?.apiKey
+  )) return true;
+  return false;
+}
+
+function readNewestSettingsVault(): { updatedAt: string; settings: Record<string, any> } | null {
+  let newest: { updatedAt: string; settings: Record<string, any> } | null = null;
+  let newestTs = 0;
+
+  for (const vaultPath of VAULT_CANDIDATE_PATHS) {
+    try {
+      if (!fs.existsSync(vaultPath)) continue;
+      const raw = fs.readFileSync(vaultPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.settings || typeof parsed.settings !== 'object') continue;
+      const ts = Date.parse(String(parsed.updatedAt || '')) || 1;
+      if (!newest || ts > newestTs) {
+        newest = {
+          updatedAt: String(parsed.updatedAt || new Date(ts).toISOString()),
+          settings: parsed.settings
+        };
+        newestTs = ts;
+      }
+    } catch {}
+  }
+
+  return newest;
+}
+
+function writeSettingsToVault(settings: Record<string, any> | undefined, updatedAtOverride?: string): void {
+  const payload = extractPersistentVaultPayload(settings);
+  const updatedAt = updatedAtOverride || String(settings?._vaultUpdatedAt || '') || new Date().toISOString();
+  const envelope = JSON.stringify({ updatedAt, settings: payload }, null, 2);
+
+  for (const vaultPath of VAULT_CANDIDATE_PATHS) {
+    try {
+      const dir = path.dirname(vaultPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(vaultPath, envelope, 'utf-8');
+    } catch {}
+  }
+}
+
 let cachedDb: DatabaseSchema | null = null;
 
 function loadDatabase(): DatabaseSchema {
@@ -551,9 +657,50 @@ function loadDatabase(): DatabaseSchema {
     });
   }
 
+  // Persistent Vault Recovery: restore Apify, SocialCrawl, and CDN settings if database.json was overwritten by a GitHub pull
+  let restoredFromVault = false;
+  try {
+    const vault = readNewestSettingsVault();
+    const dbVaultTs = Date.parse(String(dbData.settings?._vaultUpdatedAt || '')) || 0;
+    const vaultTs = vault ? (Date.parse(vault.updatedAt) || 0) : 0;
+
+    if (vault && hasAnyConfiguredApiOrCdn(vault.settings)) {
+      const dbMissingApiOrCdn = !hasAnyConfiguredApiOrCdn(dbData.settings);
+      const vaultIsNewer = vaultTs > dbVaultTs;
+
+      if (dbMissingApiOrCdn || vaultIsNewer) {
+        for (const key of PERSISTENT_VAULT_KEYS) {
+          if (vault.settings[key] !== undefined) {
+            const curVal = dbData.settings[key];
+            const isCurEmpty =
+              curVal === undefined ||
+              curVal === null ||
+              curVal === '' ||
+              (Array.isArray(curVal) && curVal.length === 0);
+            if (vaultIsNewer || isCurEmpty) {
+              dbData.settings[key] = vault.settings[key];
+              restoredFromVault = true;
+            }
+          }
+        }
+        dbData.settings._vaultUpdatedAt = vault.updatedAt;
+      }
+    } else if (hasAnyConfiguredApiOrCdn(dbData.settings)) {
+      // Seed persistent vault on first boot if database.json already has keys
+      const seedTs = String(dbData.settings._vaultUpdatedAt || new Date().toISOString());
+      dbData.settings._vaultUpdatedAt = seedTs;
+      writeSettingsToVault(dbData.settings, seedTs);
+    }
+  } catch (vaultErr: any) {
+    console.warn('[Settings Vault Warning] Could not synchronize vault:', vaultErr?.message);
+  }
+
   cachedDb = dbData;
-  if (!fs.existsSync(DB_PATH)) {
+  if (!fs.existsSync(DB_PATH) || restoredFromVault) {
     saveDatabase(dbData);
+    if (restoredFromVault) {
+      console.log('[Settings Vault] Restored persistent Apify, SocialCrawl & CDN settings into database.');
+    }
   }
   return dbData;
 }
@@ -640,6 +787,10 @@ function saveDatabase(db: DatabaseSchema) {
     console.log(`[Database Save] Successfully persisted ${db.contents.length} contents and ${db.deletedIds?.length || 0} deletedIds to disk (${DB_PATH}).`);
   } catch (err: any) {
     console.warn('[Database Warning] Could not save database file to disk:', err.message);
+  }
+
+  if (db.settings && hasAnyConfiguredApiOrCdn(db.settings)) {
+    writeSettingsToVault(db.settings);
   }
 
   // Mirror state to PostgreSQL if connected
@@ -2336,11 +2487,12 @@ function getConfiguredSocialCrawlEntries(dbInput?: any): SocialCrawlPoolEntry[] 
     for (let idx = 0; idx < s.unifiedApiProviders.length; idx++) {
       const row = s.unifiedApiProviders[idx];
       if (!row || typeof row !== 'object' || row.enabled === false) continue;
+      const baseRowName = String(row.name || '').trim() || `اکانت ${idx + 1}`;
       if (row.socialcrawl?.apiKey) {
         pushEntry({
           id: `${row.id || `row-${idx + 1}`}-sc`,
           rowId: row.id,
-          name: String(row.name || '').trim() || `اکانت ${idx + 1}`,
+          name: `${baseRowName} (SC 1)`,
           apiKey: row.socialcrawl.apiKey,
           enabled: true,
           status: row.socialcrawl.status || 'unknown',
@@ -2348,6 +2500,20 @@ function getConfiguredSocialCrawlEntries(dbInput?: any): SocialCrawlPoolEntry[] 
           lastError: row.socialcrawl.lastError,
           exhaustedAt: row.socialcrawl.exhaustedAt,
           lastUsedAt: row.socialcrawl.lastUsedAt
+        });
+      }
+      if (row.socialcrawl2?.apiKey) {
+        pushEntry({
+          id: `${row.id || `row-${idx + 1}`}-sc2`,
+          rowId: row.id,
+          name: `${baseRowName} (SC 2)`,
+          apiKey: row.socialcrawl2.apiKey,
+          enabled: true,
+          status: row.socialcrawl2.status || 'unknown',
+          remainingCredits: row.socialcrawl2.remainingCredits,
+          lastError: row.socialcrawl2.lastError,
+          exhaustedAt: row.socialcrawl2.exhaustedAt,
+          lastUsedAt: row.socialcrawl2.lastUsedAt
         });
       }
     }
@@ -2361,6 +2527,15 @@ function getConfiguredSocialCrawlEntries(dbInput?: any): SocialCrawlPoolEntry[] 
           id: `note-sc-${idx + 1}`,
           name: String(note.name || '').trim() || `یادداشت ${idx + 1}`,
           apiKey: note.apiSocialcrawl,
+          enabled: true,
+          status: 'unknown'
+        });
+      }
+      if (note?.apiSocialcrawl2) {
+        pushEntry({
+          id: `note-sc2-${idx + 1}`,
+          name: `${String(note.name || '').trim() || `یادداشت ${idx + 1}`} (2)`,
+          apiKey: note.apiSocialcrawl2,
           enabled: true,
           status: 'unknown'
         });
@@ -2474,23 +2649,27 @@ function markSocialCrawlKeyStatus(
 
     if (Array.isArray(db.settings.unifiedApiProviders)) {
       db.settings.unifiedApiProviders = db.settings.unifiedApiProviders.map((row: any) => {
-        if (row?.socialcrawl && String(row.socialcrawl.apiKey || '').trim() === cleanKey) {
-          changed = true;
-          return {
-            ...row,
-            socialcrawl: {
-              ...row.socialcrawl,
+        if (!row || typeof row !== 'object') return row;
+        let updatedRow = row;
+        const patchScSlot = (slotObj: any) => {
+          if (slotObj && String(slotObj.apiKey || '').trim() === cleanKey) {
+            changed = true;
+            return {
+              ...slotObj,
               status,
-              lastError: status === 'active' ? undefined : (reason || row.socialcrawl.lastError),
-              exhaustedAt: status === 'exhausted' ? nowIso : (status === 'active' ? undefined : row.socialcrawl.exhaustedAt),
-              lastUsedAt: status === 'active' ? nowIso : row.socialcrawl.lastUsedAt,
+              lastError: status === 'active' ? undefined : (reason || slotObj.lastError),
+              exhaustedAt: status === 'exhausted' ? nowIso : (status === 'active' ? undefined : slotObj.exhaustedAt),
+              lastUsedAt: status === 'active' ? nowIso : slotObj.lastUsedAt,
               ...(typeof extraMeta?.remainingCredits === 'number'
                 ? { remainingCredits: extraMeta.remainingCredits }
                 : {})
-            }
-          };
-        }
-        return row;
+            };
+          }
+          return slotObj;
+        };
+        if (row.socialcrawl) updatedRow = { ...updatedRow, socialcrawl: patchScSlot(row.socialcrawl) };
+        if (row.socialcrawl2) updatedRow = { ...updatedRow, socialcrawl2: patchScSlot(row.socialcrawl2) };
+        return updatedRow;
       });
     }
 
@@ -6295,6 +6474,7 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
       const t1 = String(row?.apifyApi1?.token ?? '').trim();
       const t2 = String(row?.apifyApi2?.token ?? '').trim();
       const scKey = String(row?.socialcrawl?.apiKey ?? '').trim();
+      const scKey2 = String(row?.socialcrawl2?.apiKey ?? '').trim();
 
       if (t1 && (row?.apifyApi1?.status === 'active' || row?.apifyApi1?.status === 'unknown')) {
         apifyRuntimeCooldown.delete(t1);
@@ -6304,6 +6484,9 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
       }
       if (scKey && (row?.socialcrawl?.status === 'active' || row?.socialcrawl?.status === 'unknown')) {
         socialcrawlRuntimeCooldown.delete(scKey);
+      }
+      if (scKey2 && (row?.socialcrawl2?.status === 'active' || row?.socialcrawl2?.status === 'unknown')) {
+        socialcrawlRuntimeCooldown.delete(scKey2);
       }
 
       return {
@@ -6324,6 +6507,11 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
           ...(row?.socialcrawl || {}),
           apiKey: scKey,
           status: row?.socialcrawl?.status || 'unknown'
+        },
+        socialcrawl2: {
+          ...(row?.socialcrawl2 || {}),
+          apiKey: scKey2,
+          status: row?.socialcrawl2?.status || 'unknown'
         }
       };
     });
@@ -6362,10 +6550,13 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
     incoming.apifyApiToken = primaryActiveToken;
     incoming.enableApifyInstagram = derivedApifyTokens.length > 0;
 
-    const firstHealthySc = cleanedRows.find(
-      (r: any) => r.enabled && r.socialcrawl?.apiKey && r.socialcrawl.status !== 'exhausted' && r.socialcrawl.status !== 'invalid'
-    )?.socialcrawl?.apiKey ||
-      cleanedRows.find((r: any) => r.enabled && r.socialcrawl?.apiKey)?.socialcrawl?.apiKey ||
+    const allHealthyScSlots = cleanedRows
+      .filter((r: any) => r.enabled)
+      .flatMap((r: any) => [r.socialcrawl, r.socialcrawl2])
+      .filter((sl: any) => Boolean(sl?.apiKey));
+    const firstHealthySc =
+      allHealthyScSlots.find((sl: any) => sl.status !== 'exhausted' && sl.status !== 'invalid')?.apiKey ||
+      allHealthyScSlots[0]?.apiKey ||
       '';
     incoming.ageRestrictedAltApiKey = firstHealthySc;
     if (!incoming.ageRestrictedAltApiProvider) {
@@ -6416,8 +6607,10 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   }
   if (typeof incoming.cdnSecret === 'string') incoming.cdnSecret = incoming.cdnSecret.trim();
   if (typeof incoming.cdnEndpoint === 'string') incoming.cdnEndpoint = incoming.cdnEndpoint.trim();
-  db.settings = { ...(db.settings || {}), ...incoming };
+  const vaultUpdateIso = new Date().toISOString();
+  db.settings = { ...(db.settings || {}), ...incoming, _vaultUpdatedAt: vaultUpdateIso };
   saveDatabase(db);
+  writeSettingsToVault(db.settings, vaultUpdateIso);
   recentExtractCache.clear();
   res.json({ success: true, data: db.settings });
 });

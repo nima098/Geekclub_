@@ -428,6 +428,7 @@ export interface UnifiedApiProviderRow {
   apifyApi1: UnifiedApifySlot;
   apifyApi2: UnifiedApifySlot;
   socialcrawl: UnifiedSocialCrawlSlot;
+  socialcrawl2?: UnifiedSocialCrawlSlot;
 }
 
 export interface ComponentCustomStyleEntry {
@@ -832,6 +833,8 @@ export interface SiteAdminSettings {
   typographySettings?: TypographyAndStyleSettings;
   apiNotepadEntries?: AdminNotepadEntry[];
   unifiedApiProviders?: UnifiedApiProviderRow[];
+  cdnSecret?: string;
+  cdnEndpoint?: string;
 }
 
 export function createEmptyUnifiedProviderRow(index = 1): UnifiedApiProviderRow {
@@ -841,7 +844,8 @@ export function createEmptyUnifiedProviderRow(index = 1): UnifiedApiProviderRow 
     enabled: true,
     apifyApi1: { token: '', status: 'unknown' },
     apifyApi2: { token: '', status: 'unknown' },
-    socialcrawl: { apiKey: '', status: 'unknown' }
+    socialcrawl: { apiKey: '', status: 'unknown' },
+    socialcrawl2: { apiKey: '', status: 'unknown' }
   };
 }
 
@@ -881,6 +885,14 @@ export function normalizeUnifiedApiProviders(settings?: Partial<SiteAdminSetting
         lastError: row?.socialcrawl?.lastError,
         exhaustedAt: row?.socialcrawl?.exhaustedAt,
         lastUsedAt: row?.socialcrawl?.lastUsedAt
+      },
+      socialcrawl2: {
+        apiKey: String(row?.socialcrawl2?.apiKey || '').trim(),
+        status: row?.socialcrawl2?.status || 'unknown',
+        remainingCredits: row?.socialcrawl2?.remainingCredits,
+        lastError: row?.socialcrawl2?.lastError,
+        exhaustedAt: row?.socialcrawl2?.exhaustedAt,
+        lastUsedAt: row?.socialcrawl2?.lastUsedAt
       }
     }));
   }
@@ -893,15 +905,17 @@ export function normalizeUnifiedApiProviders(settings?: Partial<SiteAdminSetting
     const apify1 = String(n?.apiApify1 ?? n?.apiApify ?? '').trim();
     const apify2 = String(n?.apiApify2 ?? '').trim();
     const sc = String(n?.apiSocialcrawl ?? '').trim();
+    const sc2 = String(n?.apiSocialcrawl2 ?? '').trim();
     const nm = String(n?.name ?? '').trim();
-    if (!apify1 && !apify2 && !sc && !nm) continue;
+    if (!apify1 && !apify2 && !sc && !sc2 && !nm) continue;
     migrated.push({
       id: String(n?.id || `migrated-note-${i + 1}`),
       name: nm || `اکانت ${migrated.length + 1}`,
       enabled: true,
       apifyApi1: { token: apify1, status: 'unknown' },
       apifyApi2: { token: apify2, status: 'unknown' },
-      socialcrawl: { apiKey: sc, status: 'unknown' }
+      socialcrawl: { apiKey: sc, status: 'unknown' },
+      socialcrawl2: { apiKey: sc2, status: 'unknown' }
     });
   }
 
@@ -954,13 +968,14 @@ export function normalizeUnifiedApiProviders(settings?: Partial<SiteAdminSetting
             maxMonthlyUsageUsd: t2.maxMonthlyUsageUsd
           }
         : { token: '', status: 'unknown' },
-      socialcrawl: { apiKey: '', status: 'unknown' }
+      socialcrawl: { apiKey: '', status: 'unknown' },
+      socialcrawl2: { apiKey: '', status: 'unknown' }
     });
   }
 
   const legacyScKey = String(s.ageRestrictedAltApiKey || '').trim();
   if (legacyScKey) {
-    const alreadyHasSc = migrated.some((r) => r.socialcrawl.apiKey === legacyScKey);
+    const alreadyHasSc = migrated.some((r) => r.socialcrawl.apiKey === legacyScKey || r.socialcrawl2?.apiKey === legacyScKey);
     if (!alreadyHasSc) {
       if (migrated.length > 0 && !migrated[0].socialcrawl.apiKey) {
         migrated[0].socialcrawl.apiKey = legacyScKey;
@@ -971,7 +986,8 @@ export function normalizeUnifiedApiProviders(settings?: Partial<SiteAdminSetting
           enabled: true,
           apifyApi1: { token: '', status: 'unknown' },
           apifyApi2: { token: '', status: 'unknown' },
-          socialcrawl: { apiKey: legacyScKey, status: 'unknown' }
+          socialcrawl: { apiKey: legacyScKey, status: 'unknown' },
+          socialcrawl2: { apiKey: '', status: 'unknown' }
         });
       }
     }

@@ -81,6 +81,7 @@ import {
   SiteAdminSettings,
   FailedDownloadReport,
   UnifiedApiProviderRow,
+  UnifiedSocialCrawlSlot,
   createEmptyUnifiedProviderRow,
   normalizeUnifiedApiProviders,
   Platform,
@@ -1116,6 +1117,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         if (typeof remote.ageRestrictedAltEndpointUrl === 'string' && remote.ageRestrictedAltEndpointUrl.trim()) {
           setAltEndpointUrl(remote.ageRestrictedAltEndpointUrl.trim());
         }
+        if (typeof remote.cdnEndpoint === 'string' && remote.cdnEndpoint.trim()) {
+          setCdnEndpoint(remote.cdnEndpoint.trim());
+          saveCDNConfig({ endpointUrl: remote.cdnEndpoint.trim() });
+        }
+        if (typeof remote.cdnSecret === 'string' && remote.cdnSecret.trim()) {
+          setCdnToken(remote.cdnSecret.trim());
+          saveCDNConfig({ apiToken: remote.cdnSecret.trim() });
+        }
         onUpdateSiteSettings({
           ...siteSettings,
           ...remote,
@@ -1148,13 +1157,22 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         ...row.socialcrawl,
         apiKey: (row.socialcrawl?.apiKey || '').trim(),
         status: row.socialcrawl?.status || 'unknown'
+      },
+      socialcrawl2: {
+        ...row.socialcrawl2,
+        apiKey: (row.socialcrawl2?.apiKey || '').trim(),
+        status: row.socialcrawl2?.status || 'unknown'
       }
     }));
 
     const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
     const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
-    const hasAnySocialCrawl = cleanedRows.some((r) => r.enabled !== false && Boolean(r.socialcrawl.apiKey));
-    const hadSocialCrawlBefore = unifiedProviders.some((r) => Boolean(r.socialcrawl.apiKey));
+    const hasAnySocialCrawl = cleanedRows.some(
+      (r) => r.enabled !== false && Boolean(r.socialcrawl.apiKey || r.socialcrawl2?.apiKey)
+    );
+    const hadSocialCrawlBefore = unifiedProviders.some(
+      (r) => Boolean(r.socialcrawl.apiKey || r.socialcrawl2?.apiKey)
+    );
 
     const nextEnableAltApi =
       typeof options?.overrideEnableAltApi === 'boolean'
@@ -1273,10 +1291,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     );
   };
 
-  const handleUpdateSocialCrawlSlot = (id: string, apiKeyValue: string) => {
+  const handleUpdateSocialCrawlSlot = (
+    id: string,
+    slotKey: 'socialcrawl' | 'socialcrawl2',
+    apiKeyValue: string
+  ) => {
+    const scopeSuffix = slotKey === 'socialcrawl' ? 'sc' : 'sc2';
     setSlotTestFeedback((prev) => {
       const copy = { ...prev };
-      delete copy[`${id}::sc`];
+      delete copy[`${id}::${scopeSuffix}`];
       return copy;
     });
     setUnifiedProviders((prev) =>
@@ -1284,8 +1307,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         r.id === id
           ? {
               ...r,
-              socialcrawl: {
-                ...r.socialcrawl,
+              [slotKey]: {
+                ...(r[slotKey] || { apiKey: '', status: 'unknown' }),
                 apiKey: apiKeyValue,
                 status: 'unknown',
                 lastError: undefined
@@ -1309,13 +1332,20 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
   const handleTestSingleUnifiedSlot = async (
     row: UnifiedApiProviderRow,
-    slot: 'apifyApi1' | 'apifyApi2' | 'socialcrawl'
+    slot: 'apifyApi1' | 'apifyApi2' | 'socialcrawl' | 'socialcrawl2'
   ) => {
-    const scopeSuffix = slot === 'apifyApi1' ? 'apify1' : slot === 'apifyApi2' ? 'apify2' : 'sc';
+    const scopeSuffix =
+      slot === 'apifyApi1'
+        ? 'apify1'
+        : slot === 'apifyApi2'
+        ? 'apify2'
+        : slot === 'socialcrawl2'
+        ? 'sc2'
+        : 'sc';
     const scopeKey = `${row.id}::${scopeSuffix}`;
     const rawKey =
-      slot === 'socialcrawl'
-        ? (row.socialcrawl?.apiKey || '').trim()
+      slot === 'socialcrawl' || slot === 'socialcrawl2'
+        ? (row[slot]?.apiKey || '').trim()
         : (row[slot]?.token || '').trim();
 
     if (!rawKey) {
@@ -1332,7 +1362,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
       const headers = await getAdminHeaders();
 
-      if (slot === 'socialcrawl') {
+      if (slot === 'socialcrawl' || slot === 'socialcrawl2') {
         const res = await fetch('/api/test-alt-api', {
           method: 'POST',
           headers,
@@ -1353,13 +1383,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           item.id === row.id
             ? {
                 ...item,
-                socialcrawl: {
-                  ...item.socialcrawl,
+                [slot]: {
+                  ...(item[slot] || { apiKey: rawKey }),
                   status: nextStatus,
                   remainingCredits:
                     typeof data.data?.remainingCredits === 'number'
                       ? data.data.remainingCredits
-                      : item.socialcrawl.remainingCredits,
+                      : item[slot]?.remainingCredits,
                   lastError: ok ? undefined : data.message
                 }
               }
@@ -1446,8 +1476,9 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     const t1 = (row.apifyApi1?.token || '').trim();
     const t2 = (row.apifyApi2?.token || '').trim();
     const scKey = (row.socialcrawl?.apiKey || '').trim();
+    const scKey2 = (row.socialcrawl2?.apiKey || '').trim();
 
-    if (!t1 && !t2 && !scKey) {
+    if (!t1 && !t2 && !scKey && !scKey2) {
       setProviderTestResult({
         ok: false,
         message: `[${row.name || 'ردیف'}] هیچ کلید API در این سطر وارد نشده است.`
@@ -1495,10 +1526,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         return { ok: Boolean(res.ok && data.success), status: nextStatus, data };
       };
 
-      const [res1, res2, resSc] = await Promise.all([
+      const [res1, res2, resSc, resSc2] = await Promise.all([
         testApifyToken(t1),
         testApifyToken(t2),
-        testSocialCrawlKey(scKey)
+        testSocialCrawlKey(scKey),
+        testSocialCrawlKey(scKey2)
       ]);
 
       const nextRows = unifiedProviders.map((item) => {
@@ -1555,7 +1587,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     : item.socialcrawl.remainingCredits,
                 lastError: resSc.ok ? undefined : resSc.data?.message
               }
-            : item.socialcrawl
+            : item.socialcrawl,
+          socialcrawl2: resSc2
+            ? {
+                ...(item.socialcrawl2 || { apiKey: scKey2 }),
+                status: resSc2.status,
+                remainingCredits:
+                  typeof resSc2.data?.data?.remainingCredits === 'number'
+                    ? resSc2.data.data.remainingCredits
+                    : item.socialcrawl2?.remainingCredits,
+                lastError: resSc2.ok ? undefined : resSc2.data?.message
+              }
+            : item.socialcrawl2
         };
       });
 
@@ -1566,16 +1609,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         if (res1) next[`${row.id}::apify1`] = { ok: res1.ok, text: res1.ok ? (res1.data?.message || 'فعال') : (res1.data?.message || 'خطا') };
         if (res2) next[`${row.id}::apify2`] = { ok: res2.ok, text: res2.ok ? (res2.data?.message || 'فعال') : (res2.data?.message || 'خطا') };
         if (resSc) next[`${row.id}::sc`] = { ok: resSc.ok, text: resSc.ok ? (resSc.data?.message || 'فعال') : (resSc.data?.message || 'خطا') };
+        if (resSc2) next[`${row.id}::sc2`] = { ok: resSc2.ok, text: resSc2.ok ? (resSc2.data?.message || 'فعال') : (resSc2.data?.message || 'خطا') };
         return next;
       });
 
       const summaryParts: string[] = [];
       if (res1) summaryParts.push(`apify api 1: ${res1.ok ? 'فعال' : res1.data?.message || 'خطا'}`);
       if (res2) summaryParts.push(`apify api 2: ${res2.ok ? 'فعال' : res2.data?.message || 'خطا'}`);
-      if (resSc) summaryParts.push(`socialcrawl.dev: ${resSc.ok ? 'فعال' : resSc.data?.message || 'خطا'}`);
+      if (resSc) summaryParts.push(`socialcrawl.dev 1: ${resSc.ok ? 'فعال' : resSc.data?.message || 'خطا'}`);
+      if (resSc2) summaryParts.push(`socialcrawl.dev 2: ${resSc2.ok ? 'فعال' : resSc2.data?.message || 'خطا'}`);
 
-      const anyOk = Boolean(res1?.ok || res2?.ok || resSc?.ok);
-      const allOk = [res1, res2, resSc].filter(Boolean).every((r) => r?.ok);
+      const anyOk = Boolean(res1?.ok || res2?.ok || resSc?.ok || resSc2?.ok);
+      const allOk = [res1, res2, resSc, resSc2].filter(Boolean).every((r) => r?.ok);
       setProviderTestResult({
         ok: anyOk,
         message: `[${row.name || 'ردیف'}] ${allOk ? 'همه کلیدهای این سطر فعال و تایید شدند.' : 'بررسی کلیدهای سطر انجام شد.'}`,
@@ -1618,8 +1663,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         scPayloadList.push({
           id: `${row.id}::sc`,
           rowId: row.id,
-          name: rowName,
+          name: `${rowName} (SC 1)`,
           apiKey: row.socialcrawl.apiKey.trim()
+        });
+      }
+      if (row.socialcrawl2?.apiKey?.trim()) {
+        scPayloadList.push({
+          id: `${row.id}::sc2`,
+          rowId: row.id,
+          name: `${rowName} (SC 2)`,
+          apiKey: row.socialcrawl2.apiKey.trim()
         });
       }
     });
@@ -1673,6 +1726,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         const m1 = apifyMap.get(`${row.id}::apify1`);
         const m2 = apifyMap.get(`${row.id}::apify2`);
         const mSc = scMap.get(`${row.id}::sc`);
+        const mSc2 = scMap.get(`${row.id}::sc2`);
         return {
           ...row,
           apifyApi1: m1
@@ -1704,7 +1758,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 remainingCredits: typeof mSc.remainingCredits === 'number' ? mSc.remainingCredits : row.socialcrawl.remainingCredits,
                 lastError: mSc.ok ? undefined : mSc.message
               }
-            : row.socialcrawl
+            : row.socialcrawl,
+          socialcrawl2: mSc2
+            ? {
+                ...(row.socialcrawl2 || { apiKey: '' }),
+                status: mSc2.status || (mSc2.ok ? 'active' : 'invalid'),
+                remainingCredits: typeof mSc2.remainingCredits === 'number' ? mSc2.remainingCredits : row.socialcrawl2?.remainingCredits,
+                lastError: mSc2.ok ? undefined : mSc2.message
+              }
+            : row.socialcrawl2
         };
       });
 
@@ -1716,9 +1778,11 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
           const m1 = apifyMap.get(`${row.id}::apify1`);
           const m2 = apifyMap.get(`${row.id}::apify2`);
           const mSc = scMap.get(`${row.id}::sc`);
+          const mSc2 = scMap.get(`${row.id}::sc2`);
           if (m1) next[`${row.id}::apify1`] = { ok: Boolean(m1.ok), text: m1.message || (m1.ok ? 'فعال' : 'نامعتبر') };
           if (m2) next[`${row.id}::apify2`] = { ok: Boolean(m2.ok), text: m2.message || (m2.ok ? 'فعال' : 'نامعتبر') };
           if (mSc) next[`${row.id}::sc`] = { ok: Boolean(mSc.ok), text: mSc.message || (mSc.ok ? 'فعال' : 'نامعتبر') };
+          if (mSc2) next[`${row.id}::sc2`] = { ok: Boolean(mSc2.ok), text: mSc2.message || (mSc2.ok ? 'فعال' : 'نامعتبر') };
         });
         return next;
       });
@@ -3958,9 +4022,13 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     (s) => s.status !== 'exhausted' && s.status !== 'invalid'
                   ).length;
 
-                  const allScSlots = unifiedProviders
-                    .filter((r) => r.enabled !== false && Boolean(r.socialcrawl?.apiKey?.trim()))
-                    .map((r) => r.socialcrawl);
+                  const allScSlots = unifiedProviders.flatMap((r) =>
+                    r.enabled === false
+                      ? []
+                      : [r.socialcrawl, r.socialcrawl2].filter(
+                          (s): s is UnifiedSocialCrawlSlot => Boolean(s?.apiKey?.trim())
+                        )
+                  );
                   const activeScCount = allScSlots.filter(
                     (s) => s.status !== 'exhausted' && s.status !== 'invalid'
                   ).length;
@@ -4138,6 +4206,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             const key1RevealId = `${row.id}-apify1`;
                             const key2RevealId = `${row.id}-apify2`;
                             const keyScRevealId = `${row.id}-sc`;
+                            const keySc2RevealId = `${row.id}-sc2`;
 
                             return (
                               <div
@@ -4209,8 +4278,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   </div>
                                 </div>
 
-                                {/* 4 Fields in One Shared Row: name | apify api 1 | apify api 2 | socialcrawl.dev */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,0.75fr)_minmax(0,1.08fr)_minmax(0,1.08fr)_minmax(0,1.09fr)] gap-3 items-start">
+                                {/* 5 Fields in One Shared Row: name | apify api 1 | apify api 2 | socialcrawl.dev 1 | socialcrawl.dev 2 */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,0.68fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 items-start">
                                   {/* Field 1: name */}
                                   <div className="space-y-1.5 min-w-0">
                                     <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
@@ -4429,7 +4498,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                     );
                                   })()}
 
-                                  {/* Field 4: socialcrawl.dev */}
+                                  {/* Field 4: socialcrawl.dev 1 */}
                                   {(() => {
                                     const scopeKey = `${row.id}::sc`;
                                     const isSlotTesting =
@@ -4443,7 +4512,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                             htmlFor={`unified-sc-${row.id}`}
                                             className="text-[11px] font-bold font-mono gc-admin-text dir-ltr truncate"
                                           >
-                                            socialcrawl.dev
+                                            socialcrawl.dev 1
                                           </label>
                                         </div>
                                         <div className="flex items-center gap-1">
@@ -4451,7 +4520,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                             id={`unified-sc-${row.id}`}
                                             type={revealedFields[keyScRevealId] ? 'text' : 'password'}
                                             value={row.socialcrawl?.apiKey || ''}
-                                            onChange={(e) => handleUpdateSocialCrawlSlot(row.id, e.target.value)}
+                                            onChange={(e) => handleUpdateSocialCrawlSlot(row.id, 'socialcrawl', e.target.value)}
                                             placeholder="sc_..."
                                             className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
                                           />
@@ -4478,7 +4547,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                           </button>
                                         </div>
 
-                                        {/* Test Button & Status Badge Side-by-Side Directly Under socialcrawl.dev, Results Below */}
+                                        {/* Test Button & Status Badge Side-by-Side Directly Under socialcrawl.dev 1, Results Below */}
                                         <div className="space-y-1.5 pt-0.5">
                                           <div className="flex items-center justify-start gap-2">
                                             <button
@@ -4504,6 +4573,95 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                                 <p
                                                   className={`text-[10px] leading-snug break-words ${
                                                     fb?.ok || row.socialcrawl?.status === 'active'
+                                                      ? 'gc-admin-accent-text'
+                                                      : 'gc-admin-muted'
+                                                  }`}
+                                                >
+                                                  {errorOrMsg}
+                                                </p>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {/* Field 5: socialcrawl.dev 2 */}
+                                  {(() => {
+                                    const scopeKey = `${row.id}::sc2`;
+                                    const isSlotTesting =
+                                      testingScope === scopeKey || testingScope === row.id || testingScope === 'ALL';
+                                    const fb = slotTestFeedback[scopeKey];
+                                    const errorOrMsg = fb?.text || (row.socialcrawl2?.status !== 'active' ? row.socialcrawl2?.lastError : undefined);
+                                    return (
+                                      <div className="space-y-1.5 min-w-0">
+                                        <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
+                                          <label
+                                            htmlFor={`unified-sc2-${row.id}`}
+                                            className="text-[11px] font-bold font-mono gc-admin-text dir-ltr truncate"
+                                          >
+                                            socialcrawl.dev 2
+                                          </label>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            id={`unified-sc2-${row.id}`}
+                                            type={revealedFields[keySc2RevealId] ? 'text' : 'password'}
+                                            value={row.socialcrawl2?.apiKey || ''}
+                                            onChange={(e) => handleUpdateSocialCrawlSlot(row.id, 'socialcrawl2', e.target.value)}
+                                            placeholder="sc_..."
+                                            className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleRevealField(keySc2RevealId)}
+                                            title={revealedFields[keySc2RevealId] ? 'مخفی کردن' : 'نمایش'}
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0"
+                                          >
+                                            {revealedFields[keySc2RevealId] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCopyProviderKey(keySc2RevealId, row.socialcrawl2?.apiKey || '')}
+                                            disabled={!row.socialcrawl2?.apiKey}
+                                            title="کپی کلید"
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0 disabled:opacity-40"
+                                          >
+                                            {copiedFieldKey === keySc2RevealId ? (
+                                              <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                            ) : (
+                                              <Copy className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </div>
+
+                                        {/* Test Button & Status Badge Side-by-Side Directly Under socialcrawl.dev 2, Results Below */}
+                                        <div className="space-y-1.5 pt-0.5">
+                                          <div className="flex items-center justify-start gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleTestSingleUnifiedSlot(row, 'socialcrawl2')}
+                                              disabled={testingScope !== null || !row.socialcrawl2?.apiKey?.trim()}
+                                              className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                            >
+                                              <RefreshCw className={`w-3 h-3 ${isSlotTesting ? 'animate-spin' : ''}`} />
+                                              <span>{isSlotTesting ? 'تست...' : 'تست'}</span>
+                                            </button>
+                                            {renderSlotBadge(row.socialcrawl2?.status, isEnabled)}
+                                          </div>
+
+                                          {(typeof row.socialcrawl2?.remainingCredits === 'number' || errorOrMsg) && (
+                                            <div className="space-y-0.5">
+                                              {typeof row.socialcrawl2?.remainingCredits === 'number' && (
+                                                <div className="text-[10px] font-mono gc-admin-muted tabular-nums">
+                                                  {row.socialcrawl2.remainingCredits} کردیت (+18)
+                                                </div>
+                                              )}
+                                              {errorOrMsg && (
+                                                <p
+                                                  className={`text-[10px] leading-snug break-words ${
+                                                    fb?.ok || row.socialcrawl2?.status === 'active'
                                                       ? 'gc-admin-accent-text'
                                                       : 'gc-admin-muted'
                                                   }`}
