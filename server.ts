@@ -8882,7 +8882,7 @@ function injectInitialDataIntoHtml(html: string): string {
     // Mount Vite in middleware mode for seamless development
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, allowedHosts: true },
       appType: 'custom',
     });
     app.use(vite.middlewares);
