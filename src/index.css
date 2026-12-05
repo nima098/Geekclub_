@@ -700,6 +700,11 @@ html.light {
   .gc-profile-stat-card-amber .text-amber-300 {
     color: #b45309 !important;
   }
+
+  .gc-profile-shell .gc-profile-header {
+    background-color: #f5f5f5 !important;
+    border-color: #e2caca !important;
+  }
 }
 
 /* Dark mode custom variant */

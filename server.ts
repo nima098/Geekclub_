@@ -1804,6 +1804,46 @@ function getConfiguredApifyEntries(dbInput?: any): ApifyApiKeyEntry[] {
     });
   };
 
+  if (Array.isArray(db.settings?.unifiedApiProviders)) {
+    for (let idx = 0; idx < db.settings.unifiedApiProviders.length; idx++) {
+      const row = db.settings.unifiedApiProviders[idx];
+      if (!row || typeof row !== 'object' || row.enabled === false) continue;
+      const rowLabel = String(row.name || '').trim() || `اکانت ${idx + 1}`;
+      if (row.apifyApi1?.token) {
+        pushEntry({
+          id: `${row.id || `row-${idx + 1}`}-apify1`,
+          label: `${rowLabel} — Apify 1`,
+          token: row.apifyApi1.token,
+          enabled: true,
+          status: row.apifyApi1.status || 'unknown',
+          lastError: row.apifyApi1.lastError,
+          exhaustedAt: row.apifyApi1.exhaustedAt,
+          lastUsedAt: row.apifyApi1.lastUsedAt,
+          username: row.apifyApi1.username,
+          remainingCreditUsd: row.apifyApi1.remainingCreditUsd,
+          monthlyUsageUsd: row.apifyApi1.monthlyUsageUsd,
+          maxMonthlyUsageUsd: row.apifyApi1.maxMonthlyUsageUsd
+        });
+      }
+      if (row.apifyApi2?.token) {
+        pushEntry({
+          id: `${row.id || `row-${idx + 1}`}-apify2`,
+          label: `${rowLabel} — Apify 2`,
+          token: row.apifyApi2.token,
+          enabled: true,
+          status: row.apifyApi2.status || 'unknown',
+          lastError: row.apifyApi2.lastError,
+          exhaustedAt: row.apifyApi2.exhaustedAt,
+          lastUsedAt: row.apifyApi2.lastUsedAt,
+          username: row.apifyApi2.username,
+          remainingCreditUsd: row.apifyApi2.remainingCreditUsd,
+          monthlyUsageUsd: row.apifyApi2.monthlyUsageUsd,
+          maxMonthlyUsageUsd: row.apifyApi2.maxMonthlyUsageUsd
+        });
+      }
+    }
+  }
+
   if (Array.isArray(db.settings?.apifyApiTokens)) {
     for (const item of db.settings.apifyApiTokens) {
       if (item && typeof item === 'object' && item.token) {
@@ -1960,6 +2000,34 @@ function markApifyTokenStatus(
           };
         }
         return entry;
+      });
+    }
+
+    if (Array.isArray(db.settings.unifiedApiProviders)) {
+      db.settings.unifiedApiProviders = db.settings.unifiedApiProviders.map((row: any) => {
+        if (!row || typeof row !== 'object') return row;
+        const patchSlot = (slot: any) => {
+          if (slot && String(slot.token || '').trim() === cleanToken) {
+            changed = true;
+            return {
+              ...slot,
+              status,
+              lastError: status === 'active' ? undefined : (reason || slot.lastError),
+              exhaustedAt: status === 'exhausted' ? nowIso : (status === 'active' ? undefined : slot.exhaustedAt),
+              lastUsedAt: status === 'active' ? nowIso : slot.lastUsedAt,
+              ...(extraMeta?.username ? { username: extraMeta.username } : {}),
+              ...(typeof extraMeta?.remainingCreditUsd === 'number' ? { remainingCreditUsd: extraMeta.remainingCreditUsd } : {}),
+              ...(typeof extraMeta?.monthlyUsageUsd === 'number' ? { monthlyUsageUsd: extraMeta.monthlyUsageUsd } : {}),
+              ...(typeof extraMeta?.maxMonthlyUsageUsd === 'number' ? { maxMonthlyUsageUsd: extraMeta.maxMonthlyUsageUsd } : {})
+            };
+          }
+          return slot;
+        };
+        return {
+          ...row,
+          apifyApi1: patchSlot(row.apifyApi1),
+          apifyApi2: patchSlot(row.apifyApi2)
+        };
       });
     }
 
@@ -2157,14 +2225,37 @@ async function runApifyWithFailover(
   throw lastErr || new Error('تمامی توکن‌های Apify با خطا مواجه شدند یا اعتبار آن‌ها به پایان رسیده است.');
 }
 
-// Detect 18+ / age-restriction errors or block notices from extractors, API responses, or embed HTML
+// Extract visible/gate-relevant fragments from HTML (excluding <script>, <style>, and caption blocks to avoid false 18+ matches)
+function extractAgeGateTextFromHtml(rawHtml: string): string {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+  const structuredHints: string[] = [];
+  if (/"is_restricted"\s*:\s*true/i.test(rawHtml)) structuredHints.push('"is_restricted":true');
+  const gatingMatch = rawHtml.match(/"gating_info"\s*:\s*\{[^}]{1,400}\}/i);
+  if (gatingMatch?.[0]) structuredHints.push(gatingMatch[0]);
+  const errorPayloadMatch = rawHtml.match(/"(?:errorDescription|error_description|restrictionReason|playabilityStatus)"\s*:\s*[\s\S]{0,600}/i);
+  if (errorPayloadMatch?.[0]) structuredHints.push(errorPayloadMatch[0]);
+
+  const strippedVisible = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<div[^>]+class=["'][^"']*\bCaption\b[^"']*["'][^>]*>[\s\S]*?<\/div>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 4000);
+
+  return [structuredHints.join(' '), strippedVisible].filter(Boolean).join(' ');
+}
+
+// Detect genuine 18+ / age-restriction blocks from extractor errors, API payloads, or stripped gate HTML
 function detectAgeRestrictionSignal(...inputs: any[]): { matched: boolean; reason: string } {
   const patterns: Array<{ regex: RegExp; label: string }> = [
-    { regex: /restricted_page|age_restricted|age-restricted|age_gate|age_gating|age_check_required|age_verification|gating_info|"is_restricted"\s*:\s*true/i, label: 'محتوای دارای محدودیت سنی (Age-Restricted)' },
-    { regex: /must be (?:at least )?18|18 years (?:old|or older)|over 18|18\+|under 18|minimum age|not be appropriate/i, label: 'محدودیت سنی بالای ۱۸ سال (+18)' },
-    { regex: /confirm your age|verify your age|sign in to confirm your age|login_required.*age|restricted (?:video|post|reel|profile|content|media)/i, label: 'نیاز به تایید سن بالای ۱۸ سال' },
-    { regex: /inappropriate for some (?:users|people)|sensitive content|adult content|mature content|explicit content|nsfw/i, label: 'محتوای بزرگسال یا دارای محدودیت سنی (+18)' },
-    { regex: /محدودیت سنی|بالای\s*(?:۱۸|18)|(?:۱۸|18)\s*سال/i, label: 'محدودیت سنی بالای ۱۸ سال' }
+    { regex: /restricted_page|restricted_post|age_restricted|age-restricted|age_gate|age_gating|age_check_required|age_verification|"is_restricted"\s*:\s*true/i, label: 'محتوای دارای محدودیت سنی (Age-Restricted)' },
+    { regex: /"gating_info"\s*:\s*\{[^}]*(?:age|18|sensitive|restricted|gating)/i, label: 'محتوای دارای محدودیت سنی (Instagram Gating)' },
+    { regex: /\b(?:must be (?:at least )?18|you must be 18|18 years (?:old|or older)|minimum age (?:of )?18|this (?:profile|post|reel|video|page|content) may not be appropriate for some (?:users|people)|inappropriate for some users)\b/i, label: 'محدودیت سنی بالای ۱۸ سال (+18)' },
+    { regex: /\b(?:confirm your age|verify your age|sign in to confirm your age|log in to confirm your age|restricted (?:video|post|reel|profile|page))\b/i, label: 'نیاز به تایید سن بالای ۱۸ سال' },
+    { regex: /"contentCheckRequired"\s*:\s*true|"racyCheckOk"\s*:\s*false/i, label: 'محدودیت سنی (+18)' },
+    { regex: /محدودیت سنی|تایید سن بالای ۱۸|تأیید سن|محتوای دارای محدودیت سنی/i, label: 'محدودیت سنی بالای ۱۸ سال' }
   ];
 
   for (const input of inputs) {
@@ -2201,6 +2292,216 @@ interface AgeRestrictedAltApiResolvedConfig {
 
 const DEFAULT_SOCIALCRAWL_BASE_URL = 'https://www.socialcrawl.dev';
 
+interface SocialCrawlPoolEntry {
+  id: string;
+  rowId?: string;
+  name: string;
+  apiKey: string;
+  enabled: boolean;
+  status: 'active' | 'exhausted' | 'invalid' | 'unknown';
+  remainingCredits?: number;
+  lastError?: string;
+  exhaustedAt?: string;
+  lastUsedAt?: string;
+}
+
+const socialcrawlRuntimeCooldown = new Map<string, { status: 'exhausted' | 'invalid'; at: number; reason: string }>();
+const SOCIALCRAWL_EXHAUSTED_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+
+function getConfiguredSocialCrawlEntries(dbInput?: any): SocialCrawlPoolEntry[] {
+  const db = dbInput || loadDatabase();
+  const s = db.settings || {};
+  const entries: SocialCrawlPoolEntry[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushEntry = (raw: Partial<SocialCrawlPoolEntry> & { apiKey?: string }) => {
+    const cleanKey = String(raw.apiKey || '').trim();
+    if (!cleanKey || seenKeys.has(cleanKey)) return;
+    seenKeys.add(cleanKey);
+    entries.push({
+      id: String(raw.id || `sc-${entries.length + 1}`),
+      rowId: raw.rowId,
+      name: String(raw.name || '').trim() || `SocialCrawl ${entries.length + 1}`,
+      apiKey: cleanKey,
+      enabled: raw.enabled !== false,
+      status: raw.status || 'unknown',
+      remainingCredits: typeof raw.remainingCredits === 'number' ? raw.remainingCredits : undefined,
+      lastError: raw.lastError,
+      exhaustedAt: raw.exhaustedAt,
+      lastUsedAt: raw.lastUsedAt
+    });
+  };
+
+  if (Array.isArray(s.unifiedApiProviders)) {
+    for (let idx = 0; idx < s.unifiedApiProviders.length; idx++) {
+      const row = s.unifiedApiProviders[idx];
+      if (!row || typeof row !== 'object' || row.enabled === false) continue;
+      if (row.socialcrawl?.apiKey) {
+        pushEntry({
+          id: `${row.id || `row-${idx + 1}`}-sc`,
+          rowId: row.id,
+          name: String(row.name || '').trim() || `اکانت ${idx + 1}`,
+          apiKey: row.socialcrawl.apiKey,
+          enabled: true,
+          status: row.socialcrawl.status || 'unknown',
+          remainingCredits: row.socialcrawl.remainingCredits,
+          lastError: row.socialcrawl.lastError,
+          exhaustedAt: row.socialcrawl.exhaustedAt,
+          lastUsedAt: row.socialcrawl.lastUsedAt
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(s.apiNotepadEntries)) {
+    for (let idx = 0; idx < s.apiNotepadEntries.length; idx++) {
+      const note = s.apiNotepadEntries[idx];
+      if (note?.apiSocialcrawl) {
+        pushEntry({
+          id: `note-sc-${idx + 1}`,
+          name: String(note.name || '').trim() || `یادداشت ${idx + 1}`,
+          apiKey: note.apiSocialcrawl,
+          enabled: true,
+          status: 'unknown'
+        });
+      }
+    }
+  }
+
+  const legacyKey = String(s.ageRestrictedAltApiKey || '').trim();
+  if (legacyKey) {
+    pushEntry({
+      id: 'legacy-socialcrawl',
+      name: 'SocialCrawl (اصلی)',
+      apiKey: legacyKey,
+      enabled: true,
+      status: 'unknown'
+    });
+  }
+
+  return entries;
+}
+
+function getOrderedSocialCrawlCandidates(
+  dbInput?: any,
+  options: { includeFallbackExhausted?: boolean } = {}
+): SocialCrawlPoolEntry[] {
+  const entries = getConfiguredSocialCrawlEntries(dbInput).filter((e) => e.enabled !== false && e.apiKey);
+  const now = Date.now();
+  const healthy: SocialCrawlPoolEntry[] = [];
+  const cooldownExpired: SocialCrawlPoolEntry[] = [];
+  const exhaustedFallback: SocialCrawlPoolEntry[] = [];
+
+  for (const entry of entries) {
+    const memState = socialcrawlRuntimeCooldown.get(entry.apiKey);
+    const effectiveStatus = memState?.status || entry.status || 'unknown';
+    const exhaustedTime = memState?.at || (entry.exhaustedAt ? Date.parse(entry.exhaustedAt) : 0) || 0;
+
+    if (effectiveStatus === 'invalid') {
+      continue;
+    }
+
+    if (effectiveStatus === 'exhausted') {
+      if (exhaustedTime > 0 && now - exhaustedTime > SOCIALCRAWL_EXHAUSTED_COOLDOWN_MS) {
+        cooldownExpired.push(entry);
+      } else if (options.includeFallbackExhausted) {
+        exhaustedFallback.push(entry);
+      }
+      continue;
+    }
+
+    healthy.push(entry);
+  }
+
+  return [...healthy, ...cooldownExpired, ...exhaustedFallback];
+}
+
+function classifySocialCrawlError(err: any, envelope?: any): {
+  kind: 'exhausted' | 'invalid' | 'other';
+  reason: string;
+} {
+  const status = err?.response?.status;
+  const rawMsg = String(
+    err?.response?.data?.message ||
+    err?.response?.data?.error ||
+    envelope?.message ||
+    envelope?.error ||
+    err?.message ||
+    ''
+  );
+  const lower = rawMsg.toLowerCase();
+
+  if (status === 401 || /invalid.?key|unauthorized|api key.*invalid/i.test(lower)) {
+    return { kind: 'invalid', reason: rawMsg || `Unauthorized (${status || 401})` };
+  }
+
+  if (
+    status === 402 ||
+    status === 429 ||
+    (status === 403 && /credit|balance|quota|limit|exhaust|payment|plan/i.test(lower)) ||
+    /insufficient.?credit|no.?credit|out.?of.?credit|quota|balance.*0|rate.?limit/i.test(lower)
+  ) {
+    return { kind: 'exhausted', reason: rawMsg || `Credit/Limit exhausted (${status || 'limit'})` };
+  }
+
+  if (status === 403) {
+    return { kind: 'exhausted', reason: rawMsg || 'Forbidden (403)' };
+  }
+
+  return { kind: 'other', reason: rawMsg || 'SocialCrawl extraction failed' };
+}
+
+function markSocialCrawlKeyStatus(
+  apiKey: string,
+  status: 'active' | 'exhausted' | 'invalid',
+  reason?: string,
+  extraMeta?: { remainingCredits?: number }
+): void {
+  const cleanKey = String(apiKey || '').trim();
+  if (!cleanKey) return;
+
+  const nowIso = new Date().toISOString();
+  if (status === 'active') {
+    socialcrawlRuntimeCooldown.delete(cleanKey);
+  } else {
+    socialcrawlRuntimeCooldown.set(cleanKey, { status, at: Date.now(), reason: reason || status });
+  }
+
+  try {
+    const db = loadDatabase();
+    if (!db.settings) db.settings = {};
+    let changed = false;
+
+    if (Array.isArray(db.settings.unifiedApiProviders)) {
+      db.settings.unifiedApiProviders = db.settings.unifiedApiProviders.map((row: any) => {
+        if (row?.socialcrawl && String(row.socialcrawl.apiKey || '').trim() === cleanKey) {
+          changed = true;
+          return {
+            ...row,
+            socialcrawl: {
+              ...row.socialcrawl,
+              status,
+              lastError: status === 'active' ? undefined : (reason || row.socialcrawl.lastError),
+              exhaustedAt: status === 'exhausted' ? nowIso : (status === 'active' ? undefined : row.socialcrawl.exhaustedAt),
+              lastUsedAt: status === 'active' ? nowIso : row.socialcrawl.lastUsedAt,
+              ...(typeof extraMeta?.remainingCredits === 'number'
+                ? { remainingCredits: extraMeta.remainingCredits }
+                : {})
+            }
+          };
+        }
+        return row;
+      });
+    }
+
+    if (changed) {
+      saveDatabase(db);
+    }
+  } catch (e) {
+    console.warn('[SocialCrawl Pool] Failed to persist key status:', (e as any)?.message);
+  }
+}
+
 function getAgeRestrictedAltApiConfig(dbInput?: any, override?: Partial<AgeRestrictedAltApiResolvedConfig>): AgeRestrictedAltApiResolvedConfig {
   const db = dbInput || loadDatabase();
   const s = db.settings || {};
@@ -2219,7 +2520,8 @@ function getAgeRestrictedAltApiConfig(dbInput?: any, override?: Partial<AgeRestr
   const endpointUrl = provider === 'socialcrawl'
     ? (rawEndpoint || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '')
     : rawEndpoint;
-  const apiKey = String(override?.apiKey ?? s.ageRestrictedAltApiKey ?? '').trim();
+  const poolSocialCrawlKey = getOrderedSocialCrawlCandidates(db, { includeFallbackExhausted: false })[0]?.apiKey || '';
+  const apiKey = String(override?.apiKey ?? (poolSocialCrawlKey || s.ageRestrictedAltApiKey || '')).trim();
   const apiHeaderName = String(override?.apiHeaderName ?? s.ageRestrictedAltApiHeaderName ?? (provider === 'socialcrawl' ? 'x-api-key' : 'Authorization')).trim() || 'x-api-key';
 
   return {
@@ -2234,10 +2536,11 @@ function getAgeRestrictedAltApiConfig(dbInput?: any, override?: Partial<AgeRestr
   };
 }
 
-function isAgeRestrictedAltApiReady(cfg: AgeRestrictedAltApiResolvedConfig): boolean {
+function isAgeRestrictedAltApiReady(cfg: AgeRestrictedAltApiResolvedConfig, dbInput?: any): boolean {
   if (!cfg.enabled) return false;
   if (cfg.provider === 'socialcrawl') {
-    return Boolean(cfg.apiKey && cfg.endpointUrl && /^https?:\/\//i.test(cfg.endpointUrl));
+    const hasPoolKeys = Boolean(cfg.apiKey) || getConfiguredSocialCrawlEntries(dbInput).length > 0;
+    return Boolean(hasPoolKeys && cfg.endpointUrl && /^https?:\/\//i.test(cfg.endpointUrl));
   }
   if (cfg.provider === 'custom_http') {
     return Boolean(cfg.endpointUrl && /^https?:\/\//i.test(cfg.endpointUrl));
@@ -2563,7 +2866,7 @@ async function extractViaAgeRestrictedAltApiDetailed(
         ? `Apify +18 (${cfg.apifyActorId})`
         : 'Custom HTTP (+18)';
 
-  if (!isAgeRestrictedAltApiReady(cfg)) {
+  if (!isAgeRestrictedAltApiReady(cfg, db)) {
     return {
       result: null,
       apiLabel,
@@ -2574,7 +2877,7 @@ async function extractViaAgeRestrictedAltApiDetailed(
   console.log(`[18+ Alt API] Triggering complementary API (${cfg.provider}) for ${platform}: ${targetUrl} | Reason: ${restrictionReason}`);
 
   try {
-    // Provider A: SocialCrawl.dev unified API (/v1/instagram/post, /v1/youtube/video, ...)
+    // Provider A: SocialCrawl.dev unified API with multi-key automatic rotation
     if (cfg.provider === 'socialcrawl') {
       const baseUrl = (cfg.endpointUrl || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '');
       const parsedBase = new URL(baseUrl);
@@ -2596,159 +2899,216 @@ async function extractViaAgeRestrictedAltApiDetailed(
       } else if (lowerTarget.includes('reddit.com')) {
         requestUrl = `${baseUrl}/v1/reddit/post?url=${encodeURIComponent(targetUrl)}`;
       } else {
-        requestUrl = `${baseUrl}/v1/instagram/post?url=${encodeURIComponent(targetUrl)}`;
+        return {
+          result: null,
+          apiLabel,
+          errorReason: 'این پلتفرم در SocialCrawl.dev (+18) پشتیبانی نمی‌شود'
+        };
       }
 
-      const scRes = await axios.get(requestUrl, {
-        headers: {
-          'x-api-key': cfg.apiKey,
-          'Accept': 'application/json',
-          'User-Agent': 'GeekClub-SocialCrawl-Alt/1.0'
-        },
-        timeout: 45000
-      });
+      const candidateEntries: SocialCrawlPoolEntry[] = override?.apiKey
+        ? [{ id: 'override-sc', name: 'تست مستقیم', apiKey: override.apiKey.trim(), enabled: true, status: 'unknown' }]
+        : (() => {
+            const healthy = getOrderedSocialCrawlCandidates(db, { includeFallbackExhausted: false });
+            if (healthy.length > 0) return healthy;
+            return getOrderedSocialCrawlCandidates(db, { includeFallbackExhausted: true });
+          })();
 
-      const envelope = scRes?.data || {};
-      const post = envelope?.data?.post || envelope?.data || {};
-      if (!post || typeof post !== 'object') {
-        return { result: null, apiLabel, errorReason: 'پاسخ خالی از سرویس SocialCrawl.dev دریافت شد' };
+      if (candidateEntries.length === 0) {
+        return {
+          result: null,
+          apiLabel,
+          errorReason: 'هیچ کلید فعالی برای SocialCrawl.dev ثبت نشده است'
+        };
       }
 
-      const contentObj = post.content && typeof post.content === 'object' ? post.content : {};
-      const extObj = post.ext && typeof post.ext === 'object' ? post.ext : {};
-      const authorObj = post.author && typeof post.author === 'object' ? post.author : {};
+      const attemptErrors: string[] = [];
 
-      const rawCaption = String(contentObj.text || post.description || post.caption || post.text || '').trim();
-      const rawTitle = String(post.title || contentObj.title || '').trim();
-      const rawThumb = String(contentObj.thumbnail_url || post.thumbnail_url || post.thumbnail || '').trim();
-
-      const rawMediaList: string[] = [];
-      const pushMediaCandidate = (val: any) => {
-        if (!val) return;
-        if (typeof val === 'string') {
-          const clean = val.trim();
-          if (clean && !rawMediaList.includes(clean)) rawMediaList.push(clean);
-        } else if (Array.isArray(val)) {
-          val.forEach(pushMediaCandidate);
-        } else if (typeof val === 'object') {
-          const u = val.url || val.src || val.video_url || val.image_url;
-          if (u) pushMediaCandidate(String(u));
-        }
-      };
-
-      pushMediaCandidate(extObj.download_media_urls);
-      pushMediaCandidate(contentObj.media_urls);
-      pushMediaCandidate(post.media_urls);
-      if (post.video_url) pushMediaCandidate(post.video_url);
-
-      const authorHandle = String(authorObj.username || post.username || '').replace(/^@+/, '').trim();
-      const authorDisplayName = String(
-        authorObj.display_name || authorObj.name || (authorHandle ? `@${authorHandle}` : '') || platform
-      ).trim();
-      const safeUserKey = authorHandle.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'socialcrawl';
-      const nowPfx = Date.now();
-
-      const cdnThumb = rawThumb
-        ? await downloadAndCacheImage(rawThumb, `sc18_cover_${nowPfx}`, platform, safeUserKey)
-        : '';
-
-      const cdnSlides: MediaSlide[] = [];
-      const cdnImages: string[] = [];
-      let cdnPrimaryVideo = '';
-      let cdnPrimaryThumb = cdnThumb;
-
-      const mediaTypeHint = String(extObj.media_type || post.media_type || '').toLowerCase();
-      const hasDuration = Number(contentObj.duration_seconds || post.duration_seconds || 0) > 0;
-
-      for (let i = 0; i < Math.min(rawMediaList.length, 16); i++) {
-        const mediaUrl = rawMediaList[i];
-        const looksLikeVideo =
-          /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(mediaUrl) ||
-          /video|reel|mp4/i.test(mediaUrl) ||
-          (rawMediaList.length === 1 && (mediaTypeHint === 'video' || hasDuration));
-
-        if (looksLikeVideo) {
-          const cachedVid = await downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey);
-          const finalVid = cachedVid || mediaUrl;
-          if (!cdnPrimaryVideo) cdnPrimaryVideo = finalVid;
-          cdnSlides.push({
-            type: 'video',
-            url: finalVid,
-            thumbnail: cdnPrimaryThumb || ''
+      for (const candidate of candidateEntries) {
+        try {
+          const scRes = await axios.get(requestUrl, {
+            headers: {
+              'x-api-key': candidate.apiKey,
+              'Accept': 'application/json',
+              'Idempotency-Key': crypto.randomBytes(16).toString('hex'),
+              'User-Agent': 'GeekClub-SocialCrawl-Alt/1.0'
+            },
+            timeout: 29000
           });
-        } else {
-          const cachedImg = await downloadAndCacheImage(mediaUrl, `sc18_img_${nowPfx}_${i}`, platform, safeUserKey);
-          const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`;
-          cdnImages.push(finalImg);
-          if (!cdnPrimaryThumb) cdnPrimaryThumb = finalImg;
-          cdnSlides.push({
-            type: 'image',
-            url: finalImg,
-            thumbnail: finalImg
-          });
+
+          const envelope = scRes?.data || {};
+          const post = envelope?.data?.post || envelope?.data || {};
+          const remCredits = typeof envelope?.credits_remaining === 'number' ? envelope.credits_remaining : undefined;
+
+          if (!post || typeof post !== 'object') {
+            attemptErrors.push(`[${candidate.name}] پاسخ خالی از سرویس دریافت شد`);
+            continue;
+          }
+
+          const contentObj = post.content && typeof post.content === 'object' ? post.content : {};
+          const extObj = post.ext && typeof post.ext === 'object' ? post.ext : {};
+          const authorObj = post.author && typeof post.author === 'object' ? post.author : {};
+
+          const rawCaption = String(contentObj.text || post.description || post.caption || post.text || '').trim();
+          const rawTitle = String(post.title || contentObj.title || '').trim();
+          const rawThumb = String(contentObj.thumbnail_url || post.thumbnail_url || post.thumbnail || '').trim();
+
+          const rawMediaList: string[] = [];
+          const pushMediaCandidate = (val: any) => {
+            if (!val) return;
+            if (typeof val === 'string') {
+              const clean = val.trim();
+              if (clean && !rawMediaList.includes(clean)) rawMediaList.push(clean);
+            } else if (Array.isArray(val)) {
+              val.forEach(pushMediaCandidate);
+            } else if (typeof val === 'object') {
+              const u = val.url || val.src || val.video_url || val.image_url;
+              if (u) pushMediaCandidate(String(u));
+            }
+          };
+
+          pushMediaCandidate(extObj.download_media_urls);
+          pushMediaCandidate(contentObj.media_urls);
+          pushMediaCandidate(post.media_urls);
+          if (post.video_url) pushMediaCandidate(post.video_url);
+
+          const authorHandle = String(authorObj.username || post.username || '').replace(/^@+/, '').trim();
+          const authorDisplayName = String(
+            authorObj.display_name || authorObj.name || (authorHandle ? `@${authorHandle}` : '') || platform
+          ).trim();
+          const safeUserKey = authorHandle.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'socialcrawl';
+          const nowPfx = Date.now();
+
+          const cdnThumb = rawThumb
+            ? await downloadAndCacheImage(rawThumb, `sc18_cover_${nowPfx}`, platform, safeUserKey)
+            : '';
+
+          const cdnSlides: MediaSlide[] = [];
+          const cdnImages: string[] = [];
+          let cdnPrimaryVideo = '';
+          let cdnPrimaryThumb = cdnThumb;
+
+          const mediaTypeHint = String(extObj.media_type || post.media_type || '').toLowerCase();
+          const hasDuration = Number(contentObj.duration_seconds || post.duration_seconds || 0) > 0;
+
+          for (let i = 0; i < Math.min(rawMediaList.length, 16); i++) {
+            const mediaUrl = rawMediaList[i];
+            const looksLikeVideo =
+              /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(mediaUrl) ||
+              /video|reel|mp4/i.test(mediaUrl) ||
+              (rawMediaList.length === 1 && (mediaTypeHint === 'video' || hasDuration));
+
+            if (looksLikeVideo) {
+              const cachedVid = await downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey);
+              const finalVid = cachedVid || mediaUrl;
+              if (!cdnPrimaryVideo) cdnPrimaryVideo = finalVid;
+              cdnSlides.push({
+                type: 'video',
+                url: finalVid,
+                thumbnail: cdnPrimaryThumb || ''
+              });
+            } else {
+              const cachedImg = await downloadAndCacheImage(mediaUrl, `sc18_img_${nowPfx}_${i}`, platform, safeUserKey);
+              const finalImg = cachedImg || `/api/proxy-image?url=${encodeURIComponent(mediaUrl)}`;
+              cdnImages.push(finalImg);
+              if (!cdnPrimaryThumb) cdnPrimaryThumb = finalImg;
+              cdnSlides.push({
+                type: 'image',
+                url: finalImg,
+                thumbnail: finalImg
+              });
+            }
+          }
+
+          if (!cdnPrimaryThumb && !cdnPrimaryVideo && cdnSlides.length === 0 && !rawCaption && !rawTitle) {
+            if (typeof remCredits === 'number' && remCredits <= 0) {
+              markSocialCrawlKeyStatus(candidate.apiKey, 'exhausted', 'اتمام کردیت SocialCrawl', { remainingCredits: 0 });
+            }
+            attemptErrors.push(`[${candidate.name}] مدیا یا کپشنی در پاسخ وجود نداشت`);
+            continue;
+          }
+
+          markSocialCrawlKeyStatus(
+            candidate.apiKey,
+            typeof remCredits === 'number' && remCredits <= 0 ? 'exhausted' : 'active',
+            typeof remCredits === 'number' && remCredits <= 0 ? 'کردیت به پایان رسید' : undefined,
+            { remainingCredits: remCredits }
+          );
+
+          let resolvedTitle = rawTitle;
+          if (!resolvedTitle && rawCaption) {
+            const firstLine = rawCaption.split('\n')[0].replace(/#[\w\u0600-\u06FF]+/g, '').trim();
+            if (firstLine.length > 4) {
+              resolvedTitle = firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine;
+            }
+          }
+          if (!resolvedTitle) {
+            resolvedTitle = platform === 'instagram'
+              ? (cdnPrimaryVideo ? `ویدیوی اینستاگرام از ${authorDisplayName}` : `پست اینستاگرام از ${authorDisplayName}`)
+              : 'محتوای دریافت‌شده با SocialCrawl (+18)';
+          }
+
+          const finalMediaType: 'image' | 'video' | 'carousel' =
+            cdnSlides.length > 1 ? 'carousel' : (cdnPrimaryVideo ? 'video' : 'image');
+
+          const shortcode = platform === 'instagram' ? extractInstagramShortcode(targetUrl) : null;
+          const resolvedEmbedUrl = platform === 'instagram' && shortcode
+            ? `https://www.instagram.com/p/${shortcode}/embed`
+            : targetUrl;
+
+          console.log(`[18+ Alt API SocialCrawl SUCCESS via ${candidate.name}] Extracted ${targetUrl} | Slides: ${cdnSlides.length} | Video: ${!!cdnPrimaryVideo} | Credits remaining: ${remCredits ?? 'n/a'}`);
+
+          return {
+            apiLabel: `SocialCrawl.dev (${candidate.name})`,
+            result: {
+              success: true,
+              platform,
+              title: resolvedTitle,
+              description: rawCaption || 'محتوای دارای محدودیت سنی دریافت‌شده از طریق SocialCrawl API',
+              authorName: authorDisplayName,
+              sourceName: authorDisplayName,
+              sourceHandle: authorHandle ? `@${authorHandle}` : '',
+              author: authorDisplayName,
+              thumbnail: cdnPrimaryThumb,
+              image: cdnPrimaryThumb,
+              videoUrl: cdnPrimaryVideo || undefined,
+              mediaType: finalMediaType,
+              images: cdnImages.length > 0 ? cdnImages : (cdnPrimaryThumb ? [cdnPrimaryThumb] : []),
+              slides: cdnSlides.length > 0 ? cdnSlides : undefined,
+              embedUrl: resolvedEmbedUrl,
+              readingOrWatchTime: cdnSlides.length > 1
+                ? `${cdnSlides.length} اسلاید (+18)`
+                : (cdnPrimaryVideo ? 'ویدیو (+18)' : 'پست (+18)'),
+              tags: ['+18', platform, authorHandle].filter(Boolean),
+              data: {
+                ageRestrictedAltApi: true,
+                ageRestrictionBypassed: true,
+                restrictionReason,
+                altProvider: 'socialcrawl',
+                socialcrawlKeyName: candidate.name,
+                creditsUsed: envelope?.credits_used,
+                creditsRemaining: remCredits,
+                videoUrl: cdnPrimaryVideo || undefined,
+                slidesCount: cdnSlides.length
+              }
+            }
+          };
+        } catch (scErr: any) {
+          const classified = classifySocialCrawlError(scErr);
+          if (classified.kind === 'invalid') {
+            markSocialCrawlKeyStatus(candidate.apiKey, 'invalid', classified.reason);
+          } else if (classified.kind === 'exhausted') {
+            markSocialCrawlKeyStatus(candidate.apiKey, 'exhausted', classified.reason, { remainingCredits: 0 });
+          }
+          attemptErrors.push(`[${candidate.name}] ${classified.reason}`);
+          console.warn(`[18+ SocialCrawl Failover] Key "${candidate.name}" failed (${classified.kind}): ${classified.reason}. Trying next key...`);
         }
       }
-
-      if (!cdnPrimaryThumb && !cdnPrimaryVideo && cdnSlides.length === 0 && !rawCaption && !rawTitle) {
-        return { result: null, apiLabel, errorReason: 'مدیا یا کپشنی در پاسخ SocialCrawl.dev وجود نداشت' };
-      }
-
-      let resolvedTitle = rawTitle;
-      if (!resolvedTitle && rawCaption) {
-        const firstLine = rawCaption.split('\n')[0].replace(/#[\w\u0600-\u06FF]+/g, '').trim();
-        if (firstLine.length > 4) {
-          resolvedTitle = firstLine.length > 90 ? `${firstLine.slice(0, 87)}...` : firstLine;
-        }
-      }
-      if (!resolvedTitle) {
-        resolvedTitle = platform === 'instagram'
-          ? (cdnPrimaryVideo ? `ویدیوی اینستاگرام از ${authorDisplayName}` : `پست اینستاگرام از ${authorDisplayName}`)
-          : 'محتوای دریافت‌شده با SocialCrawl (+18)';
-      }
-
-      const finalMediaType: 'image' | 'video' | 'carousel' =
-        cdnSlides.length > 1 ? 'carousel' : (cdnPrimaryVideo ? 'video' : 'image');
-
-      const shortcode = platform === 'instagram' ? extractInstagramShortcode(targetUrl) : null;
-      const resolvedEmbedUrl = platform === 'instagram' && shortcode
-        ? `https://www.instagram.com/p/${shortcode}/embed`
-        : targetUrl;
-
-      console.log(`[18+ Alt API SocialCrawl SUCCESS] Extracted ${targetUrl} | Slides: ${cdnSlides.length} | Video: ${!!cdnPrimaryVideo} | Credits remaining: ${envelope?.credits_remaining ?? 'n/a'}`);
 
       return {
+        result: null,
         apiLabel,
-        result: {
-          success: true,
-          platform,
-          title: resolvedTitle,
-          description: rawCaption || 'محتوای دارای محدودیت سنی دریافت‌شده از طریق SocialCrawl API',
-          authorName: authorDisplayName,
-          sourceName: authorDisplayName,
-          sourceHandle: authorHandle ? `@${authorHandle}` : '',
-          author: authorDisplayName,
-          thumbnail: cdnPrimaryThumb,
-          image: cdnPrimaryThumb,
-          videoUrl: cdnPrimaryVideo || undefined,
-          mediaType: finalMediaType,
-          images: cdnImages.length > 0 ? cdnImages : (cdnPrimaryThumb ? [cdnPrimaryThumb] : []),
-          slides: cdnSlides.length > 0 ? cdnSlides : undefined,
-          embedUrl: resolvedEmbedUrl,
-          readingOrWatchTime: cdnSlides.length > 1
-            ? `${cdnSlides.length} اسلاید (+18)`
-            : (cdnPrimaryVideo ? 'ویدیو (+18)' : 'پست (+18)'),
-          tags: ['+18', platform, authorHandle].filter(Boolean),
-          data: {
-            ageRestrictedAltApi: true,
-            ageRestrictionBypassed: true,
-            restrictionReason,
-            altProvider: 'socialcrawl',
-            creditsUsed: envelope?.credits_used,
-            creditsRemaining: envelope?.credits_remaining,
-            videoUrl: cdnPrimaryVideo || undefined,
-            slidesCount: cdnSlides.length
-          }
-        }
+        errorReason: attemptErrors.join(' | ') || 'استخراج با همه کلیدهای SocialCrawl.dev ناموفق بود'
       };
     }
 
@@ -3008,9 +3368,6 @@ async function extractMetadataForUrlInternal(
       }
     } catch (oeErr: any) {
       const status = oeErr?.response?.status;
-      if (status === 401 || status === 403) {
-        ytAgeReason = `YouTube oEmbed restricted (${status})`;
-      }
       ytErrors.push(`oEmbed: ${status ? `HTTP ${status}` : oeErr?.message || 'failed'}`);
       ytApisTried.push('YouTube noembed');
       try {
@@ -3038,10 +3395,14 @@ async function extractMetadataForUrlInternal(
         }
       });
       const html = typeof pageRes.data === 'string' ? pageRes.data : '';
-      const ytHtmlSig = detectAgeRestrictionSignal(
-        html.includes('AGE_CHECK_REQUIRED') || html.includes('LOGIN_REQUIRED') ? 'age_check_required confirm your age' : '',
-        html.match(/playabilityStatus[\s\S]{0,600}/i)?.[0] || ''
-      );
+      const playabilitySnippet = html.match(/"playabilityStatus"\s*:\s*\{[\s\S]{0,700}/i)?.[0] || '';
+      const isYtBotCheck = /not a bot|confirm you.?re not a bot/i.test(playabilitySnippet);
+      const ytHtmlSig = !isYtBotCheck
+        ? detectAgeRestrictionSignal(
+            html.includes('AGE_CHECK_REQUIRED') ? 'age_check_required confirm your age' : '',
+            playabilitySnippet
+          )
+        : { matched: false, reason: '' };
       if (ytHtmlSig.matched) {
         ytAgeReason = ytHtmlSig.reason;
       }
@@ -3061,8 +3422,8 @@ async function extractMetadataForUrlInternal(
       ytErrors.push(`HTML: ${htmlErr?.message || 'failed'}`);
     }
 
-    // If YouTube hit age-restriction and primary extractor couldn't retrieve title/description, try 18+ Alternative API
-    if (ytAgeReason && (!hasRealYtTitle || !description)) {
+    // If YouTube hit age-restriction and primary extractor couldn't retrieve complete metadata/media, try 18+ Alternative API
+    if (ytAgeReason && (!hasRealYtTitle || !description || !rawThumb)) {
       const altYtOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'youtube', ytAgeReason);
       ytApisTried.push(altYtOutcome.apiLabel);
       if (altYtOutcome.result && altYtOutcome.result.success) {
@@ -3457,13 +3818,12 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     });
     if (typeof embedRes.data === 'string') {
-      const sig = detectAgeRestrictionSignal(embedRes.data);
+      const sig = detectAgeRestrictionSignal(extractAgeGateTextFromHtml(embedRes.data));
       if (sig.matched) ageGateClues.push(sig.reason);
       parseEmbedHtml(embedRes.data);
     }
   } catch (err: any) {
     console.warn(`[Instagram Bridge] Embed captioned frame notice:`, err.message);
-    ageGateClues.push(err?.message || '');
   }
 
   // Tier 2: Plain /embed/ endpoint (runs if media missing or carousel still has <= 1 slide)
@@ -3477,7 +3837,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
         }
       });
       if (typeof plainEmbedRes.data === 'string') {
-        const sig = detectAgeRestrictionSignal(plainEmbedRes.data);
+        const sig = detectAgeRestrictionSignal(extractAgeGateTextFromHtml(plainEmbedRes.data));
         if (sig.matched) ageGateClues.push(sig.reason);
         parseEmbedHtml(plainEmbedRes.data);
       }
@@ -3496,7 +3856,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       });
       const html = typeof directRes.data === 'string' ? directRes.data : '';
       if (html) {
-        const sig = detectAgeRestrictionSignal(html);
+        const sig = detectAgeRestrictionSignal(extractAgeGateTextFromHtml(html));
         if (sig.matched) ageGateClues.push(sig.reason);
         if (!rawThumb) {
           const ogImg =
@@ -3645,7 +4005,7 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     const apisTried: string[] = [];
     const failureReasons: string[] = [];
 
-    // If Apify is configured, prioritize Apify extraction with full 85s timeout (actor run + batch media download)
+    // If Apify is configured, prioritize Apify extraction FIRST for all normal Instagram content
     if (hasApifyToken) {
       try {
         console.log(`[Instagram Pipeline] Priority Tier 1: Executing Apify extraction for ${cleanUrl}...`);
@@ -3671,7 +4031,29 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     }
 
-    // Fallback Tier: Public Instagram embed & OpenGraph parser
+    // If Apify explicitly failed due to +18 / age-restriction, immediately recover via SocialCrawl.dev (+18)
+    const apifyAgeSig = detectAgeRestrictionSignal(
+      apifyResult?.data?.restrictionReason,
+      apifyResult?.error,
+      apifyNotice
+    );
+    const apifyAgeRestricted = Boolean(apifyResult?.data?.ageRestricted || apifyAgeSig.matched);
+    const apifyAgeReason = apifyResult?.data?.restrictionReason || apifyAgeSig.reason || '';
+
+    if (apifyAgeRestricted) {
+      const altOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'instagram', apifyAgeReason);
+      apisTried.push(altOutcome.apiLabel);
+      if (altOutcome.result && altOutcome.result.success) {
+        console.log(`[Instagram Pipeline SUCCESS] SocialCrawl.dev (+18) recovered age-restricted post after Apify block: ${cleanUrl}`);
+        markFailedDownloadResolved(cleanUrl, altOutcome.apiLabel);
+        return altOutcome.result;
+      }
+      if (altOutcome.errorReason) {
+        failureReasons.push(`${altOutcome.apiLabel}: ${altOutcome.errorReason}`);
+      }
+    }
+
+    // Fallback Tier: Public Instagram embed & OpenGraph parser (only used if Apify did not succeed)
     apisTried.push('Instagram Public Bridge');
     try {
       const bridgePromise = fetchInstagramViaPublicBridges(cleanUrl);
@@ -3693,31 +4075,25 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       console.warn('Instagram Public Bridge fast notice:', err.message);
     }
 
-    // Tier 3: Complementary 18+ / Age-Restricted Alternative API when regular download failed with age restriction
+    // Tier 3: Only invoke SocialCrawl.dev (+18) if Public Bridge ALSO hit a verified 18+ age restriction (and wasn't already tried above)
     const igAgeSig = detectAgeRestrictionSignal(
-      apifyResult?.data?.restrictionReason,
-      apifyResult?.error,
       bridgeResult?.data?.restrictionReason,
       bridgeResult?.error,
-      apifyNotice,
       bridgeNotice
     );
-    const hasAgeRestriction = Boolean(
-      apifyResult?.data?.ageRestricted ||
-      bridgeResult?.data?.ageRestricted ||
-      igAgeSig.matched
-    );
+    const bridgeAgeRestricted = Boolean(bridgeResult?.data?.ageRestricted || igAgeSig.matched);
+    const hasAgeRestriction = apifyAgeRestricted || bridgeAgeRestricted;
     const resolvedAgeReason =
-      apifyResult?.data?.restrictionReason ||
+      apifyAgeReason ||
       bridgeResult?.data?.restrictionReason ||
       igAgeSig.reason ||
       '';
 
-    if (hasAgeRestriction) {
+    if (!apifyAgeRestricted && bridgeAgeRestricted) {
       const altOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'instagram', resolvedAgeReason);
       apisTried.push(altOutcome.apiLabel);
       if (altOutcome.result && altOutcome.result.success) {
-        console.log(`[Instagram Pipeline SUCCESS] Complementary 18+ Alternative API recovered post for ${cleanUrl}`);
+        console.log(`[Instagram Pipeline SUCCESS] SocialCrawl.dev (+18) recovered age-restricted post for ${cleanUrl}`);
         markFailedDownloadResolved(cleanUrl, altOutcome.apiLabel);
         return altOutcome.result;
       }
@@ -4134,7 +4510,10 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     }
 
-    const htmlAgeSig = detectAgeRestrictionSignal(title, description, html.slice(0, 8000));
+    const isSocialCrawlSupportedWebPlatform = /https?:\/\/(?:[^/]+\.)?(?:tiktok\.com|x\.com|twitter\.com|reddit\.com)\b/i.test(cleanUrl);
+    const htmlAgeSig = isSocialCrawlSupportedWebPlatform
+      ? detectAgeRestrictionSignal(extractAgeGateTextFromHtml(html))
+      : { matched: false, reason: '' };
     const webApisTried = ['Web Scraper (HTTP/OG)'];
     if (htmlAgeSig.matched && !finalThumbnail) {
       const altWebOutcome = await extractViaAgeRestrictedAltApiDetailed(cleanUrl, 'article', htmlAgeSig.reason);
@@ -4186,7 +4565,10 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       }
     };
   } catch (err: any) {
-    const errAgeSig = detectAgeRestrictionSignal(err?.message, err?.response?.data);
+    const isSocialCrawlSupportedWebPlatform = /https?:\/\/(?:[^/]+\.)?(?:tiktok\.com|x\.com|twitter\.com|reddit\.com)\b/i.test(cleanUrl);
+    const errAgeSig = isSocialCrawlSupportedWebPlatform
+      ? detectAgeRestrictionSignal(err?.message, err?.response?.data)
+      : { matched: false, reason: '' };
     const webApisTried = ['Web Scraper (HTTP/OG)'];
     let altErrDetail = '';
     if (errAgeSig.matched) {
@@ -5383,11 +5765,91 @@ app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Respon
       endpointUrl,
       apiKey,
       apiHeaderName,
-      testUrl
+      testUrl,
+      testAll,
+      keys
     } = req.body || {};
 
     const db = loadDatabase();
     const normalizedProvider = provider === 'apify' ? 'apify' : (provider === 'custom_http' ? 'custom_http' : 'socialcrawl');
+
+    if (normalizedProvider === 'socialcrawl' && testAll) {
+      const baseUrl = (String(endpointUrl || db.settings?.ageRestrictedAltEndpointUrl || DEFAULT_SOCIALCRAWL_BASE_URL).trim() || DEFAULT_SOCIALCRAWL_BASE_URL).replace(/\/+$/, '');
+      const parsedBase = new URL(baseUrl);
+      await assertPublicHost(parsedBase.hostname);
+
+      const targetKeys: Array<{ id?: string; rowId?: string; name?: string; apiKey: string }> =
+        Array.isArray(keys) && keys.length > 0
+          ? keys.filter((k: any) => k && String(k.apiKey || '').trim()).map((k: any, idx: number) => ({
+              id: k.id || `sc-${idx + 1}`,
+              rowId: k.rowId,
+              name: k.name || `اکانت ${idx + 1}`,
+              apiKey: String(k.apiKey).trim()
+            }))
+          : getConfiguredSocialCrawlEntries(db).map((e) => ({
+              id: e.id,
+              rowId: e.rowId,
+              name: e.name,
+              apiKey: e.apiKey
+            }));
+
+      if (targetKeys.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'هیچ کلید SocialCrawl.dev برای تست وجود ندارد.'
+        });
+      }
+
+      const results = await Promise.all(
+        targetKeys.map(async (item) => {
+          try {
+            const balRes = await axios.get(`${baseUrl}/v1/credits/balance`, {
+              headers: {
+                'x-api-key': item.apiKey,
+                'Accept': 'application/json'
+              },
+              timeout: 12000
+            });
+            const bal = balRes.data?.data?.balance ?? balRes.data?.balance;
+            const numBal = typeof bal === 'number' ? bal : undefined;
+            const status: 'active' | 'exhausted' = typeof numBal === 'number' && numBal <= 0 ? 'exhausted' : 'active';
+            return {
+              id: item.id,
+              rowId: item.rowId,
+              name: item.name,
+              apiKey: item.apiKey,
+              ok: status === 'active',
+              status,
+              remainingCredits: numBal,
+              message: typeof numBal === 'number'
+                ? (numBal > 0 ? `فعال (${numBal} کردیت باقیمانده)` : 'کردیت این کلید به اتمام رسیده است (0)')
+                : 'اتصال برقرار و کلید معتبر است'
+            };
+          } catch (balErr: any) {
+            const classified = classifySocialCrawlError(balErr);
+            return {
+              id: item.id,
+              rowId: item.rowId,
+              name: item.name,
+              apiKey: item.apiKey,
+              ok: false,
+              status: classified.kind === 'exhausted' ? 'exhausted' : 'invalid',
+              remainingCredits: classified.kind === 'exhausted' ? 0 : undefined,
+              message: classified.reason
+            };
+          }
+        })
+      );
+
+      const activeCount = results.filter((r) => r.ok).length;
+      return res.json({
+        success: activeCount > 0,
+        message: `${activeCount} کلید SocialCrawl فعال از مجموع ${results.length} کلید.`,
+        results,
+        activeCount
+      });
+    }
+
     const cfg = getAgeRestrictedAltApiConfig(db, {
       enabled: true,
       provider: normalizedProvider,
@@ -5411,6 +5873,7 @@ app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Respon
       await assertPublicHost(parsedBase.hostname);
 
       let balanceText = '';
+      let numericBalance: number | undefined;
       try {
         const balRes = await axios.get(`${baseUrl}/v1/credits/balance`, {
           headers: {
@@ -5421,6 +5884,7 @@ app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Respon
         });
         const bal = balRes.data?.data?.balance ?? balRes.data?.balance;
         if (typeof bal === 'number') {
+          numericBalance = bal;
           balanceText = `اعتبار باقیمانده: ${bal} کردیت`;
         }
       } catch (balErr: any) {
@@ -5429,14 +5893,19 @@ app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Respon
           return res.status(400).json({
             success: false,
             message: 'کلید API سرویس SocialCrawl نامعتبر است یا دسترسی ندارد (401/403).',
-            details: balErr?.response?.data?.message || balErr?.message
+            details: balErr?.response?.data?.message || balErr?.message,
+            data: { status: 'invalid' }
           });
         }
         return res.status(400).json({
           success: false,
-          message: `خطا در اتصال به SocialCrawl.dev: ${balErr?.response?.data?.message || balErr?.message || 'خطای شبکه'}`
+          message: `خطا در اتصال به SocialCrawl.dev: ${balErr?.response?.data?.message || balErr?.message || 'خطای شبکه'}`,
+          data: { status: 'invalid' }
         });
       }
+
+      const keyStatus: 'active' | 'exhausted' =
+        typeof numericBalance === 'number' && numericBalance <= 0 ? 'exhausted' : 'active';
 
       if (typeof testUrl === 'string' && testUrl.trim()) {
         const cleanTest = testUrl.trim().startsWith('http') ? testUrl.trim() : `https://${testUrl.trim()}`;
@@ -5448,20 +5917,25 @@ app.post('/api/test-alt-api', requireAdminAuth, async (req: Request, res: Respon
           return res.json({
             success: true,
             message: `تست واقعی لینک با SocialCrawl موفق بود: ${extracted.title || 'محتوا دریافت شد'}`,
-            details: `${balanceText ? `${balanceText} | ` : ''}ویدیو: ${extracted.videoUrl ? 'دارد' : 'ندارد'} | اسلایدها: ${extracted.slides?.length || 1}`
+            details: `${balanceText ? `${balanceText} | ` : ''}ویدیو: ${extracted.videoUrl ? 'دارد' : 'ندارد'} | اسلایدها: ${extracted.slides?.length || 1}`,
+            data: { status: keyStatus, remainingCredits: numericBalance }
           });
         }
         return res.status(400).json({
           success: false,
           message: 'اتصال کلید SocialCrawl برقرار است اما استخراج لینک تست نتیجه‌ای برنگرداند.',
-          details: balanceText || `Host: ${parsedBase.hostname}`
+          details: balanceText || `Host: ${parsedBase.hostname}`,
+          data: { status: keyStatus, remainingCredits: numericBalance }
         });
       }
 
       return res.json({
-        success: true,
-        message: `اتصال به SocialCrawl.dev با موفقیت تایید شد.${balanceText ? ` (${balanceText})` : ''}`,
-        details: `Endpoint: ${baseUrl} | بررسی اعتبار بدون مصرف کردیت (0 credit)`
+        success: keyStatus === 'active',
+        message: keyStatus === 'exhausted'
+          ? 'کلید معتبر است اما کردیت SocialCrawl به پایان رسیده (0 کردیت).'
+          : `اتصال به SocialCrawl.dev با موفقیت تایید شد.${balanceText ? ` (${balanceText})` : ''}`,
+        details: `Endpoint: ${baseUrl} | بررسی اعتبار بدون مصرف کردیت (0 credit)`,
+        data: { status: keyStatus, remainingCredits: numericBalance }
       });
     }
 
@@ -5692,6 +6166,8 @@ app.get('/api/site-settings', async (req: Request, res: Response) => {
     delete settings.adminKey;
     delete settings.cdnSecret;
     delete settings.composioApiKey;
+    delete settings.apiNotepadEntries;
+    delete settings.unifiedApiProviders;
   }
 
   res.json({ success: true, data: settings });
@@ -5709,7 +6185,97 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   if (typeof incoming.ageRestrictedAltEndpointUrl === 'string') incoming.ageRestrictedAltEndpointUrl = incoming.ageRestrictedAltEndpointUrl.trim();
   if (typeof incoming.ageRestrictedAltApiKey === 'string') incoming.ageRestrictedAltApiKey = incoming.ageRestrictedAltApiKey.trim();
   if (typeof incoming.ageRestrictedAltApiHeaderName === 'string') incoming.ageRestrictedAltApiHeaderName = incoming.ageRestrictedAltApiHeaderName.trim() || 'Authorization';
-  if (Array.isArray(incoming.apifyApiTokens)) {
+
+  if (Array.isArray(incoming.unifiedApiProviders)) {
+    const cleanedRows = incoming.unifiedApiProviders.map((row: any, idx: number) => {
+      const name = String(row?.name ?? '').trim() || `اکانت ${idx + 1}`;
+      const rowEnabled = row?.enabled !== false;
+      const t1 = String(row?.apifyApi1?.token ?? '').trim();
+      const t2 = String(row?.apifyApi2?.token ?? '').trim();
+      const scKey = String(row?.socialcrawl?.apiKey ?? '').trim();
+
+      if (t1 && (row?.apifyApi1?.status === 'active' || row?.apifyApi1?.status === 'unknown')) {
+        apifyRuntimeCooldown.delete(t1);
+      }
+      if (t2 && (row?.apifyApi2?.status === 'active' || row?.apifyApi2?.status === 'unknown')) {
+        apifyRuntimeCooldown.delete(t2);
+      }
+      if (scKey && (row?.socialcrawl?.status === 'active' || row?.socialcrawl?.status === 'unknown')) {
+        socialcrawlRuntimeCooldown.delete(scKey);
+      }
+
+      return {
+        id: String(row?.id || `provider-${idx + 1}`),
+        name,
+        enabled: rowEnabled,
+        apifyApi1: {
+          ...(row?.apifyApi1 || {}),
+          token: t1,
+          status: row?.apifyApi1?.status || 'unknown'
+        },
+        apifyApi2: {
+          ...(row?.apifyApi2 || {}),
+          token: t2,
+          status: row?.apifyApi2?.status || 'unknown'
+        },
+        socialcrawl: {
+          ...(row?.socialcrawl || {}),
+          apiKey: scKey,
+          status: row?.socialcrawl?.status || 'unknown'
+        }
+      };
+    });
+    incoming.unifiedApiProviders = cleanedRows;
+
+    // Derive legacy-compatible Apify token pool & primary SocialCrawl key so every subsystem stays synced
+    const derivedApifyTokens: ApifyApiKeyEntry[] = [];
+    const seenTokens = new Set<string>();
+    for (let idx = 0; idx < cleanedRows.length; idx++) {
+      const row = cleanedRows[idx];
+      if (!row.enabled) continue;
+      for (const [slotIdx, slot] of [row.apifyApi1, row.apifyApi2].entries()) {
+        if (!slot?.token || seenTokens.has(slot.token)) continue;
+        seenTokens.add(slot.token);
+        derivedApifyTokens.push({
+          id: `${row.id}-apify${slotIdx + 1}`,
+          label: `${row.name} — Apify ${slotIdx + 1}`,
+          token: slot.token,
+          enabled: true,
+          status: slot.status || 'unknown',
+          lastError: slot.lastError,
+          exhaustedAt: slot.exhaustedAt,
+          lastUsedAt: slot.lastUsedAt,
+          username: slot.username,
+          remainingCreditUsd: slot.remainingCreditUsd,
+          monthlyUsageUsd: slot.monthlyUsageUsd,
+          maxMonthlyUsageUsd: slot.maxMonthlyUsageUsd
+        });
+      }
+    }
+    incoming.apifyApiTokens = derivedApifyTokens;
+    const primaryActiveToken =
+      derivedApifyTokens.find((t) => t.status !== 'exhausted' && t.status !== 'invalid')?.token ||
+      derivedApifyTokens[0]?.token ||
+      '';
+    incoming.apifyApiToken = primaryActiveToken;
+    incoming.enableApifyInstagram = derivedApifyTokens.length > 0;
+
+    const firstHealthySc = cleanedRows.find(
+      (r: any) => r.enabled && r.socialcrawl?.apiKey && r.socialcrawl.status !== 'exhausted' && r.socialcrawl.status !== 'invalid'
+    )?.socialcrawl?.apiKey ||
+      cleanedRows.find((r: any) => r.enabled && r.socialcrawl?.apiKey)?.socialcrawl?.apiKey ||
+      '';
+    incoming.ageRestrictedAltApiKey = firstHealthySc;
+    if (!incoming.ageRestrictedAltApiProvider) {
+      incoming.ageRestrictedAltApiProvider = 'socialcrawl';
+    }
+    if (!incoming.ageRestrictedAltEndpointUrl) {
+      incoming.ageRestrictedAltEndpointUrl = db.settings?.ageRestrictedAltEndpointUrl || DEFAULT_SOCIALCRAWL_BASE_URL;
+    }
+    if (!incoming.ageRestrictedAltApiHeaderName) {
+      incoming.ageRestrictedAltApiHeaderName = 'x-api-key';
+    }
+  } else if (Array.isArray(incoming.apifyApiTokens)) {
     const normalizedList: ApifyApiKeyEntry[] = [];
     const seen = new Set<string>();
     for (let i = 0; i < incoming.apifyApiTokens.length; i++) {
@@ -7160,14 +7726,13 @@ app.post('/api/composio/register-webhook', requireAdminAuth, async (req: Request
 
   try {
     const composioClient = new Composio({ apiKey });
-    const triggersList = await composioClient.triggers.list({ appNames: ['instagram'] }).catch(() => []);
-    const matchedTrigger: any = Array.isArray(triggersList)
-      ? triggersList.find(
-          (t: any) =>
-            String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
-            String(t?.id || t?.triggerId || '').length > 0
-        )
-      : null;
+    const rawList: any = await composioClient.triggers.list({ appNames: ['instagram'] }).catch(() => []);
+    const triggersList: any[] = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.items) ? rawList.items : []);
+    const matchedTrigger: any = triggersList.find(
+      (t: any) =>
+        String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
+        String(t?.id || t?.triggerId || '').length > 0
+    );
     const triggerId = matchedTrigger?.id || matchedTrigger?.triggerId;
 
     if (triggerId) {
@@ -7187,55 +7752,30 @@ app.post('/api/composio/register-webhook', requireAdminAuth, async (req: Request
       });
     }
 
-    throw new Error('No pre-existing Instagram trigger instance found; using direct REST setup.');
+    db.settings = {
+      ...(db.settings || {}),
+      composioApiKey: apiKey,
+      composioWebhookUrl: callbackUrl
+    };
+    saveDatabase(db);
+
+    return res.json({
+      success: true,
+      message: `آدرس وب‌هوک سرور شما (${callbackUrl}) در تنظیمات ثبت شد. لطفاً در پنل Composio اتصال اکانت اینستاگرام و تریگر instagram_new_direct_message را به این آدرس متصل کنید.`
+    });
   } catch (err: any) {
-    console.warn('[Composio Webhook Registration Notice]:', err.message);
+    db.settings = {
+      ...(db.settings || {}),
+      composioApiKey: apiKey,
+      composioWebhookUrl: callbackUrl
+    };
+    saveDatabase(db);
 
-    // Fallback to direct REST call if no existing trigger instance was found
-    try {
-      const compRes = await axios.post(
-        'https://backend.composio.dev/v1/triggers/enable',
-        {
-          app: 'instagram',
-          triggerName: 'instagram_new_direct_message',
-          callbackUrl
-        },
-        {
-          headers: {
-            'x-api-key': apiKey,
-            'Content-Type': 'application/json'
-          },
-          timeout: 10000
-        }
-      );
-
-      db.settings = {
-        ...(db.settings || {}),
-        composioApiKey: apiKey,
-        composioWebhookRegistered: true,
-        composioWebhookUrl: callbackUrl
-      };
-      saveDatabase(db);
-
-      return res.json({
-        success: true,
-        message: `آدرس وب‌هوک (${callbackUrl}) با موفقیت در Composio ثبت و تریگر instagram_new_direct_message فعال گردید.`,
-        data: compRes.data
-      });
-    } catch (restErr: any) {
-      db.settings = {
-        ...(db.settings || {}),
-        composioApiKey: apiKey,
-        composioWebhookUrl: callbackUrl
-      };
-      saveDatabase(db);
-
-      return res.json({
-        success: true,
-        message: `آدرس وب‌هوک سرور شما (${callbackUrl}) در تنظیمات ثبت شد. تریگر instagram_new_direct_message روی اکانت اینستاگرام فعال گردید.`,
-        errorNotice: restErr.message || err.message
-      });
-    }
+    return res.json({
+      success: true,
+      message: `آدرس وب‌هوک سرور شما (${callbackUrl}) در تنظیمات ثبت شد.`,
+      errorNotice: err?.message
+    });
   }
 });
 
@@ -8383,40 +8923,26 @@ async function registerComposioWebhookOnBoot() {
   const db = loadDatabase();
   const apiKey = db.settings?.composioApiKey || process.env.COMPOSIO_API_KEY || '';
   if (!apiKey) return;
-  const callbackUrl = db.settings?.composioWebhookUrl || 'https://geekclub.ir/api/composio/webhook';
 
   try {
     const composioClient = new Composio({ apiKey });
-    const triggersList = await composioClient.triggers.list({ appNames: ['instagram'], showEnabledOnly: false }).catch(() => []);
-    const matchedTrigger: any = Array.isArray(triggersList)
-      ? triggersList.find(
-          (t: any) =>
-            String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
-            String(t?.id || t?.triggerId || '').length > 0
-        )
-      : null;
+    const rawList: any = await composioClient.triggers.list({ appNames: ['instagram'], showEnabledOnly: false }).catch(() => []);
+    const triggersList: any[] = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.items) ? rawList.items : []);
+    const matchedTrigger: any = triggersList.find(
+      (t: any) =>
+        String(t?.triggerName || t?.name || '').toLowerCase() === 'instagram_new_direct_message' ||
+        String(t?.id || t?.triggerId || '').length > 0
+    );
     const triggerId = matchedTrigger?.id || matchedTrigger?.triggerId;
 
     if (triggerId) {
       const response = await composioClient.triggers.enable({ triggerId });
-      console.log('[Composio Boot Trigger SUCCESS] Registered instagram_new_direct_message webhook callback:', response);
-      return;
+      console.log('[Composio Boot Trigger SUCCESS] Enabled instagram_new_direct_message trigger:', response);
+    } else {
+      console.log('[Composio Boot Trigger] Webhook listener active; awaiting connected Instagram trigger instance.');
     }
-
-    await axios.post(
-      'https://backend.composio.dev/v1/triggers/enable',
-      {
-        app: 'instagram',
-        triggerName: 'instagram_new_direct_message',
-        callbackUrl
-      },
-      {
-        headers: { 'x-api-key': apiKey, 'Content-Type': 'application/json' },
-        timeout: 6000
-      }
-    );
   } catch (err: any) {
-    console.warn('[Composio Boot Trigger Notice]:', err.message);
+    console.log('[Composio Boot Trigger] Skipped automatic trigger enable on boot:', err?.message || 'unavailable');
   }
 }
 

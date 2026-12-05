@@ -18,12 +18,17 @@ import {
   ToggleLeft,
   ToggleRight,
   AlertTriangle,
-  Copy
+  Copy,
+  Layers,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import {
   SiteAdminSettings,
   TypographyAndStyleSettings,
   DEFAULT_TYPOGRAPHY_SETTINGS,
+  DEFAULT_CUSTOM_COMPONENTS,
+  ComponentCustomStyleEntry,
   PERSIAN_FONT_OPTIONS,
   MONO_FONT_OPTIONS,
   PersianFontFamilyId,
@@ -53,7 +58,8 @@ type EditorSectionId =
   | 'cards'
   | 'buttons'
   | 'modals'
-  | 'layout_other';
+  | 'layout_other'
+  | 'custom_components';
 
 const ACCENT_SWATCHES = [
   { label: 'آبی دیلی مدرن (پیش‌فرض)', hex: '#0077d9' },
@@ -111,6 +117,78 @@ const RangeRow: React.FC<RangeRowProps> = ({
   </div>
 );
 
+interface ColorPairRowProps {
+  idPrefix: string;
+  title: string;
+  subtitle?: string;
+  darkValue: string;
+  lightValue: string;
+  onChangeDark: (val: string) => void;
+  onChangeLight: (val: string) => void;
+}
+
+const ColorPairRow: React.FC<ColorPairRowProps> = ({
+  idPrefix,
+  title,
+  subtitle,
+  darkValue,
+  lightValue,
+  onChangeDark,
+  onChangeLight
+}) => {
+  const safeHex = (v: string, fb: string) => (/^#[0-9a-fA-F]{6}$/.test((v || '').trim()) ? v.trim() : fb);
+  return (
+    <div className="gc-admin-inset p-3.5 rounded-xl space-y-2.5">
+      <div>
+        <span className="text-xs font-bold gc-admin-text block">{title}</span>
+        {subtitle && <span className="text-[11px] gc-admin-muted">{subtitle}</span>}
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <label htmlFor={`${idPrefix}-dark`} className="text-[11px] font-bold gc-admin-muted block">
+            حالت تاریک (Dark):
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id={`${idPrefix}-dark`}
+              type="color"
+              value={safeHex(darkValue, '#1c1f26')}
+              onChange={(e) => onChangeDark(e.target.value)}
+              className="w-9 h-8 rounded-lg border gc-admin-divider cursor-pointer p-0.5 shrink-0"
+            />
+            <input
+              type="text"
+              value={darkValue}
+              onChange={(e) => onChangeDark(e.target.value)}
+              className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono dir-ltr text-left"
+            />
+          </div>
+        </div>
+        <div className="space-y-1">
+          <label htmlFor={`${idPrefix}-light`} className="text-[11px] font-bold gc-admin-muted block">
+            حالت روشن (Light):
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id={`${idPrefix}-light`}
+              type="color"
+              value={safeHex(lightValue, '#ffffff')}
+              onChange={(e) => onChangeLight(e.target.value)}
+              className="w-9 h-8 rounded-lg border gc-admin-divider cursor-pointer p-0.5 shrink-0"
+            />
+            <input
+              type="text"
+              value={lightValue}
+              onChange={(e) => onChangeLight(e.target.value)}
+              className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono dir-ltr text-left"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
   siteSettings,
   onUpdateSiteSettings
@@ -128,6 +206,9 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
   const [saveMessage, setSaveMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [showCssExport, setShowCssExport] = useState(false);
   const [cssCopied, setCssCopied] = useState(false);
+  const [newCompName, setNewCompName] = useState('');
+  const [newCompSelector, setNewCompSelector] = useState('');
+  const [newCompDesc, setNewCompDesc] = useState('');
 
   const savedRef = React.useRef(savedNormalized);
   useEffect(() => {
@@ -196,6 +277,63 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
           ...prev.components[comp],
           [key]: value
         }
+      }
+    }));
+  };
+
+  const updateCustomComponent = (id: string, patch: Partial<ComponentCustomStyleEntry>) => {
+    setDraft((prev) => ({
+      ...prev,
+      components: {
+        ...prev.components,
+        customComponents: (prev.components.customComponents || []).map((item) =>
+          item.id === id ? { ...item, ...patch } : item
+        )
+      }
+    }));
+  };
+
+  const handleAddCustomComponent = () => {
+    const cleanName = newCompName.trim();
+    const cleanSelector = newCompSelector.trim();
+    if (!cleanName || !cleanSelector) return;
+
+    const newEntry: ComponentCustomStyleEntry = {
+      id: `custom-${Date.now()}`,
+      name: cleanName,
+      selector: cleanSelector,
+      description: newCompDesc.trim() || undefined,
+      enabled: true,
+      bgDark: '#1c1f26',
+      bgLight: '#ffffff',
+      textDark: '#f8fafc',
+      textLight: '#0f172a',
+      borderDark: '#2d323c',
+      borderLight: '#e2e8f0',
+      radiusPx: 16,
+      fontSizePx: 13,
+      fontWeight: 500,
+      paddingPx: 16
+    };
+
+    setDraft((prev) => ({
+      ...prev,
+      components: {
+        ...prev.components,
+        customComponents: [...(prev.components.customComponents || []), newEntry]
+      }
+    }));
+    setNewCompName('');
+    setNewCompSelector('');
+    setNewCompDesc('');
+  };
+
+  const handleRemoveCustomComponent = (id: string) => {
+    setDraft((prev) => ({
+      ...prev,
+      components: {
+        ...prev.components,
+        customComponents: (prev.components.customComponents || []).filter((item) => item.id !== id)
       }
     }));
   };
@@ -270,15 +408,23 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
     { id: 'cards', label: 'کارت‌های محتوا', icon: <CreditCard className="w-3.5 h-3.5" /> },
     { id: 'buttons', label: 'دکمه‌ها و برچسب‌ها', icon: <MousePointerClick className="w-3.5 h-3.5" /> },
     { id: 'modals', label: 'مودال‌ها و مقاله', icon: <BookOpen className="w-3.5 h-3.5" /> },
-    { id: 'layout_other', label: 'پروفایل، فوتر و ادمین', icon: <UserCheck className="w-3.5 h-3.5" /> }
+    { id: 'layout_other', label: 'پروفایل، فوتر و ادمین', icon: <UserCheck className="w-3.5 h-3.5" /> },
+    { id: 'custom_components', label: 'کامپوننت‌های جدید و سفارشی', icon: <Layers className="w-3.5 h-3.5" /> }
   ];
 
   // Preview palette colors matching Daily Modern Dark / Light
   const pv = previewMode === 'light'
     ? {
         bg: '#ffffff',
+        headerBg: draft.components.header.backgroundColorLight || '#ffffff',
+        headerBorder: draft.components.header.borderColorLight || '#e2e8f0',
+        footerBg: draft.components.footer.backgroundColorLight || '#ffffff',
         sidebar: draft.components.sidebar.backgroundColorLight || '#f5f8fc',
-        card: '#f5f8fc',
+        sidebarBorder: draft.components.sidebar.borderColorLight || '#e2e8f0',
+        sidebarHeaderBox: draft.components.sidebar.headerBoxBgLight || '#f8f5f5',
+        card: draft.components.cards.backgroundColorLight || '#f5f8fc',
+        cardBorder: draft.components.cards.borderColorLight || '#e2e8f0',
+        cardTitle: draft.components.cards.titleColorLight || '#0e1217',
         inset: '#ffffff',
         border: '#e2e8f0',
         text: '#0e1217',
@@ -286,8 +432,15 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
       }
     : {
         bg: '#0e1217',
+        headerBg: draft.components.header.backgroundColorDark || '#15181e',
+        headerBorder: draft.components.header.borderColorDark || '#2d323c',
+        footerBg: draft.components.footer.backgroundColorDark || '#15181e',
         sidebar: draft.components.sidebar.backgroundColorDark || '#1c1f26',
-        card: '#1c1f26',
+        sidebarBorder: draft.components.sidebar.borderColorDark || '#2d323c',
+        sidebarHeaderBox: draft.components.sidebar.headerBoxBgDark || 'transparent',
+        card: draft.components.cards.backgroundColorDark || '#1c1f26',
+        cardBorder: draft.components.cards.borderColorDark || '#2d323c',
+        cardTitle: draft.components.cards.titleColorDark || '#ffffff',
         inset: '#15181e',
         border: '#2d323c',
         text: '#ffffff',
@@ -471,76 +624,14 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                 </p>
               </div>
 
-              {/* Body Font Picker */}
-              <div className="space-y-2">
-                <label className="text-xs font-bold gc-admin-text block">فونت اصلی متون و رابط کاربری:</label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {PERSIAN_FONT_OPTIONS.map((font) => {
-                    const selected = draft.globalTypography.fontFamily === font.id;
-                    return (
-                      <button
-                        key={font.id}
-                        type="button"
-                        onClick={() => updateGlobal('fontFamily', font.id as PersianFontFamilyId)}
-                        className={`p-3 rounded-xl text-right transition cursor-pointer flex flex-col gap-1 border ${
-                          selected ? 'gc-admin-card-highlight' : 'gc-admin-inset'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold gc-admin-text">{font.label}</span>
-                          {selected && (
-                            <span className="gc-admin-badge-accent px-1.5 py-0.5 rounded text-[10px]">انتخاب‌شده</span>
-                          )}
-                        </div>
-                        <span className="text-[11px] gc-admin-muted">{font.description}</span>
-                        <span
-                          className="text-xs gc-admin-text pt-1 border-t gc-admin-divider mt-1"
-                          style={{ fontFamily: font.cssFamily }}
-                        >
-                          نمونه متن فارسی گیک‌کلاب ۱۴۰۴ — GeekClub
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Heading Font & Mono Font */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="gc-admin-inset p-3.5 rounded-xl space-y-1.5">
-                  <label htmlFor="select-heading-font" className="text-xs font-bold gc-admin-text block">
-                    فونت تیترها و سرتیتر کارت‌ها:
-                  </label>
-                  <select
-                    id="select-heading-font"
-                    value={draft.globalTypography.headingFontFamily}
-                    onChange={(e) => updateGlobal('headingFontFamily', e.target.value as PersianFontFamilyId)}
-                    className="gc-admin-input w-full border rounded-xl px-3 py-2 text-xs outline-none"
-                  >
-                    {PERSIAN_FONT_OPTIONS.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {f.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="gc-admin-inset p-3.5 rounded-xl space-y-1.5">
-                  <label htmlFor="select-mono-font" className="text-xs font-bold gc-admin-text block">
-                    فونت اعداد، آیدی‌ها و کدها (Monospace):
-                  </label>
-                  <select
-                    id="select-mono-font"
-                    value={draft.globalTypography.monoFontFamily}
-                    onChange={(e) => updateGlobal('monoFontFamily', e.target.value as MonoFontFamilyId)}
-                    className="gc-admin-input w-full border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                  >
-                    {MONO_FONT_OPTIONS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
+              {/* Fixed Vazirmatn Font Notice */}
+              <div className="gc-admin-inset p-4 rounded-xl flex items-center gap-3">
+                <Type className="w-5 h-5 gc-admin-accent-text shrink-0" />
+                <div>
+                  <span className="text-xs font-bold gc-admin-text block">فونت رسمی سایت: وزیر (Vazirmatn)</span>
+                  <span className="text-[11px] gc-admin-muted">
+                    فونت سایت روی فونت استاندارد وزیر قفل شده و به صورت بهینه و پرسرعت از فایل‌های داخلی و محلی سایت بارگذاری می‌شود.
+                  </span>
                 </div>
               </div>
 
@@ -918,6 +1009,25 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                   </button>
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <ColorPairRow
+                  idPrefix="header-bg"
+                  title="رنگ پس‌زمینه هدر سایت"
+                  darkValue={draft.components.header.backgroundColorDark || '#15181e'}
+                  lightValue={draft.components.header.backgroundColorLight || '#ffffff'}
+                  onChangeDark={(v) => updateComponent('header', 'backgroundColorDark', v)}
+                  onChangeLight={(v) => updateComponent('header', 'backgroundColorLight', v)}
+                />
+                <ColorPairRow
+                  idPrefix="header-border"
+                  title="رنگ خط حاشیه پایین هدر"
+                  darkValue={draft.components.header.borderColorDark || '#2d323c'}
+                  lightValue={draft.components.header.borderColorLight || '#e2e8f0'}
+                  onChangeDark={(v) => updateComponent('header', 'borderColorDark', v)}
+                  onChangeLight={(v) => updateComponent('header', 'borderColorLight', v)}
+                />
+              </div>
             </div>
           )}
 
@@ -1072,6 +1182,90 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                     </div>
                   </div>
                 </div>
+              </div>
+
+              <ColorPairRow
+                idPrefix="sidebar-border"
+                title="رنگ حاشیه کادر سایدبار"
+                darkValue={draft.components.sidebar.borderColorDark || '#2d323c'}
+                lightValue={draft.components.sidebar.borderColorLight || '#e2e8f0'}
+                onChangeDark={(v) => updateComponent('sidebar', 'borderColorDark', v)}
+                onChangeLight={(v) => updateComponent('sidebar', 'borderColorLight', v)}
+              />
+
+              {/* Sidebar Header Title Box Controls */}
+              <div className="gc-admin-inset p-4 rounded-xl space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold gc-admin-text block">باکس عنوان هدر سایدبار (فیلترها و دسته‌بندی)</span>
+                    <span className="text-[11px] gc-admin-muted">
+                      تنظیم رنگ پس‌زمینه، شعاع گردی و تمام‌عرض بودن باکس عنوان بالای سایدبار
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateComponent('sidebar', 'headerBoxFullWidth', !(draft.components.sidebar.headerBoxFullWidth ?? true))
+                    }
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ${
+                      (draft.components.sidebar.headerBoxFullWidth ?? true) ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <span>{(draft.components.sidebar.headerBoxFullWidth ?? true) ? 'تمام‌عرض: روشن' : 'تمام‌عرض: خاموش'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="input-sidebar-header-box-dark" className="text-[11px] font-bold gc-admin-muted block">
+                      پس‌زمینه حالت تاریک (Dark):
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="input-sidebar-header-box-dark"
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(draft.components.sidebar.headerBoxBgDark || '') ? draft.components.sidebar.headerBoxBgDark! : '#1c1f26'}
+                        onChange={(e) => updateComponent('sidebar', 'headerBoxBgDark', e.target.value)}
+                        className="w-9 h-8 rounded-lg border gc-admin-divider cursor-pointer p-0.5 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        value={draft.components.sidebar.headerBoxBgDark ?? 'transparent'}
+                        onChange={(e) => updateComponent('sidebar', 'headerBoxBgDark', e.target.value)}
+                        className="gc-admin-input flex-1 border rounded-xl px-2.5 py-1.5 text-xs font-mono dir-ltr text-left"
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="input-sidebar-header-box-light" className="text-[11px] font-bold gc-admin-muted block">
+                      پس‌زمینه حالت روشن (Light):
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="input-sidebar-header-box-light"
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(draft.components.sidebar.headerBoxBgLight || '') ? draft.components.sidebar.headerBoxBgLight! : '#f8f5f5'}
+                        onChange={(e) => updateComponent('sidebar', 'headerBoxBgLight', e.target.value)}
+                        className="w-9 h-8 rounded-lg border gc-admin-divider cursor-pointer p-0.5 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        value={draft.components.sidebar.headerBoxBgLight || '#f8f5f5'}
+                        onChange={(e) => updateComponent('sidebar', 'headerBoxBgLight', e.target.value)}
+                        className="gc-admin-input flex-1 border rounded-xl px-2.5 py-1.5 text-xs font-mono dir-ltr text-left"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <RangeRow
+                  id="range-sidebar-header-box-radius"
+                  label="شعاع گردی باکس عنوان سایدبار"
+                  value={draft.components.sidebar.headerBoxRadiusPx ?? 8}
+                  min={0}
+                  max={20}
+                  onChange={(v) => updateComponent('sidebar', 'headerBoxRadiusPx', v)}
+                />
               </div>
             </div>
           )}
@@ -1234,6 +1428,33 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                   </button>
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <ColorPairRow
+                  idPrefix="cards-bg"
+                  title="رنگ پس‌زمینه کارت‌های محتوا"
+                  darkValue={draft.components.cards.backgroundColorDark || '#1c1f26'}
+                  lightValue={draft.components.cards.backgroundColorLight || '#f5f8fc'}
+                  onChangeDark={(v) => updateComponent('cards', 'backgroundColorDark', v)}
+                  onChangeLight={(v) => updateComponent('cards', 'backgroundColorLight', v)}
+                />
+                <ColorPairRow
+                  idPrefix="cards-border"
+                  title="رنگ حاشیه کارت‌های محتوا"
+                  darkValue={draft.components.cards.borderColorDark || '#2d323c'}
+                  lightValue={draft.components.cards.borderColorLight || '#e2e8f0'}
+                  onChangeDark={(v) => updateComponent('cards', 'borderColorDark', v)}
+                  onChangeLight={(v) => updateComponent('cards', 'borderColorLight', v)}
+                />
+                <ColorPairRow
+                  idPrefix="cards-title"
+                  title="رنگ تیتر کارت‌های محتوا"
+                  darkValue={draft.components.cards.titleColorDark || '#ffffff'}
+                  lightValue={draft.components.cards.titleColorLight || '#0e1217'}
+                  onChangeDark={(v) => updateComponent('cards', 'titleColorDark', v)}
+                  onChangeLight={(v) => updateComponent('cards', 'titleColorLight', v)}
+                />
+              </div>
             </div>
           )}
 
@@ -1390,6 +1611,25 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                   {draft.components.modals.backdropBlur ? <ToggleRight className="w-8 h-8" /> : <ToggleLeft className="w-8 h-8" />}
                 </button>
               </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <ColorPairRow
+                  idPrefix="modals-bg"
+                  title="رنگ پس‌زمینه مودال‌ها و پنجره مقاله"
+                  darkValue={draft.components.modals.backgroundColorDark || '#0f172a'}
+                  lightValue={draft.components.modals.backgroundColorLight || '#ffffff'}
+                  onChangeDark={(v) => updateComponent('modals', 'backgroundColorDark', v)}
+                  onChangeLight={(v) => updateComponent('modals', 'backgroundColorLight', v)}
+                />
+                <ColorPairRow
+                  idPrefix="modals-border"
+                  title="رنگ حاشیه مودال‌ها"
+                  darkValue={draft.components.modals.borderColorDark || '#334155'}
+                  lightValue={draft.components.modals.borderColorLight || '#e2e8f0'}
+                  onChangeDark={(v) => updateComponent('modals', 'borderColorDark', v)}
+                  onChangeLight={(v) => updateComponent('modals', 'borderColorLight', v)}
+                />
+              </div>
             </div>
           )}
 
@@ -1399,16 +1639,27 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
               {/* Profile Page Settings */}
               <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                 <div className="border-b gc-admin-divider pb-3">
-                  <h5 className="text-sm font-bold gc-admin-text">صفحه کاربری (Profile Page)</h5>
+                  <h5 className="text-sm font-bold gc-admin-text">صفحه کاربری (Profile Page) و کارت‌های آمار</h5>
+                  <p className="text-xs gc-admin-muted mt-0.5">
+                    تنظیم کامل رنگ هدر، بدنه، کارت‌های آمار، تمام‌عرض بودن و تایپوگرافی صفحه کاربری
+                  </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <RangeRow
                     id="range-profile-radius"
-                    label="شعاع گردی صفحه کاربری"
+                    label="شعاع گردی قاب صفحه کاربری"
                     value={draft.components.profile.radiusPx}
                     min={8}
                     max={30}
                     onChange={(v) => updateComponent('profile', 'radiusPx', v)}
+                  />
+                  <RangeRow
+                    id="range-profile-card-radius"
+                    label="شعاع گردی کارت‌های داخلی پروفایل"
+                    value={draft.components.profile.cardRadiusPx}
+                    min={6}
+                    max={28}
+                    onChange={(v) => updateComponent('profile', 'cardRadiusPx', v)}
                   />
                   <RangeRow
                     id="range-profile-sidebar-w"
@@ -1437,6 +1688,123 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                     step={0.5}
                     onChange={(v) => updateComponent('profile', 'navItemFontSizePx', v)}
                   />
+                  <RangeRow
+                    id="range-profile-stat-radius"
+                    label="شعاع گردی کارت‌های آمار پروفایل"
+                    value={draft.components.profile.statCardRadiusPx ?? 12}
+                    min={4}
+                    max={24}
+                    onChange={(v) => updateComponent('profile', 'statCardRadiusPx', v)}
+                  />
+                  <RangeRow
+                    id="range-profile-stat-label-size"
+                    label="اندازه فونت عنوان کارت‌های آمار"
+                    value={draft.components.profile.statLabelFontSizePx ?? 11}
+                    min={9}
+                    max={15}
+                    step={0.5}
+                    onChange={(v) => updateComponent('profile', 'statLabelFontSizePx', v)}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="gc-admin-inset p-3 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold gc-admin-text">صفحه کاربری تمام‌عرض</span>
+                    <button
+                      type="button"
+                      onClick={() => updateComponent('profile', 'fullWidthPage', !(draft.components.profile.fullWidthPage ?? true))}
+                      className={`cursor-pointer ${(draft.components.profile.fullWidthPage ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
+                    >
+                      {(draft.components.profile.fullWidthPage ?? true) ? <ToggleRight className="w-7 h-7" /> : <ToggleLeft className="w-7 h-7" />}
+                    </button>
+                  </div>
+                  <div className="gc-admin-inset p-3 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold gc-admin-text">فرم انتقادات تمام‌عرض</span>
+                    <button
+                      type="button"
+                      onClick={() => updateComponent('profile', 'fullWidthFeedbackForm', !(draft.components.profile.fullWidthFeedbackForm ?? true))}
+                      className={`cursor-pointer ${(draft.components.profile.fullWidthFeedbackForm ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
+                    >
+                      {(draft.components.profile.fullWidthFeedbackForm ?? true) ? <ToggleRight className="w-7 h-7" /> : <ToggleLeft className="w-7 h-7" />}
+                    </button>
+                  </div>
+                  <div className="gc-admin-inset p-3 rounded-xl flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold gc-admin-text">عنوان کارت‌های آمار بولد</span>
+                    <button
+                      type="button"
+                      onClick={() => updateComponent('profile', 'statLabelBold', !(draft.components.profile.statLabelBold ?? true))}
+                      className={`cursor-pointer ${(draft.components.profile.statLabelBold ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
+                    >
+                      {(draft.components.profile.statLabelBold ?? true) ? <ToggleRight className="w-7 h-7" /> : <ToggleLeft className="w-7 h-7" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3">
+                  <ColorPairRow
+                    idPrefix="profile-header-bg"
+                    title="رنگ پس‌زمینه هدر صفحه کاربری"
+                    darkValue={draft.components.profile.headerBgDark || '#0f172a'}
+                    lightValue={draft.components.profile.headerBgLight || '#f5f5f5'}
+                    onChangeDark={(v) => updateComponent('profile', 'headerBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'headerBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-header-border"
+                    title="رنگ خط حاشیه هدر صفحه کاربری"
+                    darkValue={draft.components.profile.headerBorderDark || '#1e293b'}
+                    lightValue={draft.components.profile.headerBorderLight || '#e2caca'}
+                    onChangeDark={(v) => updateComponent('profile', 'headerBorderDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'headerBorderLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-shell-bg"
+                    title="رنگ پس‌زمینه بدنه صفحه کاربری"
+                    darkValue={draft.components.profile.shellBgDark || '#0f172a'}
+                    lightValue={draft.components.profile.shellBgLight || '#ffffff'}
+                    onChangeDark={(v) => updateComponent('profile', 'shellBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'shellBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-sidebar-bg"
+                    title="رنگ پس‌زمینه منوی کناری صفحه کاربری"
+                    darkValue={draft.components.profile.sidebarBgDark || '#0f172a'}
+                    lightValue={draft.components.profile.sidebarBgLight || '#f8fafc'}
+                    onChangeDark={(v) => updateComponent('profile', 'sidebarBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'sidebarBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-stat-neutral"
+                    title="پس‌زمینه سالید کارت آمار «کل پست‌ها»"
+                    darkValue={draft.components.profile.statNeutralBgDark || '#1e293b'}
+                    lightValue={draft.components.profile.statNeutralBgLight || '#f1f5f9'}
+                    onChangeDark={(v) => updateComponent('profile', 'statNeutralBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'statNeutralBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-stat-likes"
+                    title="پس‌زمینه سالید کارت آمار «مجموع لایک‌ها»"
+                    darkValue={draft.components.profile.statLikesBgDark || '#022c22'}
+                    lightValue={draft.components.profile.statLikesBgLight || '#ecfdf5'}
+                    onChangeDark={(v) => updateComponent('profile', 'statLikesBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'statLikesBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-stat-dislikes"
+                    title="پس‌زمینه سالید کارت آمار «مجموع دیس‌لایک‌ها»"
+                    darkValue={draft.components.profile.statDislikesBgDark || '#4c0519'}
+                    lightValue={draft.components.profile.statDislikesBgLight || '#fff1f2'}
+                    onChangeDark={(v) => updateComponent('profile', 'statDislikesBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'statDislikesBgLight', v)}
+                  />
+                  <ColorPairRow
+                    idPrefix="profile-stat-score"
+                    title="پس‌زمینه سالید کارت آمار «امتیاز خالص»"
+                    darkValue={draft.components.profile.statScoreBgDark || '#451a03'}
+                    lightValue={draft.components.profile.statScoreBgLight || '#fffbeb'}
+                    onChangeDark={(v) => updateComponent('profile', 'statScoreBgDark', v)}
+                    onChangeLight={(v) => updateComponent('profile', 'statScoreBgLight', v)}
+                  />
                 </div>
               </div>
 
@@ -1445,7 +1813,7 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                 <div className="border-b gc-admin-divider pb-3">
                   <h5 className="text-sm font-bold gc-admin-text">فوتر سایت (Footer)</h5>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <RangeRow
                     id="range-footer-py"
                     label="فاصله عمودی فوتر"
@@ -1471,7 +1839,24 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                     max={4}
                     onChange={(v) => updateComponent('footer', 'borderWidthPx', v)}
                   />
+                  <RangeRow
+                    id="range-footer-icon-size"
+                    label="اندازه آیکون برند در فوتر"
+                    value={draft.components.footer.brandIconSizePx ?? 48}
+                    min={24}
+                    max={72}
+                    step={2}
+                    onChange={(v) => updateComponent('footer', 'brandIconSizePx', v)}
+                  />
                 </div>
+                <ColorPairRow
+                  idPrefix="footer-bg"
+                  title="رنگ پس‌زمینه فوتر سایت"
+                  darkValue={draft.components.footer.backgroundColorDark || '#15181e'}
+                  lightValue={draft.components.footer.backgroundColorLight || '#ffffff'}
+                  onChangeDark={(v) => updateComponent('footer', 'backgroundColorDark', v)}
+                  onChangeLight={(v) => updateComponent('footer', 'backgroundColorLight', v)}
+                />
               </div>
 
               {/* Admin Panel Settings */}
@@ -1516,6 +1901,178 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                     step={4}
                     onChange={(v) => updateComponent('admin', 'sidebarWidthPx', v)}
                   />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 9. CUSTOM & NEWLY REGISTERED COMPONENTS */}
+          {activeSection === 'custom_components' && (
+            <div className="space-y-4">
+              <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                <div className="border-b gc-admin-divider pb-3">
+                  <h5 className="text-sm font-bold gc-admin-text">مدیریت رنگ و استایل کامپوننت‌های جدید و سفارشی</h5>
+                  <p className="text-xs gc-admin-muted mt-0.5 leading-relaxed">
+                    تمام کامپوننت‌های جدید سایت به‌طور خودکار در این فهرست ثبت می‌شوند و همچنین می‌توانید هر سلکتور جدیدی را مستقیماً به این لیست اضافه و شخصی‌سازی کنید.
+                  </p>
+                </div>
+
+                {/* Add New Component Registry Form */}
+                <div className="gc-admin-inset p-4 rounded-xl space-y-3">
+                  <span className="text-xs font-bold gc-admin-text block">+ افزودن کامپوننت جدید به تنظیمات استایل</span>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input
+                      type="text"
+                      value={newCompName}
+                      onChange={(e) => setNewCompName(e.target.value)}
+                      placeholder="نام کامپوننت (مثلاً: باکس پیشنهاد)"
+                      className="gc-admin-input border rounded-xl px-3 py-2 text-xs outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCompSelector}
+                      onChange={(e) => setNewCompSelector(e.target.value)}
+                      placeholder="سلکتور CSS (مثلاً: .my-widget)"
+                      className="gc-admin-input border rounded-xl px-3 py-2 text-xs font-mono dir-ltr text-left outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newCompDesc}
+                      onChange={(e) => setNewCompDesc(e.target.value)}
+                      placeholder="توضیح کوتاه (اختیاری)"
+                      className="gc-admin-input border rounded-xl px-3 py-2 text-xs outline-none"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleAddCustomComponent}
+                      disabled={!newCompName.trim() || !newCompSelector.trim()}
+                      className="gc-admin-primary-btn px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>افزودن کامپوننت</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Registered Components List */}
+                <div className="space-y-4">
+                  {(draft.components.customComponents || []).map((comp) => {
+                    const isBuiltIn = DEFAULT_CUSTOM_COMPONENTS.some((d) => d.id === comp.id);
+                    return (
+                      <div key={comp.id} className="gc-admin-inset p-4 rounded-2xl space-y-3 border gc-admin-divider">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b gc-admin-divider pb-2.5">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs sm:text-sm font-bold gc-admin-text">{comp.name}</span>
+                              <code className="text-[11px] font-mono px-2 py-0.5 rounded-md gc-admin-meta-badge dir-ltr">
+                                {comp.selector}
+                              </code>
+                            </div>
+                            {comp.description && (
+                              <p className="text-[11px] gc-admin-muted mt-0.5">{comp.description}</p>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => updateCustomComponent(comp.id, { enabled: !comp.enabled })}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                                comp.enabled ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                              }`}
+                            >
+                              <span>{comp.enabled ? 'فعال' : 'غیرفعال'}</span>
+                            </button>
+                            {!isBuiltIn && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCustomComponent(comp.id)}
+                                className="gc-admin-secondary-btn p-1.5 rounded-lg cursor-pointer"
+                                title="حذف کامپوننت سفارشی"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2.5">
+                          <ColorPairRow
+                            idPrefix={`custom-${comp.id}-bg`}
+                            title="رنگ پس‌زمینه"
+                            darkValue={comp.bgDark}
+                            lightValue={comp.bgLight}
+                            onChangeDark={(v) => updateCustomComponent(comp.id, { bgDark: v })}
+                            onChangeLight={(v) => updateCustomComponent(comp.id, { bgLight: v })}
+                          />
+                          <ColorPairRow
+                            idPrefix={`custom-${comp.id}-text`}
+                            title="رنگ متن"
+                            darkValue={comp.textDark}
+                            lightValue={comp.textLight}
+                            onChangeDark={(v) => updateCustomComponent(comp.id, { textDark: v })}
+                            onChangeLight={(v) => updateCustomComponent(comp.id, { textLight: v })}
+                          />
+                          <ColorPairRow
+                            idPrefix={`custom-${comp.id}-border`}
+                            title="رنگ حاشیه (Border)"
+                            darkValue={comp.borderDark}
+                            lightValue={comp.borderLight}
+                            onChangeDark={(v) => updateCustomComponent(comp.id, { borderDark: v })}
+                            onChangeLight={(v) => updateCustomComponent(comp.id, { borderLight: v })}
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <RangeRow
+                            id={`range-custom-${comp.id}-radius`}
+                            label="شعاع گردی"
+                            value={comp.radiusPx}
+                            min={0}
+                            max={32}
+                            onChange={(v) => updateCustomComponent(comp.id, { radiusPx: v })}
+                          />
+                          <RangeRow
+                            id={`range-custom-${comp.id}-size`}
+                            label="اندازه فونت"
+                            value={comp.fontSizePx}
+                            min={10}
+                            max={24}
+                            step={0.5}
+                            onChange={(v) => updateCustomComponent(comp.id, { fontSizePx: v })}
+                          />
+                          <RangeRow
+                            id={`range-custom-${comp.id}-pad`}
+                            label="فاصله داخلی (Padding)"
+                            value={comp.paddingPx}
+                            min={0}
+                            max={40}
+                            onChange={(v) => updateCustomComponent(comp.id, { paddingPx: v })}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <span className="text-[11px] font-bold gc-admin-muted">وزن فونت:</span>
+                          <div className="flex gap-1.5">
+                            {([400, 500, 600, 700, 800] as const).map((w) => (
+                              <button
+                                key={w}
+                                type="button"
+                                onClick={() => updateCustomComponent(comp.id, { fontWeight: w })}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                                  comp.fontWeight === w ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                                }`}
+                              >
+                                {w}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -1573,8 +2130,8 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                 className="flex items-center justify-between px-3 border-b"
                 style={{
                   height: `${Math.min(64, Math.max(40, draft.components.header.heightPx * 0.85))}px`,
-                  borderColor: pv.border,
-                  backgroundColor: pv.bg
+                  borderColor: pv.headerBorder,
+                  backgroundColor: pv.headerBg
                 }}
               >
                 <span
@@ -1622,13 +2179,16 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                   className="col-span-4 border space-y-1.5"
                   style={{
                     backgroundColor: pv.sidebar,
-                    borderColor: pv.border,
+                    borderColor: pv.sidebarBorder,
                     borderRadius: `${draft.components.sidebar.radiusPx}px`,
                     padding: `${Math.max(8, draft.components.sidebar.paddingPx * 0.7)}px`
                   }}
                 >
                   <div
+                    className="px-1.5 py-1"
                     style={{
+                      backgroundColor: pv.sidebarHeaderBox,
+                      borderRadius: `${draft.components.sidebar.headerBoxRadiusPx ?? 8}px`,
                       fontFamily: headingFontObj.cssFamily,
                       fontSize: `${draft.components.sidebar.sectionTitleSizePx}px`,
                       fontWeight: draft.globalTypography.headingFontWeight,
@@ -1666,7 +2226,7 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                   className="col-span-8 border overflow-hidden"
                   style={{
                     backgroundColor: pv.card,
-                    borderColor: pv.border,
+                    borderColor: pv.cardBorder,
                     borderRadius: `${draft.components.cards.radiusPx}px`
                   }}
                 >
@@ -1707,7 +2267,7 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
                         fontSize: `${draft.components.cards.titleFontSizePx}px`,
                         fontWeight: draft.components.cards.titleFontWeight,
                         lineHeight: draft.components.cards.titleLineHeight,
-                        color: pv.text
+                        color: pv.cardTitle
                       }}
                     >
                       راهنمای جامع معماری سیستم‌های مدرن وب در سال جدید
@@ -1822,6 +2382,7 @@ export const AdminTypographyTab: React.FC<AdminTypographyTabProps> = ({
               <div
                 className="flex items-center justify-between px-2 border-t"
                 style={{
+                  backgroundColor: pv.footerBg,
                   borderColor: pv.border,
                   borderTopWidth: `${draft.components.footer.borderWidthPx}px`,
                   paddingTop: `${Math.max(6, draft.components.footer.paddingYPx * 0.5)}px`,

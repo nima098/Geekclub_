@@ -1867,7 +1867,7 @@ export default function App() {
       {/* Main Content Area: Right Sidebar (FilterBar) + Left Feed Area or Full Profile Page */}
       <main className="w-full px-4 sm:px-6 lg:px-8 py-6 sm:py-8 flex-1 flex flex-col items-start" dir="rtl">
         {isProfilePageOpen && user ? (
-          <div className="w-full">
+          <div className="gc-profile-page-container w-full">
             <ProfileModal
               isOpen={true}
               isFullPage={true}

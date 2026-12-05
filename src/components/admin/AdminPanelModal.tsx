@@ -79,8 +79,10 @@ import {
   UserProfile, 
   InboxMessage, 
   SiteAdminSettings,
-  ApifyApiKeyEntry,
   FailedDownloadReport,
+  UnifiedApiProviderRow,
+  createEmptyUnifiedProviderRow,
+  normalizeUnifiedApiProviders,
   Platform,
   Category,
   SITE_CATEGORIES,
@@ -1067,71 +1069,32 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
-  // Apify Configuration state (Multi-token pool with automatic failover)
-  const normalizeTokensFromSettings = (s: SiteAdminSettings): ApifyApiKeyEntry[] => {
-    if (Array.isArray(s.apifyApiTokens) && s.apifyApiTokens.length > 0) {
-      return s.apifyApiTokens.map((t, idx) => ({
-        id: t.id || `apify-${idx + 1}`,
-        label: t.label || `API ${idx + 1}`,
-        token: t.token || '',
-        actorId: t.actorId || undefined,
-        enabled: t.enabled !== false,
-        status: t.status || 'unknown',
-        lastError: t.lastError,
-        exhaustedAt: t.exhaustedAt,
-        lastUsedAt: t.lastUsedAt,
-        username: t.username,
-        remainingCreditUsd: t.remainingCreditUsd,
-        monthlyUsageUsd: t.monthlyUsageUsd,
-        maxMonthlyUsageUsd: t.maxMonthlyUsageUsd
-      }));
-    }
-    if (s.apifyApiToken && s.apifyApiToken.trim()) {
-      return [
-        {
-          id: 'apify-1',
-          label: 'API اصلی (اول)',
-          token: s.apifyApiToken.trim(),
-          enabled: true,
-          status: 'unknown'
-        }
-      ];
-    }
-    return [];
-  };
-
-  const [apifyTokens, setApifyTokens] = useState<ApifyApiKeyEntry[]>(() => normalizeTokensFromSettings(siteSettings));
+  // Unified API Provider Pool State (4 rows per entry: name, apify api 1, apify api 2, socialcrawl.dev)
+  const [unifiedProviders, setUnifiedProviders] = useState<UnifiedApiProviderRow[]>(() =>
+    normalizeUnifiedApiProviders(siteSettings)
+  );
   const [apifyActor, setApifyActor] = useState(() => siteSettings.apifyActorId || 'apify~instagram-scraper');
-  const [newApifyLabel, setNewApifyLabel] = useState('');
-  const [newApifyToken, setNewApifyToken] = useState('');
-  const [revealedApifyIds, setRevealedApifyIds] = useState<Record<string, boolean>>({});
-  const [testingTokenId, setTestingTokenId] = useState<string | null>(null);
-  const [apifyTestResult, setApifyTestResult] = useState<{ ok: boolean; message: string; details?: string } | null>(null);
-  const [apifySaveSuccess, setApifySaveSuccess] = useState(false);
-
-  // 18+ / Age-Restricted Alternative & Complementary API States (Default: socialcrawl.dev)
-  const [enableAltApi, setEnableAltApi] = useState<boolean>(() => Boolean(siteSettings.enableAgeRestrictedAltApi));
-  const [altApiProvider, setAltApiProvider] = useState<'socialcrawl' | 'apify' | 'custom_http'>(() => {
-    const p = siteSettings.ageRestrictedAltApiProvider;
-    return p === 'apify' ? 'apify' : (p === 'custom_http' ? 'custom_http' : 'socialcrawl');
+  const [enableAltApi, setEnableAltApi] = useState<boolean>(() => {
+    if (typeof siteSettings.enableAgeRestrictedAltApi === 'boolean') {
+      return siteSettings.enableAgeRestrictedAltApi;
+    }
+    return normalizeUnifiedApiProviders(siteSettings).some((r) => Boolean(r.socialcrawl.apiKey));
   });
-  const [altApifyToken, setAltApifyToken] = useState(() => siteSettings.ageRestrictedAltApifyToken || '');
-  const [altApifyActorId, setAltApifyActorId] = useState(() => siteSettings.ageRestrictedAltApifyActorId || 'apify~instagram-scraper');
-  const [altSessionCookie, setAltSessionCookie] = useState(() => siteSettings.ageRestrictedAltSessionCookie || '');
   const [altEndpointUrl, setAltEndpointUrl] = useState(
     () => siteSettings.ageRestrictedAltEndpointUrl || 'https://www.socialcrawl.dev'
   );
-  const [altApiKey, setAltApiKey] = useState(() => siteSettings.ageRestrictedAltApiKey || '');
-  const [altApiHeaderName, setAltApiHeaderName] = useState(
-    () => siteSettings.ageRestrictedAltApiHeaderName || 'x-api-key'
-  );
-  const [revealAltToken, setRevealAltToken] = useState(false);
-  const [revealAltCookie, setRevealAltCookie] = useState(false);
-  const [revealAltKey, setRevealAltKey] = useState(false);
-  const [altTestUrl, setAltTestUrl] = useState('');
-  const [isTestingAltApi, setIsTestingAltApi] = useState(false);
-  const [altTestResult, setAltTestResult] = useState<{ ok: boolean; message: string; details?: string } | null>(null);
-  const [altSaveSuccess, setAltSaveSuccess] = useState(false);
+  const [altTestUrl, setAltTestUrl] = useState('https://www.instagram.com/p/DfsMaVAOH2x/');
+  const [revealedFields, setRevealedFields] = useState<Record<string, boolean>>({});
+  const [copiedFieldKey, setCopiedFieldKey] = useState<string | null>(null);
+  const [testingScope, setTestingScope] = useState<string | null>(null);
+  const [isSavingProviders, setIsSavingProviders] = useState(false);
+  const [providerTestResult, setProviderTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    details?: string;
+  } | null>(null);
+  const [slotTestFeedback, setSlotTestFeedback] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [providerSaveSuccess, setProviderSaveSuccess] = useState(false);
 
   const syncApifyFromServer = async () => {
     try {
@@ -1142,308 +1105,75 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       const json = await safeReadJsonResponse(res, 'خطا در دریافت تنظیمات سایت');
       const remote = json?.data as SiteAdminSettings | undefined;
       if (remote) {
-        const list = normalizeTokensFromSettings(remote);
-        if (list.length > 0) setApifyTokens(list);
+        const normalizedRows = normalizeUnifiedApiProviders(remote);
+        setUnifiedProviders(normalizedRows);
         if (remote.apifyActorId) setApifyActor(remote.apifyActorId);
-        if (typeof remote.enableAgeRestrictedAltApi === 'boolean') setEnableAltApi(remote.enableAgeRestrictedAltApi);
-        if (
-          remote.ageRestrictedAltApiProvider === 'socialcrawl' ||
-          remote.ageRestrictedAltApiProvider === 'apify' ||
-          remote.ageRestrictedAltApiProvider === 'custom_http'
-        ) {
-          setAltApiProvider(remote.ageRestrictedAltApiProvider);
+        if (typeof remote.enableAgeRestrictedAltApi === 'boolean') {
+          setEnableAltApi(remote.enableAgeRestrictedAltApi);
+        } else if (normalizedRows.some((r) => Boolean(r.socialcrawl.apiKey))) {
+          setEnableAltApi(true);
         }
-        if (typeof remote.ageRestrictedAltApifyToken === 'string') setAltApifyToken(remote.ageRestrictedAltApifyToken);
-        if (typeof remote.ageRestrictedAltApifyActorId === 'string' && remote.ageRestrictedAltApifyActorId) {
-          setAltApifyActorId(remote.ageRestrictedAltApifyActorId);
-        }
-        if (typeof remote.ageRestrictedAltSessionCookie === 'string') setAltSessionCookie(remote.ageRestrictedAltSessionCookie);
-        if (typeof remote.ageRestrictedAltEndpointUrl === 'string' && remote.ageRestrictedAltEndpointUrl) {
-          setAltEndpointUrl(remote.ageRestrictedAltEndpointUrl);
-        }
-        if (typeof remote.ageRestrictedAltApiKey === 'string') setAltApiKey(remote.ageRestrictedAltApiKey);
-        if (typeof remote.ageRestrictedAltApiHeaderName === 'string' && remote.ageRestrictedAltApiHeaderName) {
-          setAltApiHeaderName(remote.ageRestrictedAltApiHeaderName);
+        if (typeof remote.ageRestrictedAltEndpointUrl === 'string' && remote.ageRestrictedAltEndpointUrl.trim()) {
+          setAltEndpointUrl(remote.ageRestrictedAltEndpointUrl.trim());
         }
         onUpdateSiteSettings({
           ...siteSettings,
-          ...remote
+          ...remote,
+          unifiedApiProviders: normalizedRows
         });
       }
     } catch {}
   };
 
-  const persistApifySettings = async (
-    tokensList: ApifyApiKeyEntry[],
-    actorIdValue: string,
-    options?: { showSavedBanner?: boolean }
+  const persistUnifiedProviders = async (
+    rows: UnifiedApiProviderRow[],
+    options?: { showSavedBanner?: boolean; overrideEnableAltApi?: boolean }
   ) => {
-    const cleanedList = tokensList
-      .map((t, idx) => ({
-        ...t,
-        id: t.id || `apify-${Date.now()}-${idx}`,
-        label: (t.label || '').trim() || `API ${idx + 1}`,
-        token: (t.token || '').trim(),
-        actorId: t.actorId?.trim() || undefined,
-        enabled: t.enabled !== false
-      }))
-      .filter((t) => Boolean(t.token));
+    setIsSavingProviders(true);
+    const cleanedRows: UnifiedApiProviderRow[] = rows.map((row, idx) => ({
+      id: String(row.id || `provider-${Date.now()}-${idx + 1}`),
+      name: (row.name || '').trim() || `اکانت ${idx + 1}`,
+      enabled: row.enabled !== false,
+      apifyApi1: {
+        ...row.apifyApi1,
+        token: (row.apifyApi1?.token || '').trim(),
+        status: row.apifyApi1?.status || 'unknown'
+      },
+      apifyApi2: {
+        ...row.apifyApi2,
+        token: (row.apifyApi2?.token || '').trim(),
+        status: row.apifyApi2?.status || 'unknown'
+      },
+      socialcrawl: {
+        ...row.socialcrawl,
+        apiKey: (row.socialcrawl?.apiKey || '').trim(),
+        status: row.socialcrawl?.status || 'unknown'
+      }
+    }));
 
-    const cleanActor = (actorIdValue || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
-    const primaryToken =
-      cleanedList.find((t) => t.enabled !== false && t.status !== 'exhausted' && t.status !== 'invalid')?.token ||
-      cleanedList.find((t) => t.enabled !== false)?.token ||
-      '';
+    const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
+    const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
+    const hasAnySocialCrawl = cleanedRows.some((r) => r.enabled !== false && Boolean(r.socialcrawl.apiKey));
+    const hadSocialCrawlBefore = unifiedProviders.some((r) => Boolean(r.socialcrawl.apiKey));
 
-    setApifyTokens(cleanedList);
+    const nextEnableAltApi =
+      typeof options?.overrideEnableAltApi === 'boolean'
+        ? options.overrideEnableAltApi
+        : (!hadSocialCrawlBefore && hasAnySocialCrawl && !enableAltApi ? true : enableAltApi);
+
+    setUnifiedProviders(cleanedRows);
     setApifyActor(cleanActor);
-
-    onUpdateSiteSettings({
-      ...siteSettings,
-      apifyApiToken: primaryToken,
-      apifyApiTokens: cleanedList,
-      apifyActorId: cleanActor,
-      enableApifyInstagram: cleanedList.length > 0
-    });
-
-    try {
-      const res = await fetch('/api/site-settings', {
-        method: 'POST',
-        headers: await getAdminHeaders(),
-        body: JSON.stringify({
-          apifyApiToken: primaryToken,
-          apifyApiTokens: cleanedList,
-          apifyActorId: cleanActor,
-          enableApifyInstagram: cleanedList.length > 0
-        })
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        setApifyTestResult({
-          ok: false,
-          message: errBody.error || `خطا در ذخیره تنظیمات Apify روی سرور (کد ${res.status})`,
-          details: 'لطفاً با کلید ادمین معتبر وارد شوید و مجدداً ذخیره کنید.'
-        });
-        return false;
-      }
-      if (options?.showSavedBanner !== false) {
-        setApifySaveSuccess(true);
-        setTimeout(() => setApifySaveSuccess(false), 2500);
-      }
-      return true;
-    } catch (err: any) {
-      setApifyTestResult({
-        ok: false,
-        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات Apify',
-        details: err?.message
-      });
-      return false;
-    }
-  };
-
-  const handleAddApifyToken = async () => {
-    const cleanToken = newApifyToken.trim();
-    if (!cleanToken) {
-      setApifyTestResult({
-        ok: false,
-        message: 'لطفاً توکن جدید Apify را وارد کنید.'
-      });
-      return;
-    }
-    if (apifyTokens.some((t) => t.token.trim() === cleanToken)) {
-      setApifyTestResult({
-        ok: false,
-        message: 'این توکن قبلاً در لیست اضافه شده است.'
-      });
-      return;
-    }
-
-    const nextIdx = apifyTokens.length + 1;
-    const newEntry: ApifyApiKeyEntry = {
-      id: `apify-${Date.now()}`,
-      label: newApifyLabel.trim() || `API ${nextIdx}`,
-      token: cleanToken,
-      enabled: true,
-      status: 'unknown'
-    };
-
-    const nextList = [...apifyTokens, newEntry];
-    setNewApifyLabel('');
-    setNewApifyToken('');
-    setApifyTestResult(null);
-    await persistApifySettings(nextList, apifyActor);
-  };
-
-  const handleRemoveApifyToken = async (id: string) => {
-    const nextList = apifyTokens.filter((t) => t.id !== id);
-    await persistApifySettings(nextList, apifyActor);
-  };
-
-  const handleMoveApifyToken = async (idx: number, direction: -1 | 1) => {
-    const targetIdx = idx + direction;
-    if (targetIdx < 0 || targetIdx >= apifyTokens.length) return;
-    const copy = [...apifyTokens];
-    const [moved] = copy.splice(idx, 1);
-    copy.splice(targetIdx, 0, moved);
-    await persistApifySettings(copy, apifyActor);
-  };
-
-  const handleToggleApifyTokenEnabled = async (id: string) => {
-    const nextList = apifyTokens.map((t) =>
-      t.id === id ? { ...t, enabled: t.enabled === false } : t
-    );
-    await persistApifySettings(nextList, apifyActor);
-  };
-
-  const handleUpdateApifyTokenField = (id: string, patch: Partial<ApifyApiKeyEntry>) => {
-    setApifyTokens((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, ...patch } : t))
-    );
-  };
-
-  const handleTestSingleApifyToken = async (entry: ApifyApiKeyEntry) => {
-    setTestingTokenId(entry.id);
-    setApifyTestResult(null);
-    try {
-      const res = await fetch('/api/test-apify', {
-        method: 'POST',
-        headers: await getAdminHeaders(),
-        body: JSON.stringify({ token: entry.token, actorId: entry.actorId || apifyActor })
-      });
-      const data = await safeReadJsonResponse(res, 'خطا در اتصال به Apify');
-      const nextStatus: ApifyApiKeyEntry['status'] = res.ok && data.success
-        ? 'active'
-        : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
-
-      const nextList = apifyTokens.map((t) =>
-        t.id === entry.id
-          ? {
-              ...t,
-              status: nextStatus,
-              username: data.data?.username || t.username,
-              remainingCreditUsd: typeof data.data?.remainingCreditUsd === 'number' ? data.data.remainingCreditUsd : t.remainingCreditUsd,
-              monthlyUsageUsd: typeof data.data?.monthlyUsageUsd === 'number' ? data.data.monthlyUsageUsd : t.monthlyUsageUsd,
-              maxMonthlyUsageUsd: typeof data.data?.maxMonthlyUsageUsd === 'number' ? data.data.maxMonthlyUsageUsd : t.maxMonthlyUsageUsd,
-              lastError: res.ok && data.success ? undefined : data.message
-            }
-          : t
-      );
-      await persistApifySettings(nextList, apifyActor, { showSavedBanner: false });
-
-      if (res.ok && data.success) {
-        setApifyTestResult({
-          ok: true,
-          message: `[${entry.label || entry.id}] ${data.message}`,
-          details: `شناسه کاربری: ${data.data?.username || 'تایید شده'} | اکتور: ${data.data?.actorId}`
-        });
-      } else {
-        setApifyTestResult({
-          ok: false,
-          message: `[${entry.label || entry.id}] ${data.message || 'خطا در اتصال به Apify'}`,
-          details: nextStatus === 'exhausted'
-            ? 'در صورت تنظیم APIهای پشتیبان، سیستم به صورت خودکار از توکن‌های بعدی استفاده خواهد کرد.'
-            : 'لطفاً از صحت توکن API در apify.com اطمینان حاصل فرمایید.'
-        });
-      }
-    } catch (err: any) {
-      setApifyTestResult({
-        ok: false,
-        message: 'خطا در برقراری ارتباط با سرور تست',
-        details: err.message
-      });
-    } finally {
-      setTestingTokenId(null);
-    }
-  };
-
-  const handleTestAllApifyTokens = async () => {
-    if (apifyTokens.length === 0) {
-      setApifyTestResult({
-        ok: false,
-        message: 'ابتدا حداقل یک توکن Apify اضافه کنید.'
-      });
-      return;
-    }
-    setTestingTokenId('ALL');
-    setApifyTestResult(null);
-    try {
-      const res = await fetch('/api/test-apify', {
-        method: 'POST',
-        headers: await getAdminHeaders(),
-        body: JSON.stringify({
-          testAll: true,
-          tokens: apifyTokens,
-          actorId: apifyActor
-        })
-      });
-      const data = await safeReadJsonResponse(res, 'خطا در بررسی توکن‌های Apify');
-      if (Array.isArray(data.results)) {
-        const resultMap = new Map<string, any>(data.results.map((r: any) => [r.id, r]));
-        const nextList = apifyTokens.map((t) => {
-          const matched = resultMap.get(t.id);
-          if (!matched) return t;
-          return {
-            ...t,
-            status: matched.status || (matched.ok ? 'active' : 'invalid'),
-            username: matched.username || t.username,
-            remainingCreditUsd: typeof matched.remainingCreditUsd === 'number' ? matched.remainingCreditUsd : t.remainingCreditUsd,
-            monthlyUsageUsd: typeof matched.monthlyUsageUsd === 'number' ? matched.monthlyUsageUsd : t.monthlyUsageUsd,
-            maxMonthlyUsageUsd: typeof matched.maxMonthlyUsageUsd === 'number' ? matched.maxMonthlyUsageUsd : t.maxMonthlyUsageUsd,
-            lastError: matched.ok ? undefined : matched.message
-          };
-        });
-        await persistApifySettings(nextList, apifyActor, { showSavedBanner: false });
-      }
-      setApifyTestResult({
-        ok: Boolean(data.success),
-        message: data.message || 'بررسی توکن‌ها انجام شد.',
-        details: data.activeCount > 0
-          ? `آماده استفاده خودکار: ${data.activeCount} توکن فعال`
-          : 'هیچ توکن فعالی یافت نشد. لطفاً توکن جدید با اعتبار اضافه کنید.'
-      });
-    } catch (err: any) {
-      setApifyTestResult({
-        ok: false,
-        message: 'خطا در برقراری ارتباط با سرور تست',
-        details: err.message
-      });
-    } finally {
-      setTestingTokenId(null);
-    }
-  };
-
-  const handleSaveApifySettings = async () => {
-    await persistApifySettings(apifyTokens, apifyActor, { showSavedBanner: true });
-  };
-
-  const handleSaveAltApiSettings = async (overrideEnabled?: boolean) => {
-    const nextEnabled = typeof overrideEnabled === 'boolean' ? overrideEnabled : enableAltApi;
-    const resolvedEndpoint = altApiProvider === 'socialcrawl'
-      ? (altEndpointUrl.trim() || 'https://www.socialcrawl.dev')
-      : altEndpointUrl.trim();
-    const resolvedHeader = altApiProvider === 'socialcrawl'
-      ? 'x-api-key'
-      : (altApiHeaderName.trim() || 'Authorization');
+    setAltEndpointUrl(cleanEndpoint);
+    setEnableAltApi(nextEnableAltApi);
 
     const payload: Partial<SiteAdminSettings> = {
-      enableAgeRestrictedAltApi: nextEnabled,
-      ageRestrictedAltApiProvider: altApiProvider,
-      ageRestrictedAltApifyToken: altApifyToken.trim(),
-      ageRestrictedAltApifyActorId: altApifyActorId.trim() || 'apify~instagram-scraper',
-      ageRestrictedAltSessionCookie: altSessionCookie.trim(),
-      ageRestrictedAltEndpointUrl: resolvedEndpoint,
-      ageRestrictedAltApiKey: altApiKey.trim(),
-      ageRestrictedAltApiHeaderName: resolvedHeader
+      unifiedApiProviders: cleanedRows,
+      apifyActorId: cleanActor,
+      enableAgeRestrictedAltApi: nextEnableAltApi,
+      ageRestrictedAltApiProvider: 'socialcrawl',
+      ageRestrictedAltEndpointUrl: cleanEndpoint,
+      ageRestrictedAltApiHeaderName: 'x-api-key'
     };
-
-    if (typeof overrideEnabled === 'boolean') {
-      setEnableAltApi(nextEnabled);
-    }
-
-    onUpdateSiteSettings({
-      ...siteSettings,
-      ...payload
-    });
 
     try {
       const res = await fetch('/api/site-settings', {
@@ -1453,55 +1183,563 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
-        setAltTestResult({
+        setProviderTestResult({
           ok: false,
-          message: errBody.error || `خطا در ذخیره تنظیمات API جایگزین (کد ${res.status})`
+          message: errBody.error || `خطا در ذخیره تنظیمات روی سرور (کد ${res.status})`,
+          details: 'لطفاً با کلید ادمین معتبر وارد شوید و مجدداً ذخیره کنید.'
         });
-        return;
+        return false;
       }
-      setAltSaveSuccess(true);
-      setTimeout(() => setAltSaveSuccess(false), 2500);
+      const savedJson = await res.json().catch(() => null);
+      const serverData = (savedJson?.data || {}) as Partial<SiteAdminSettings>;
+      onUpdateSiteSettings({
+        ...siteSettings,
+        ...payload,
+        ...serverData,
+        unifiedApiProviders: cleanedRows
+      });
+
+      if (options?.showSavedBanner !== false) {
+        setProviderSaveSuccess(true);
+        setTimeout(() => setProviderSaveSuccess(false), 2600);
+      }
+      return true;
     } catch (err: any) {
-      setAltTestResult({
+      setProviderTestResult({
         ok: false,
-        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات API جایگزین',
+        message: 'خطا در ارتباط با سرور هنگام ذخیره تنظیمات APIها',
         details: err?.message
       });
+      return false;
+    } finally {
+      setIsSavingProviders(false);
     }
   };
 
-  const handleTestAltApi = async () => {
-    setIsTestingAltApi(true);
-    setAltTestResult(null);
+  const handleAddUnifiedProviderRow = () => {
+    setUnifiedProviders((prev) => [...prev, createEmptyUnifiedProviderRow(prev.length + 1)]);
+  };
+
+  const handleRemoveUnifiedProviderRow = async (id: string) => {
+    const nextRows = unifiedProviders.filter((r) => r.id !== id);
+    await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+  };
+
+  const handleMoveUnifiedProviderRow = async (idx: number, direction: -1 | 1) => {
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= unifiedProviders.length) return;
+    const copy = [...unifiedProviders];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(targetIdx, 0, moved);
+    await persistUnifiedProviders(copy, { showSavedBanner: false });
+  };
+
+  const handleToggleUnifiedProviderEnabled = async (id: string) => {
+    const nextRows = unifiedProviders.map((r) =>
+      r.id === id ? { ...r, enabled: r.enabled === false } : r
+    );
+    await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+  };
+
+  const handleUpdateProviderRowName = (id: string, name: string) => {
+    setUnifiedProviders((prev) => prev.map((r) => (r.id === id ? { ...r, name } : r)));
+  };
+
+  const handleUpdateApifySlot = (
+    id: string,
+    slotKey: 'apifyApi1' | 'apifyApi2',
+    tokenValue: string
+  ) => {
+    const scopeSuffix = slotKey === 'apifyApi1' ? 'apify1' : 'apify2';
+    setSlotTestFeedback((prev) => {
+      const copy = { ...prev };
+      delete copy[`${id}::${scopeSuffix}`];
+      return copy;
+    });
+    setUnifiedProviders((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              [slotKey]: {
+                ...r[slotKey],
+                token: tokenValue,
+                status: 'unknown',
+                lastError: undefined
+              }
+            }
+          : r
+      )
+    );
+  };
+
+  const handleUpdateSocialCrawlSlot = (id: string, apiKeyValue: string) => {
+    setSlotTestFeedback((prev) => {
+      const copy = { ...prev };
+      delete copy[`${id}::sc`];
+      return copy;
+    });
+    setUnifiedProviders((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              socialcrawl: {
+                ...r.socialcrawl,
+                apiKey: apiKeyValue,
+                status: 'unknown',
+                lastError: undefined
+              }
+            }
+          : r
+      )
+    );
+  };
+
+  const handleCopyProviderKey = (fieldKey: string, value: string) => {
+    if (!value) return;
+    navigator.clipboard.writeText(value);
+    setCopiedFieldKey(fieldKey);
+    setTimeout(() => setCopiedFieldKey((curr) => (curr === fieldKey ? null : curr)), 1800);
+  };
+
+  const toggleRevealField = (fieldKey: string) => {
+    setRevealedFields((prev) => ({ ...prev, [fieldKey]: !prev[fieldKey] }));
+  };
+
+  const handleTestSingleUnifiedSlot = async (
+    row: UnifiedApiProviderRow,
+    slot: 'apifyApi1' | 'apifyApi2' | 'socialcrawl'
+  ) => {
+    const scopeSuffix = slot === 'apifyApi1' ? 'apify1' : slot === 'apifyApi2' ? 'apify2' : 'sc';
+    const scopeKey = `${row.id}::${scopeSuffix}`;
+    const rawKey =
+      slot === 'socialcrawl'
+        ? (row.socialcrawl?.apiKey || '').trim()
+        : (row[slot]?.token || '').trim();
+
+    if (!rawKey) {
+      setSlotTestFeedback((prev) => ({
+        ...prev,
+        [scopeKey]: { ok: false, text: 'ابتدا کلید را وارد کنید.' }
+      }));
+      return;
+    }
+
+    setTestingScope(scopeKey);
     try {
-      const res = await fetch('/api/test-alt-api', {
-        method: 'POST',
-        headers: await getAdminHeaders(),
-        body: JSON.stringify({
-          provider: altApiProvider,
-          apifyToken: altApifyToken.trim(),
-          apifyActorId: altApifyActorId.trim() || 'apify~instagram-scraper',
-          sessionCookie: altSessionCookie.trim(),
-          endpointUrl: altApiProvider === 'socialcrawl' ? (altEndpointUrl.trim() || 'https://www.socialcrawl.dev') : altEndpointUrl.trim(),
-          apiKey: altApiKey.trim(),
-          apiHeaderName: altApiProvider === 'socialcrawl' ? 'x-api-key' : (altApiHeaderName.trim() || 'Authorization'),
-          testUrl: altTestUrl.trim() || undefined
-        })
+      const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
+      const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
+      const headers = await getAdminHeaders();
+
+      if (slot === 'socialcrawl') {
+        const res = await fetch('/api/test-alt-api', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            provider: 'socialcrawl',
+            endpointUrl: cleanEndpoint,
+            apiKey: rawKey,
+            apiHeaderName: 'x-api-key',
+            testUrl: altTestUrl.trim() || undefined
+          })
+        });
+        const data = await safeReadJsonResponse(res, 'خطا در تست SocialCrawl');
+        const ok = Boolean(res.ok && data.success);
+        const nextStatus: 'active' | 'exhausted' | 'invalid' =
+          ok ? 'active' : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
+
+        const nextRows = unifiedProviders.map((item) =>
+          item.id === row.id
+            ? {
+                ...item,
+                socialcrawl: {
+                  ...item.socialcrawl,
+                  status: nextStatus,
+                  remainingCredits:
+                    typeof data.data?.remainingCredits === 'number'
+                      ? data.data.remainingCredits
+                      : item.socialcrawl.remainingCredits,
+                  lastError: ok ? undefined : data.message
+                }
+              }
+            : item
+        );
+        await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+
+        const balText =
+          typeof data.data?.remainingCredits === 'number'
+            ? ` (${data.data.remainingCredits} کردیت)`
+            : '';
+        setSlotTestFeedback((prev) => ({
+          ...prev,
+          [scopeKey]: {
+            ok,
+            text: ok
+              ? `${data.message || 'اتصال تایید شد'}${balText}`
+              : (data.message || 'تست SocialCrawl ناموفق بود')
+          }
+        }));
+      } else {
+        const res = await fetch('/api/test-apify', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ token: rawKey, actorId: cleanActor })
+        });
+        const data = await safeReadJsonResponse(res, 'خطا در تست Apify');
+        const ok = Boolean(res.ok && data.success);
+        const nextStatus: 'active' | 'exhausted' | 'invalid' =
+          ok ? 'active' : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
+
+        const nextRows = unifiedProviders.map((item) =>
+          item.id === row.id
+            ? {
+                ...item,
+                [slot]: {
+                  ...item[slot],
+                  status: nextStatus,
+                  username: data.data?.username || item[slot].username,
+                  remainingCreditUsd:
+                    typeof data.data?.remainingCreditUsd === 'number'
+                      ? data.data.remainingCreditUsd
+                      : item[slot].remainingCreditUsd,
+                  monthlyUsageUsd:
+                    typeof data.data?.monthlyUsageUsd === 'number'
+                      ? data.data.monthlyUsageUsd
+                      : item[slot].monthlyUsageUsd,
+                  maxMonthlyUsageUsd:
+                    typeof data.data?.maxMonthlyUsageUsd === 'number'
+                      ? data.data.maxMonthlyUsageUsd
+                      : item[slot].maxMonthlyUsageUsd,
+                  lastError: ok ? undefined : data.message
+                }
+              }
+            : item
+        );
+        await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+
+        const creditText =
+          typeof data.data?.remainingCreditUsd === 'number'
+            ? ` ($${data.data.remainingCreditUsd.toFixed(2)})`
+            : '';
+        setSlotTestFeedback((prev) => ({
+          ...prev,
+          [scopeKey]: {
+            ok,
+            text: ok
+              ? `${data.message || 'توکن فعال است'}${creditText}`
+              : (data.message || 'خطا در اتصال به Apify')
+          }
+        }));
+      }
+    } catch (err: any) {
+      setSlotTestFeedback((prev) => ({
+        ...prev,
+        [scopeKey]: { ok: false, text: err?.message || 'خطا در ارتباط با سرور تست' }
+      }));
+    } finally {
+      setTestingScope(null);
+    }
+  };
+
+  const handleTestSingleUnifiedRow = async (row: UnifiedApiProviderRow) => {
+    const t1 = (row.apifyApi1?.token || '').trim();
+    const t2 = (row.apifyApi2?.token || '').trim();
+    const scKey = (row.socialcrawl?.apiKey || '').trim();
+
+    if (!t1 && !t2 && !scKey) {
+      setProviderTestResult({
+        ok: false,
+        message: `[${row.name || 'ردیف'}] هیچ کلید API در این سطر وارد نشده است.`
       });
-      const data = await safeReadJsonResponse(res, 'خطا در تست API جایگزین');
-      setAltTestResult({
-        ok: Boolean(res.ok && data.success),
-        message: data.message || (res.ok ? 'اتصال تایید شد.' : 'تست API جایگزین ناموفق بود.'),
-        details: data.details
+      return;
+    }
+
+    setTestingScope(row.id);
+    setProviderTestResult(null);
+
+    try {
+      const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
+      const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
+      const headers = await getAdminHeaders();
+
+      const testApifyToken = async (token: string) => {
+        if (!token) return null;
+        const res = await fetch('/api/test-apify', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ token, actorId: cleanActor })
+        });
+        const data = await safeReadJsonResponse(res, 'خطا در تست Apify');
+        const nextStatus: 'active' | 'exhausted' | 'invalid' =
+          res.ok && data.success ? 'active' : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
+        return { ok: Boolean(res.ok && data.success), status: nextStatus, data };
+      };
+
+      const testSocialCrawlKey = async (apiKey: string) => {
+        if (!apiKey) return null;
+        const res = await fetch('/api/test-alt-api', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            provider: 'socialcrawl',
+            endpointUrl: cleanEndpoint,
+            apiKey,
+            apiHeaderName: 'x-api-key',
+            testUrl: altTestUrl.trim() || undefined
+          })
+        });
+        const data = await safeReadJsonResponse(res, 'خطا در تست SocialCrawl');
+        const nextStatus: 'active' | 'exhausted' | 'invalid' =
+          res.ok && data.success ? 'active' : (data.data?.status === 'exhausted' ? 'exhausted' : 'invalid');
+        return { ok: Boolean(res.ok && data.success), status: nextStatus, data };
+      };
+
+      const [res1, res2, resSc] = await Promise.all([
+        testApifyToken(t1),
+        testApifyToken(t2),
+        testSocialCrawlKey(scKey)
+      ]);
+
+      const nextRows = unifiedProviders.map((item) => {
+        if (item.id !== row.id) return item;
+        return {
+          ...item,
+          apifyApi1: res1
+            ? {
+                ...item.apifyApi1,
+                status: res1.status,
+                username: res1.data?.data?.username || item.apifyApi1.username,
+                remainingCreditUsd:
+                  typeof res1.data?.data?.remainingCreditUsd === 'number'
+                    ? res1.data.data.remainingCreditUsd
+                    : item.apifyApi1.remainingCreditUsd,
+                monthlyUsageUsd:
+                  typeof res1.data?.data?.monthlyUsageUsd === 'number'
+                    ? res1.data.data.monthlyUsageUsd
+                    : item.apifyApi1.monthlyUsageUsd,
+                maxMonthlyUsageUsd:
+                  typeof res1.data?.data?.maxMonthlyUsageUsd === 'number'
+                    ? res1.data.data.maxMonthlyUsageUsd
+                    : item.apifyApi1.maxMonthlyUsageUsd,
+                lastError: res1.ok ? undefined : res1.data?.message
+              }
+            : item.apifyApi1,
+          apifyApi2: res2
+            ? {
+                ...item.apifyApi2,
+                status: res2.status,
+                username: res2.data?.data?.username || item.apifyApi2.username,
+                remainingCreditUsd:
+                  typeof res2.data?.data?.remainingCreditUsd === 'number'
+                    ? res2.data.data.remainingCreditUsd
+                    : item.apifyApi2.remainingCreditUsd,
+                monthlyUsageUsd:
+                  typeof res2.data?.data?.monthlyUsageUsd === 'number'
+                    ? res2.data.data.monthlyUsageUsd
+                    : item.apifyApi2.monthlyUsageUsd,
+                maxMonthlyUsageUsd:
+                  typeof res2.data?.data?.maxMonthlyUsageUsd === 'number'
+                    ? res2.data.data.maxMonthlyUsageUsd
+                    : item.apifyApi2.maxMonthlyUsageUsd,
+                lastError: res2.ok ? undefined : res2.data?.message
+              }
+            : item.apifyApi2,
+          socialcrawl: resSc
+            ? {
+                ...item.socialcrawl,
+                status: resSc.status,
+                remainingCredits:
+                  typeof resSc.data?.data?.remainingCredits === 'number'
+                    ? resSc.data.data.remainingCredits
+                    : item.socialcrawl.remainingCredits,
+                lastError: resSc.ok ? undefined : resSc.data?.message
+              }
+            : item.socialcrawl
+        };
+      });
+
+      await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+
+      setSlotTestFeedback((prev) => {
+        const next = { ...prev };
+        if (res1) next[`${row.id}::apify1`] = { ok: res1.ok, text: res1.ok ? (res1.data?.message || 'فعال') : (res1.data?.message || 'خطا') };
+        if (res2) next[`${row.id}::apify2`] = { ok: res2.ok, text: res2.ok ? (res2.data?.message || 'فعال') : (res2.data?.message || 'خطا') };
+        if (resSc) next[`${row.id}::sc`] = { ok: resSc.ok, text: resSc.ok ? (resSc.data?.message || 'فعال') : (resSc.data?.message || 'خطا') };
+        return next;
+      });
+
+      const summaryParts: string[] = [];
+      if (res1) summaryParts.push(`apify api 1: ${res1.ok ? 'فعال' : res1.data?.message || 'خطا'}`);
+      if (res2) summaryParts.push(`apify api 2: ${res2.ok ? 'فعال' : res2.data?.message || 'خطا'}`);
+      if (resSc) summaryParts.push(`socialcrawl.dev: ${resSc.ok ? 'فعال' : resSc.data?.message || 'خطا'}`);
+
+      const anyOk = Boolean(res1?.ok || res2?.ok || resSc?.ok);
+      const allOk = [res1, res2, resSc].filter(Boolean).every((r) => r?.ok);
+      setProviderTestResult({
+        ok: anyOk,
+        message: `[${row.name || 'ردیف'}] ${allOk ? 'همه کلیدهای این سطر فعال و تایید شدند.' : 'بررسی کلیدهای سطر انجام شد.'}`,
+        details: summaryParts.join(' | ')
       });
     } catch (err: any) {
-      setAltTestResult({
+      setProviderTestResult({
         ok: false,
-        message: 'خطا در برقراری ارتباط با سرور برای تست API جایگزین',
+        message: 'خطا در برقراری ارتباط با سرور تست',
         details: err?.message
       });
     } finally {
-      setIsTestingAltApi(false);
+      setTestingScope(null);
+    }
+  };
+
+  const handleTestAllUnifiedProviders = async () => {
+    const apifyPayloadList: Array<{ id: string; token: string; actorId?: string; label?: string }> = [];
+    const scPayloadList: Array<{ id: string; rowId: string; name?: string; apiKey: string }> = [];
+
+    unifiedProviders.forEach((row, idx) => {
+      const rowName = (row.name || '').trim() || `اکانت ${idx + 1}`;
+      if (row.apifyApi1?.token?.trim()) {
+        apifyPayloadList.push({
+          id: `${row.id}::apify1`,
+          token: row.apifyApi1.token.trim(),
+          actorId: apifyActor,
+          label: `${rowName} — apify api 1`
+        });
+      }
+      if (row.apifyApi2?.token?.trim()) {
+        apifyPayloadList.push({
+          id: `${row.id}::apify2`,
+          token: row.apifyApi2.token.trim(),
+          actorId: apifyActor,
+          label: `${rowName} — apify api 2`
+        });
+      }
+      if (row.socialcrawl?.apiKey?.trim()) {
+        scPayloadList.push({
+          id: `${row.id}::sc`,
+          rowId: row.id,
+          name: rowName,
+          apiKey: row.socialcrawl.apiKey.trim()
+        });
+      }
+    });
+
+    if (apifyPayloadList.length === 0 && scPayloadList.length === 0) {
+      setProviderTestResult({
+        ok: false,
+        message: 'ابتدا حداقل یک کلید Apify یا SocialCrawl.dev در سطرها وارد کنید.'
+      });
+      return;
+    }
+
+    setTestingScope('ALL');
+    setProviderTestResult(null);
+
+    try {
+      const cleanActor = (apifyActor || 'apify~instagram-scraper').trim() || 'apify~instagram-scraper';
+      const cleanEndpoint = (altEndpointUrl || 'https://www.socialcrawl.dev').trim() || 'https://www.socialcrawl.dev';
+      const headers = await getAdminHeaders();
+
+      const [apifyData, scData] = await Promise.all([
+        apifyPayloadList.length > 0
+          ? fetch('/api/test-apify', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ testAll: true, tokens: apifyPayloadList, actorId: cleanActor })
+            }).then((r) => safeReadJsonResponse(r, 'خطا در تست Apify'))
+          : Promise.resolve(null),
+        scPayloadList.length > 0
+          ? fetch('/api/test-alt-api', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                testAll: true,
+                provider: 'socialcrawl',
+                endpointUrl: cleanEndpoint,
+                keys: scPayloadList
+              })
+            }).then((r) => safeReadJsonResponse(r, 'خطا در تست SocialCrawl'))
+          : Promise.resolve(null)
+      ]);
+
+      const apifyMap = new Map<string, any>(
+        Array.isArray(apifyData?.results) ? apifyData.results.map((r: any) => [r.id, r]) : []
+      );
+      const scMap = new Map<string, any>(
+        Array.isArray(scData?.results) ? scData.results.map((r: any) => [r.id, r]) : []
+      );
+
+      const nextRows = unifiedProviders.map((row) => {
+        const m1 = apifyMap.get(`${row.id}::apify1`);
+        const m2 = apifyMap.get(`${row.id}::apify2`);
+        const mSc = scMap.get(`${row.id}::sc`);
+        return {
+          ...row,
+          apifyApi1: m1
+            ? {
+                ...row.apifyApi1,
+                status: m1.status || (m1.ok ? 'active' : 'invalid'),
+                username: m1.username || row.apifyApi1.username,
+                remainingCreditUsd: typeof m1.remainingCreditUsd === 'number' ? m1.remainingCreditUsd : row.apifyApi1.remainingCreditUsd,
+                monthlyUsageUsd: typeof m1.monthlyUsageUsd === 'number' ? m1.monthlyUsageUsd : row.apifyApi1.monthlyUsageUsd,
+                maxMonthlyUsageUsd: typeof m1.maxMonthlyUsageUsd === 'number' ? m1.maxMonthlyUsageUsd : row.apifyApi1.maxMonthlyUsageUsd,
+                lastError: m1.ok ? undefined : m1.message
+              }
+            : row.apifyApi1,
+          apifyApi2: m2
+            ? {
+                ...row.apifyApi2,
+                status: m2.status || (m2.ok ? 'active' : 'invalid'),
+                username: m2.username || row.apifyApi2.username,
+                remainingCreditUsd: typeof m2.remainingCreditUsd === 'number' ? m2.remainingCreditUsd : row.apifyApi2.remainingCreditUsd,
+                monthlyUsageUsd: typeof m2.monthlyUsageUsd === 'number' ? m2.monthlyUsageUsd : row.apifyApi2.monthlyUsageUsd,
+                maxMonthlyUsageUsd: typeof m2.maxMonthlyUsageUsd === 'number' ? m2.maxMonthlyUsageUsd : row.apifyApi2.maxMonthlyUsageUsd,
+                lastError: m2.ok ? undefined : m2.message
+              }
+            : row.apifyApi2,
+          socialcrawl: mSc
+            ? {
+                ...row.socialcrawl,
+                status: mSc.status || (mSc.ok ? 'active' : 'invalid'),
+                remainingCredits: typeof mSc.remainingCredits === 'number' ? mSc.remainingCredits : row.socialcrawl.remainingCredits,
+                lastError: mSc.ok ? undefined : mSc.message
+              }
+            : row.socialcrawl
+        };
+      });
+
+      await persistUnifiedProviders(nextRows, { showSavedBanner: false });
+
+      setSlotTestFeedback((prev) => {
+        const next = { ...prev };
+        unifiedProviders.forEach((row) => {
+          const m1 = apifyMap.get(`${row.id}::apify1`);
+          const m2 = apifyMap.get(`${row.id}::apify2`);
+          const mSc = scMap.get(`${row.id}::sc`);
+          if (m1) next[`${row.id}::apify1`] = { ok: Boolean(m1.ok), text: m1.message || (m1.ok ? 'فعال' : 'نامعتبر') };
+          if (m2) next[`${row.id}::apify2`] = { ok: Boolean(m2.ok), text: m2.message || (m2.ok ? 'فعال' : 'نامعتبر') };
+          if (mSc) next[`${row.id}::sc`] = { ok: Boolean(mSc.ok), text: mSc.message || (mSc.ok ? 'فعال' : 'نامعتبر') };
+        });
+        return next;
+      });
+
+      const parts: string[] = [];
+      if (apifyData?.message) parts.push(`Apify: ${apifyData.message}`);
+      if (scData?.message) parts.push(`SocialCrawl: ${scData.message}`);
+      const anyOk = Boolean((apifyData?.activeCount || 0) > 0 || (scData?.activeCount || 0) > 0);
+      setProviderTestResult({
+        ok: anyOk,
+        message: 'بررسی هم‌زمان همه کلیدهای Apify و SocialCrawl.dev انجام شد.',
+        details: parts.join(' | ')
+      });
+    } catch (err: any) {
+      setProviderTestResult({
+        ok: false,
+        message: 'خطا در برقراری ارتباط با سرور تست',
+        details: err?.message
+      });
+    } finally {
+      setTestingScope(null);
     }
   };
 
@@ -2064,7 +2302,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
           {/* Tab Content Area */}
           <div className="gc-admin-main-pane flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
-            <div className="max-w-7xl mx-auto w-full">
+            <div className="w-full">
 
             {/* 1. Dashboard Tab */}
             {activeTab === 'dashboard' && (
@@ -2240,6 +2478,72 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 2. Contents & Moderation Tab */}
             {activeTab === 'contents' && (
               <div className="space-y-4">
+                {/* Content Moderation & Publishing Settings */}
+                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
+                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                      <Settings className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm sm:text-base font-bold gc-admin-text">
+                        تنظیمات نظارت و انتشار محتوا
+                      </h4>
+                      <p className="text-xs gc-admin-muted">کنترل پیش‌فرض نحوه تایید و انتشار پست‌های کاربران</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
+                      <div>
+                        <span className="text-xs sm:text-sm font-bold gc-admin-text block">
+                          فعال‌سازی تأیید محتوا پیش از انتشار عمومی
+                        </span>
+                        <p className="text-[11px] gc-admin-muted mt-0.5">
+                          در صورت فعال بودن، پست‌های کاربران عادی پس از بررسی ادمین در سایت قرار می‌گیرند.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onUpdateSiteSettings({
+                          ...siteSettings,
+                          requireContentApproval: !siteSettings.requireContentApproval
+                        })}
+                        className={`p-1 text-2xl transition cursor-pointer shrink-0 ${
+                          siteSettings.requireContentApproval ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
+                        }`}
+                      >
+                        {siteSettings.requireContentApproval ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
+                      </button>
+                    </div>
+
+                    <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
+                      <div>
+                        <span className="text-xs sm:text-sm font-bold gc-admin-text block">
+                          امکان افزودن پست و کانال تلگرام
+                        </span>
+                        <p className="text-[11px] gc-admin-muted mt-0.5">
+                          فعال‌سازی ثبت لینک‌های پست تلگرام و دریافت مستقیم متن، تصویر یا ویدیوی آن توسط کاربران
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        id="btn-toggle-allow-telegram"
+                        onClick={() => onUpdateSiteSettings({
+                          ...siteSettings,
+                          allowTelegram: !(siteSettings.allowTelegram ?? true)
+                        })}
+                        className={`btn-toggle-allow-telegram p-1 text-2xl transition cursor-pointer shrink-0 ${
+                          (siteSettings.allowTelegram ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
+                        }`}
+                      >
+                        {(siteSettings.allowTelegram ?? true) ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Filter controls */}
                 <div className="gc-admin-toolbar flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl">
                   <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
@@ -2494,7 +2798,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* 2.5. Admin Batch Source Importer Tab (10 items per page) */}
             {activeTab === 'batch_import' && (
-              <div id="admin-batch-import-panel" className="space-y-5 max-w-5xl mx-auto">
+              <div id="admin-batch-import-panel" className="space-y-5 w-full">
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
                     <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
@@ -2998,7 +3302,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* 4. Database & Backups Tab */}
             {activeTab === 'database' && (
-              <div className="space-y-6 max-w-4xl mx-auto">
+              <div className="space-y-6 w-full">
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
                     <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
@@ -3207,7 +3511,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* 5. Diagnostic Tab */}
             {activeTab === 'diagnostic' && (
-              <div className="space-y-6 max-w-4xl mx-auto">
+              <div className="space-y-6 w-full">
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b gc-admin-divider pb-3">
                     <div className="flex items-center gap-3">
@@ -3592,70 +3896,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* 6. Settings Tab */}
             {activeTab === 'settings' && (
-              <div className="max-w-2xl mx-auto space-y-6">
-                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
-                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
-                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
-                      <Settings className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm sm:text-base font-bold gc-admin-text">
-                        تنظیمات نظارت و انتشار محتوا
-                      </h4>
-                      <p className="text-xs gc-admin-muted">کنترل پیش‌فرض نحوه تایید و انتشار پست‌های کاربران</p>
-                    </div>
-                  </div>
-
-                  <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
-                    <div>
-                      <span className="text-xs sm:text-sm font-bold gc-admin-text block">
-                        فعال‌سازی تأیید محتوا پیش از انتشار عمومی
-                      </span>
-                      <p className="text-[11px] gc-admin-muted mt-0.5">
-                        در صورت فعال بودن، پست‌های کاربران عادی پس از بررسی ادمین در سایت قرار می‌گیرند.
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => onUpdateSiteSettings({
-                        ...siteSettings,
-                        requireContentApproval: !siteSettings.requireContentApproval
-                      })}
-                      className={`p-1 text-2xl transition cursor-pointer shrink-0 ${
-                        siteSettings.requireContentApproval ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
-                      }`}
-                    >
-                      {siteSettings.requireContentApproval ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
-                    </button>
-                  </div>
-
-                  <div className="gc-admin-inset p-4 rounded-xl flex items-center justify-between gap-4">
-                    <div>
-                      <span className="text-xs sm:text-sm font-bold gc-admin-text block">
-                        امکان افزودن پست و کانال تلگرام
-                      </span>
-                      <p className="text-[11px] gc-admin-muted mt-0.5">
-                        فعال‌سازی ثبت لینک‌های پست تلگرام و دریافت مستقیم متن، تصویر یا ویدیوی آن توسط کاربران
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      id="btn-toggle-allow-telegram"
-                      onClick={() => onUpdateSiteSettings({
-                        ...siteSettings,
-                        allowTelegram: !(siteSettings.allowTelegram ?? true)
-                      })}
-                      className={`btn-toggle-allow-telegram p-1 text-2xl transition cursor-pointer shrink-0 ${
-                        (siteSettings.allowTelegram ?? true) ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
-                      }`}
-                    >
-                      {(siteSettings.allowTelegram ?? true) ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
-                    </button>
-                  </div>
-                </div>
-
+              <div className="w-full space-y-6">
                 {/* Composio Settings Card inside Settings Tab */}
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                   <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
@@ -3706,580 +3947,630 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                   </div>
                 </div>
 
-                {/* Apify API Configuration Card (Multi-Token Failover Pool) */}
-                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
-                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
-                    <div className="flex items-center gap-3">
-                      <div className="gc-admin-icon-surface p-2.5 rounded-xl shrink-0">
-                        <Zap className="w-6 h-6" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
-                          <span>تنظیمات Apify API Token & Actor</span>
-                          <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[11px] font-bold">
-                            {apifyTokens.filter((t) => t.enabled !== false && t.status !== 'exhausted' && t.status !== 'invalid').length} فعال از {apifyTokens.length}
-                          </span>
-                        </h4>
-                        <p className="text-xs gc-admin-muted">
-                          امکان افزودن چندین API؛ در زمان پایان اعتبار هرکدام، سیستم خودکار از API بعدی استفاده می‌کند
-                        </p>
-                      </div>
-                    </div>
+                {/* Unified API Providers Pool (Merged Apify + SocialCrawl.dev 18+ + Notepad) */}
+                {(() => {
+                  const allApifySlots = unifiedProviders.flatMap((r) =>
+                    r.enabled === false
+                      ? []
+                      : [r.apifyApi1, r.apifyApi2].filter((s) => Boolean(s?.token?.trim()))
+                  );
+                  const activeApifyCount = allApifySlots.filter(
+                    (s) => s.status !== 'exhausted' && s.status !== 'invalid'
+                  ).length;
 
-                    <button
-                      type="button"
-                      onClick={handleTestAllApifyTokens}
-                      disabled={testingTokenId !== null || apifyTokens.length === 0}
-                      className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${testingTokenId === 'ALL' ? 'animate-spin' : ''}`} />
-                      <span>{testingTokenId === 'ALL' ? 'در حال بررسی...' : 'تست همه API ها'}</span>
-                    </button>
-                  </div>
+                  const allScSlots = unifiedProviders
+                    .filter((r) => r.enabled !== false && Boolean(r.socialcrawl?.apiKey?.trim()))
+                    .map((r) => r.socialcrawl);
+                  const activeScCount = allScSlots.filter(
+                    (s) => s.status !== 'exhausted' && s.status !== 'invalid'
+                  ).length;
 
-                  {/* Global Actor ID */}
-                  <div className="space-y-1">
-                    <label className="text-xs font-bold gc-admin-muted block">شناسه اکتور پیش‌فرض Apify Actor ID:</label>
-                    <input
-                      type="text"
-                      id="apify-actor-id-input"
-                      value={apifyActor}
-                      onChange={(e) => setApifyActor(e.target.value)}
-                      placeholder="apify~instagram-scraper"
-                      className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                    />
-                  </div>
-
-                  {/* Existing Apify API Tokens List */}
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold gc-admin-muted flex items-center gap-1.5">
-                        <Key className="w-3.5 h-3.5" />
-                        <span>لیست کلیدهای API به ترتیب اولویت اجرا:</span>
+                  const renderSlotBadge = (
+                    status: 'active' | 'exhausted' | 'invalid' | 'unknown' | undefined,
+                    rowEnabled: boolean
+                  ) => {
+                    if (!rowEnabled) {
+                      return (
+                        <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                          غیرفعال
+                        </span>
+                      );
+                    }
+                    if (status === 'active') {
+                      return (
+                        <span className="gc-badge-success px-2 py-0.5 rounded-md text-[10px] font-bold">
+                          فعال
+                        </span>
+                      );
+                    }
+                    if (status === 'exhausted') {
+                      return (
+                        <span className="gc-badge-warning px-2 py-0.5 rounded-md text-[10px] font-bold">
+                          پایان اعتبار
+                        </span>
+                      );
+                    }
+                    if (status === 'invalid') {
+                      return (
+                        <span className="gc-badge-danger px-2 py-0.5 rounded-md text-[10px] font-bold">
+                          نامعتبر
+                        </span>
+                      );
+                    }
+                    return (
+                      <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                        تست نشده
                       </span>
-                    </div>
+                    );
+                  };
 
-                    {apifyTokens.length === 0 ? (
-                      <div className="gc-admin-inset p-4 rounded-xl text-center text-xs gc-admin-muted">
-                        هنوز هیچ کلید Apify API ثبت نشده است. از بخش زیر اولین API خود را اضافه کنید.
-                      </div>
-                    ) : (
-                      <div className="space-y-2.5">
-                        {apifyTokens.map((entry, idx) => {
-                          const isRevealed = Boolean(revealedApifyIds[entry.id]);
-                          const isEnabled = entry.enabled !== false;
-                          const isThisTesting = testingTokenId === entry.id;
-
-                          const statusBadge = (() => {
-                            if (!isEnabled) {
-                              return (
-                                <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
-                                  غیرفعال
-                                </span>
-                              );
-                            }
-                            if (entry.status === 'active') {
-                              return (
-                                <span className="gc-badge-success px-2 py-0.5 rounded-md text-[10px]">
-                                  فعال
-                                </span>
-                              );
-                            }
-                            if (entry.status === 'exhausted') {
-                              return (
-                                <span className="gc-badge-warning px-2 py-0.5 rounded-md text-[10px]">
-                                  پایان اعتبار
-                                </span>
-                              );
-                            }
-                            if (entry.status === 'invalid') {
-                              return (
-                                <span className="gc-badge-danger px-2 py-0.5 rounded-md text-[10px]">
-                                  نامعتبر
-                                </span>
-                              );
-                            }
-                            return (
-                              <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
-                                تست نشده
+                  return (
+                    <div id="unified-api-providers-card" className="gc-admin-card p-5 rounded-2xl space-y-4">
+                      {/* Compact Top Header */}
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b gc-admin-divider pb-3.5 gap-3">
+                        <div className="flex items-start gap-3">
+                          <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                            <Zap className="w-5 h-5" />
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="text-sm sm:text-base font-bold gc-admin-text">
+                                استخر یکپارچه APIهای Apify و SocialCrawl.dev (+18)
+                              </h4>
+                              <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums">
+                                Apify: {activeApifyCount}/{allApifySlots.length} فعال
                               </span>
-                            );
-                          })();
-
-                          return (
-                            <div
-                              key={entry.id}
-                              className={`gc-admin-inset p-3.5 rounded-xl space-y-2.5 transition ${
-                                !isEnabled ? 'opacity-60' : ''
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="gc-badge-primary px-2 py-0.5 rounded-md text-[10px] font-mono">
-                                    #{idx + 1}
-                                  </span>
-                                  <input
-                                    type="text"
-                                    value={entry.label || ''}
-                                    onChange={(e) => handleUpdateApifyTokenField(entry.id, { label: e.target.value })}
-                                    placeholder={`API ${idx + 1}`}
-                                    className="gc-admin-input border rounded-lg px-2.5 py-1 text-xs font-bold w-36 sm:w-44 outline-none"
-                                  />
-                                  {statusBadge}
-                                  {entry.username && (
-                                    <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-mono dir-ltr">
-                                      @{entry.username}
-                                    </span>
-                                  )}
-                                  {typeof entry.remainingCreditUsd === 'number' && (
-                                    <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-mono dir-ltr">
-                                      ${entry.remainingCreditUsd.toFixed(2)} باقیمانده
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleMoveApifyToken(idx, -1)}
-                                    disabled={idx === 0}
-                                    title="افزایش اولویت"
-                                    className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
-                                  >
-                                    <ArrowUp className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleMoveApifyToken(idx, 1)}
-                                    disabled={idx === apifyTokens.length - 1}
-                                    title="کاهش اولویت"
-                                    className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
-                                  >
-                                    <ArrowDown className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleTestSingleApifyToken(entry)}
-                                    disabled={testingTokenId !== null}
-                                    className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                  >
-                                    <RefreshCw className={`w-3 h-3 ${isThisTesting ? 'animate-spin' : ''}`} />
-                                    <span>تست</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleApifyTokenEnabled(entry.id)}
-                                    title={isEnabled ? 'غیرفعال کردن' : 'فعال کردن'}
-                                    className={`p-1 cursor-pointer ${isEnabled ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
-                                  >
-                                    {isEnabled ? <ToggleRight className="w-6 h-6" /> : <ToggleLeft className="w-6 h-6" />}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveApifyToken(entry.id)}
-                                    title="حذف توکن"
-                                    className="btn-admin-action-delete p-1.5 rounded-lg cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type={isRevealed ? 'text' : 'password'}
-                                  id={idx === 0 ? 'apify-api-token-input' : `apify-api-token-input-${idx}`}
-                                  value={entry.token}
-                                  onChange={(e) =>
-                                    handleUpdateApifyTokenField(entry.id, {
-                                      token: e.target.value,
-                                      status: 'unknown',
-                                      lastError: undefined
-                                    })
-                                  }
-                                  placeholder="apify_api_..."
-                                  className="gc-admin-input flex-1 border rounded-xl px-3 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRevealedApifyIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                                  }
-                                  title={isRevealed ? 'مخفی کردن توکن' : 'نمایش توکن'}
-                                  className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
-                                >
-                                  {isRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                                </button>
-                              </div>
-
-                              {entry.lastError && entry.status !== 'active' && (
-                                <p className="text-[11px] gc-admin-muted leading-relaxed">
-                                  آخرین وضعیت: {entry.lastError}
-                                </p>
-                              )}
+                              <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[11px] font-bold tabular-nums">
+                                SocialCrawl: {activeScCount}/{allScSlots.length} فعال
+                              </span>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Add New Apify API Form */}
-                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-2.5 border border-dashed gc-admin-divider">
-                    <span className="text-xs font-bold gc-admin-text flex items-center gap-1.5">
-                      <Plus className="w-4 h-4" />
-                      <span>افزودن Apify API جدید (پشتیبان / جایگزین خودکار)</span>
-                    </span>
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                      <input
-                        type="text"
-                        id="apify-new-label-input"
-                        value={newApifyLabel}
-                        onChange={(e) => setNewApifyLabel(e.target.value)}
-                        placeholder="نام اکانت (اختیاری)"
-                        className="gc-admin-input sm:col-span-4 border rounded-xl px-3 py-2 text-xs outline-none"
-                      />
-                      <input
-                        type="password"
-                        id="apify-new-token-input"
-                        value={newApifyToken}
-                        onChange={(e) => setNewApifyToken(e.target.value)}
-                        placeholder="توکن جدید: apify_api_..."
-                        className="gc-admin-input sm:col-span-5 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                      />
-                      <button
-                        type="button"
-                        id="btn-add-apify-token"
-                        onClick={handleAddApifyToken}
-                        className="gc-admin-primary-btn sm:col-span-3 px-3 py-2 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>افزودن API</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {apifyTestResult && (
-                    <div className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
-                      apifyTestResult.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
-                    }`}>
-                      <span>{apifyTestResult.message}</span>
-                      {apifyTestResult.details && <span className="text-[11px] font-mono gc-admin-muted">{apifyTestResult.details}</span>}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between pt-1">
-                    {apifySaveSuccess && (
-                      <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
-                        <Check className="w-4 h-4" />
-                        تنظیمات Apify ذخیره شد.
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSaveApifySettings}
-                      className="gc-admin-primary-btn mr-auto px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
-                    >
-                      ذخیره تنظیمات Apify
-                    </button>
-                  </div>
-                </div>
-
-                {/* 18+ / Age-Restricted Alternative & Complementary API Card */}
-                <div id="age-restricted-alt-api-card" className="gc-admin-card p-5 rounded-2xl space-y-4">
-                  <div className="flex items-center justify-between border-b gc-admin-divider pb-3 gap-3 flex-wrap">
-                    <div className="flex items-center gap-3">
-                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
-                        <ShieldAlert className="w-6 h-6" />
-                      </div>
-                      <div>
-                        <h4 className="text-sm sm:text-base font-bold gc-admin-text flex items-center gap-2 flex-wrap">
-                          <span>API جایگزین و مکمل محتواهای بالای ۱۸ سال (+18)</span>
-                          <span className={`${enableAltApi ? 'gc-badge-success' : 'gc-admin-meta-badge'} px-2 py-0.5 rounded-md text-[11px] font-bold`}>
-                            {enableAltApi ? 'فعال (خودکار)' : 'غیرفعال'}
-                          </span>
-                        </h4>
-                        <p className="text-xs gc-admin-muted">
-                          زمانی که محتوایی با API معمولی دانلود نشود و پیام محدودیت سنی (+18 / Age-Restricted) داشته باشد، با این API تکمیل و دانلود می‌شود
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      id="btn-toggle-alt-api"
-                      onClick={() => handleSaveAltApiSettings(!enableAltApi)}
-                      title={enableAltApi ? 'غیرفعال کردن API جایگزین +18' : 'فعال کردن API جایگزین +18'}
-                      className={`p-1 text-2xl transition cursor-pointer shrink-0 ${
-                        enableAltApi ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'
-                      }`}
-                    >
-                      {enableAltApi ? <ToggleRight className="w-9 h-9" /> : <ToggleLeft className="w-9 h-9" />}
-                    </button>
-                  </div>
-
-                  {/* Provider Selection */}
-                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-xs font-bold gc-admin-muted">سرویس جایگزین (Alternative API Provider):</span>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAltApiProvider('socialcrawl');
-                            if (!altEndpointUrl.trim()) setAltEndpointUrl('https://www.socialcrawl.dev');
-                            setAltApiHeaderName('x-api-key');
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                            altApiProvider === 'socialcrawl' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                          }`}
-                        >
-                          SocialCrawl.dev (+18)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAltApiProvider('apify')}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                            altApiProvider === 'apify' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                          }`}
-                        >
-                          Apify اختصاصی (+18)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setAltApiProvider('custom_http')}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                            altApiProvider === 'custom_http' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                          }`}
-                        >
-                          سرویس HTTP دلخواه
-                        </button>
-                      </div>
-                    </div>
-
-                    {altApiProvider === 'socialcrawl' ? (
-                      <div className="space-y-3 pt-1">
-                        <div className="gc-admin-card p-3 rounded-xl text-[11px] gc-admin-muted leading-relaxed flex flex-wrap items-center justify-between gap-2">
-                          <span>
-                            متصل به سرویس <strong className="gc-admin-text font-mono">socialcrawl.dev</strong> (پشتیبانی از اینستاگرام، یوتیوب، X و تیک‌تاک با هدر <code className="font-mono gc-admin-text">x-api-key</code>)
-                          </span>
-                          <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md font-mono text-[10px]">
-                            /v1/instagram/post &amp; /v1/youtube/video
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                          <div className="sm:col-span-7 space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">
-                              کلید API سرویس SocialCrawl (x-api-key):
-                            </label>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type={revealAltKey ? 'text' : 'password'}
-                                id="alt-api-key-input"
-                                value={altApiKey}
-                                onChange={(e) => setAltApiKey(e.target.value)}
-                                placeholder="sc_..."
-                                className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setRevealAltKey((v) => !v)}
-                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
-                                title={revealAltKey ? 'مخفی کردن' : 'نمایش'}
-                              >
-                                {revealAltKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="sm:col-span-5 space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">آدرس پایه (Base URL):</label>
-                            <input
-                              type="text"
-                              id="alt-endpoint-url-input"
-                              value={altEndpointUrl}
-                              onChange={(e) => setAltEndpointUrl(e.target.value)}
-                              placeholder="https://www.socialcrawl.dev"
-                              className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    ) : altApiProvider === 'apify' ? (
-                      <div className="space-y-3 pt-1">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">
-                              شناسه اکتور جایگزین (+18 Actor ID):
-                            </label>
-                            <input
-                              type="text"
-                              id="alt-apify-actor-input"
-                              value={altApifyActorId}
-                              onChange={(e) => setAltApifyActorId(e.target.value)}
-                              placeholder="apify~instagram-scraper"
-                              className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">
-                              توکن Apify جایگزین (اختیاری - در صورت خالی بودن از استخر بالا):
-                            </label>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type={revealAltToken ? 'text' : 'password'}
-                                id="alt-apify-token-input"
-                                value={altApifyToken}
-                                onChange={(e) => setAltApifyToken(e.target.value)}
-                                placeholder="apify_api_..."
-                                className="gc-admin-input flex-1 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setRevealAltToken((v) => !v)}
-                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
-                                title={revealAltToken ? 'مخفی کردن' : 'نمایش'}
-                              >
-                                {revealAltToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
-                            </div>
+                            <p className="text-xs gc-admin-muted leading-relaxed">
+                              ابتدا کلیدهای <span className="font-mono gc-admin-text">apify api 1</span> و <span className="font-mono gc-admin-text">apify api 2</span> به ترتیب اجرا و با اتمام اعتبار جابه‌جا می‌شوند؛ برای محتواهای +18 ناموفق، چرخش خودکار بین کلیدهای <span className="font-mono gc-admin-text">socialcrawl.dev</span> انجام می‌شود.
+                            </p>
                           </div>
                         </div>
 
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          <button
+                            type="button"
+                            id="btn-toggle-alt-api"
+                            onClick={() =>
+                              persistUnifiedProviders(unifiedProviders, {
+                                overrideEnableAltApi: !enableAltApi,
+                                showSavedBanner: true
+                              })
+                            }
+                            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition cursor-pointer ${
+                              enableAltApi ? 'gc-badge-success' : 'gc-admin-subtle-btn'
+                            }`}
+                            title={enableAltApi ? 'غیرفعال کردن جایگزین +18' : 'فعال کردن جایگزین +18'}
+                          >
+                            <ShieldAlert className="w-3.5 h-3.5" />
+                            <span>جایگزین +18: {enableAltApi ? 'فعال' : 'غیرفعال'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            id="btn-test-all-unified-apis"
+                            onClick={handleTestAllUnifiedProviders}
+                            disabled={testingScope !== null || unifiedProviders.length === 0}
+                            className="gc-admin-subtle-btn px-3 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${testingScope === 'ALL' ? 'animate-spin' : ''}`} />
+                            <span>{testingScope === 'ALL' ? 'در حال بررسی...' : 'تست همه API ها'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            id="btn-add-unified-provider-row"
+                            onClick={handleAddUnifiedProviderRow}
+                            className="gc-admin-primary-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer active:scale-95"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>ADD</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Compact Global Config Bar */}
+                      <div className="gc-admin-inset p-3.5 rounded-xl grid grid-cols-1 md:grid-cols-3 gap-3 border gc-admin-divider">
                         <div className="space-y-1">
-                          <label className="text-xs font-bold gc-admin-muted block">
-                            کوکی / Session ID اکانت تایید شده +18 (اختیاری - جهت عبور از محدودیت سنی):
+                          <label htmlFor="apify-actor-id-input" className="text-[11px] font-bold gc-admin-muted block">
+                            شناسه اکتور Apify Actor ID:
                           </label>
-                          <div className="flex items-center gap-2">
-                            <input
-                              type={revealAltCookie ? 'text' : 'password'}
-                              id="alt-session-cookie-input"
-                              value={altSessionCookie}
-                              onChange={(e) => setAltSessionCookie(e.target.value)}
-                              placeholder="sessionid=... یا رشته JSON کوکی‌ها"
-                              className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setRevealAltCookie((v) => !v)}
-                              className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
-                              title={revealAltCookie ? 'مخفی کردن' : 'نمایش'}
-                            >
-                              {revealAltCookie ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
+                          <input
+                            type="text"
+                            id="apify-actor-id-input"
+                            value={apifyActor}
+                            onChange={(e) => setApifyActor(e.target.value)}
+                            placeholder="apify~instagram-scraper"
+                            className="gc-admin-input w-full border rounded-xl px-3 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                          />
                         </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-3 pt-1">
+
                         <div className="space-y-1">
-                          <label className="text-xs font-bold gc-admin-muted block">
-                            آدرس Endpoint سرویس جایگزین (پشتیبانی از POST یا {'{url}'} در GET):
+                          <label htmlFor="alt-endpoint-url-input" className="text-[11px] font-bold gc-admin-muted block">
+                            آدرس پایه SocialCrawl.dev Base URL:
                           </label>
                           <input
                             type="text"
                             id="alt-endpoint-url-input"
                             value={altEndpointUrl}
                             onChange={(e) => setAltEndpointUrl(e.target.value)}
-                            placeholder="https://api.example.com/v1/extract?url={url}"
-                            className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
+                            placeholder="https://www.socialcrawl.dev"
+                            className="gc-admin-input w-full border rounded-xl px-3 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
                           />
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-                          <div className="sm:col-span-4 space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">نام هدر (Header Name):</label>
-                            <input
-                              type="text"
-                              id="alt-api-header-input"
-                              value={altApiHeaderName}
-                              onChange={(e) => setAltApiHeaderName(e.target.value)}
-                              placeholder="Authorization"
-                              className="gc-admin-input w-full border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                            />
-                          </div>
-
-                          <div className="sm:col-span-8 space-y-1">
-                            <label className="text-xs font-bold gc-admin-muted block">کلید / توکن API سرویس جایگزین:</label>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type={revealAltKey ? 'text' : 'password'}
-                                id="alt-api-key-input"
-                                value={altApiKey}
-                                onChange={(e) => setAltApiKey(e.target.value)}
-                                placeholder="API Key / Bearer Token"
-                                className="gc-admin-input flex-1 border rounded-xl px-3 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setRevealAltKey((v) => !v)}
-                                className="gc-admin-subtle-btn p-2 rounded-xl cursor-pointer shrink-0"
-                                title={revealAltKey ? 'مخفی کردن' : 'نمایش'}
-                              >
-                                {revealAltKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                              </button>
-                            </div>
-                          </div>
+                        <div className="space-y-1">
+                          <label htmlFor="alt-api-test-url-input" className="text-[11px] font-bold gc-admin-muted block">
+                            لینک تست زنده +18 (پیش‌فرض):
+                          </label>
+                          <input
+                            type="url"
+                            id="alt-api-test-url-input"
+                            value={altTestUrl}
+                            onChange={(e) => setAltTestUrl(e.target.value)}
+                            placeholder="https://www.instagram.com/p/DfsMaVAOH2x/"
+                            className="gc-admin-input w-full border rounded-xl px-3 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                          />
                         </div>
                       </div>
-                    )}
-                  </div>
 
-                  {/* Test Link + Actions */}
-                  <div className="gc-admin-inset p-3.5 rounded-xl space-y-2.5">
-                    <label className="text-xs font-bold gc-admin-muted block">
-                      لینک نمونه دارای محدودیت سنی +18 برای تست عملکرد (اختیاری):
-                    </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="url"
-                        id="alt-api-test-url-input"
-                        value={altTestUrl}
-                        onChange={(e) => setAltTestUrl(e.target.value)}
-                        placeholder="https://www.instagram.com/reel/... یا https://www.youtube.com/watch?v=..."
-                        className="gc-admin-input flex-1 border rounded-xl px-3.5 py-2 text-xs font-mono outline-none dir-ltr text-left"
-                      />
-                      <button
-                        type="button"
-                        id="btn-test-alt-api"
-                        onClick={handleTestAltApi}
-                        disabled={isTestingAltApi}
-                        className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${isTestingAltApi ? 'animate-spin' : ''}`} />
-                        <span>{isTestingAltApi ? 'در حال تست...' : 'تست API جایگزین'}</span>
-                      </button>
+                      {/* 4-Row Provider Entries */}
+                      <div className="space-y-3">
+                        {unifiedProviders.length === 0 ? (
+                          <div className="gc-admin-inset p-6 rounded-xl text-center space-y-3 border border-dashed gc-admin-divider">
+                            <p className="text-xs gc-admin-muted">هنوز هیچ سطری ثبت نشده است. با دکمه ADD اولین سطر چهارردیفه را بسازید.</p>
+                            <button
+                              type="button"
+                              onClick={handleAddUnifiedProviderRow}
+                              className="gc-admin-primary-btn px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Plus className="w-4 h-4" />
+                              <span>ADD</span>
+                            </button>
+                          </div>
+                        ) : (
+                          unifiedProviders.map((row, idx) => {
+                            const isEnabled = row.enabled !== false;
+                            const isRowTesting = testingScope === row.id;
+                            const key1RevealId = `${row.id}-apify1`;
+                            const key2RevealId = `${row.id}-apify2`;
+                            const keyScRevealId = `${row.id}-sc`;
+
+                            return (
+                              <div
+                                key={row.id}
+                                className={`gc-admin-inset p-3.5 rounded-xl border gc-admin-divider space-y-2.5 transition ${
+                                  !isEnabled ? 'opacity-60' : ''
+                                }`}
+                              >
+                                {/* Compact Row Toolbar */}
+                                <div className="flex items-center justify-between gap-2 pb-2 border-b gc-admin-divider flex-wrap">
+                                  <div className="flex items-center gap-2">
+                                    <span className="gc-badge-primary px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums shrink-0">
+                                      #{idx + 1}
+                                    </span>
+                                    <span className="text-xs font-bold gc-admin-text truncate max-w-[220px]">
+                                      {row.name?.trim() || `اکانت ${idx + 1}`}
+                                    </span>
+                                    {!isEnabled && (
+                                      <span className="gc-admin-meta-badge px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                        غیرفعال
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveUnifiedProviderRow(idx, -1)}
+                                      disabled={idx === 0}
+                                      title="افزایش اولویت"
+                                      className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveUnifiedProviderRow(idx, 1)}
+                                      disabled={idx === unifiedProviders.length - 1}
+                                      title="کاهش اولویت"
+                                      className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer disabled:opacity-35"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleTestSingleUnifiedRow(row)}
+                                      disabled={testingScope !== null}
+                                      className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${isRowTesting ? 'animate-spin' : ''}`} />
+                                      <span>{isRowTesting ? 'تست...' : 'تست ردیف'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleToggleUnifiedProviderEnabled(row.id)}
+                                      title={isEnabled ? 'غیرفعال کردن سطر' : 'فعال کردن سطر'}
+                                      className={`p-1 cursor-pointer ${isEnabled ? 'gc-admin-toggle-on' : 'gc-admin-toggle-off'}`}
+                                    >
+                                      {isEnabled ? <ToggleRight className="w-6 h-6" /> : <ToggleLeft className="w-6 h-6" />}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveUnifiedProviderRow(row.id)}
+                                      title="حذف سطر"
+                                      className="btn-admin-action-delete p-1.5 rounded-lg cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* 4 Fields in One Shared Row: name | apify api 1 | apify api 2 | socialcrawl.dev */}
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,0.75fr)_minmax(0,1.08fr)_minmax(0,1.08fr)_minmax(0,1.09fr)] gap-3 items-start">
+                                  {/* Field 1: name */}
+                                  <div className="space-y-1.5 min-w-0">
+                                    <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
+                                      <label
+                                        htmlFor={`unified-name-${row.id}`}
+                                        className="text-[11px] font-bold font-mono gc-admin-text dir-ltr"
+                                      >
+                                        name
+                                      </label>
+                                    </div>
+                                    <input
+                                      id={`unified-name-${row.id}`}
+                                      type="text"
+                                      value={row.name}
+                                      onChange={(e) => handleUpdateProviderRowName(row.id, e.target.value)}
+                                      placeholder={`اکانت ${idx + 1}`}
+                                      className="gc-admin-input w-full border rounded-xl px-2.5 py-1.5 text-xs font-bold outline-none"
+                                    />
+                                  </div>
+
+                                  {/* Field 2: apify api 1 */}
+                                  {(() => {
+                                    const scopeKey = `${row.id}::apify1`;
+                                    const isSlotTesting =
+                                      testingScope === scopeKey || testingScope === row.id || testingScope === 'ALL';
+                                    const fb = slotTestFeedback[scopeKey];
+                                    const errorOrMsg = fb?.text || (row.apifyApi1?.status !== 'active' ? row.apifyApi1?.lastError : undefined);
+                                    return (
+                                      <div className="space-y-1.5 min-w-0">
+                                        <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
+                                          <label
+                                            htmlFor={`unified-apify1-${row.id}`}
+                                            className="text-[11px] font-bold font-mono gc-admin-text dir-ltr truncate"
+                                          >
+                                            apify api 1
+                                          </label>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            id={`unified-apify1-${row.id}`}
+                                            type={revealedFields[key1RevealId] ? 'text' : 'password'}
+                                            value={row.apifyApi1?.token || ''}
+                                            onChange={(e) => handleUpdateApifySlot(row.id, 'apifyApi1', e.target.value)}
+                                            placeholder="apify_api_..."
+                                            className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleRevealField(key1RevealId)}
+                                            title={revealedFields[key1RevealId] ? 'مخفی کردن' : 'نمایش'}
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0"
+                                          >
+                                            {revealedFields[key1RevealId] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCopyProviderKey(key1RevealId, row.apifyApi1?.token || '')}
+                                            disabled={!row.apifyApi1?.token}
+                                            title="کپی کلید"
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0 disabled:opacity-40"
+                                          >
+                                            {copiedFieldKey === key1RevealId ? (
+                                              <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                            ) : (
+                                              <Copy className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </div>
+
+                                        {/* Test Button & Status Badge Side-by-Side Directly Under apify api 1, Results Below */}
+                                        <div className="space-y-1.5 pt-0.5">
+                                          <div className="flex items-center justify-start gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleTestSingleUnifiedSlot(row, 'apifyApi1')}
+                                              disabled={testingScope !== null || !row.apifyApi1?.token?.trim()}
+                                              className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                            >
+                                              <RefreshCw className={`w-3 h-3 ${isSlotTesting ? 'animate-spin' : ''}`} />
+                                              <span>{isSlotTesting ? 'تست...' : 'تست'}</span>
+                                            </button>
+                                            {renderSlotBadge(row.apifyApi1?.status, isEnabled)}
+                                          </div>
+
+                                          {(row.apifyApi1?.username ||
+                                            typeof row.apifyApi1?.remainingCreditUsd === 'number' ||
+                                            errorOrMsg) && (
+                                            <div className="space-y-0.5">
+                                              {(row.apifyApi1?.username ||
+                                                typeof row.apifyApi1?.remainingCreditUsd === 'number') && (
+                                                <div className="flex items-center gap-2 flex-wrap text-[10px] gc-admin-muted">
+                                                  {row.apifyApi1?.username && (
+                                                    <span className="font-mono dir-ltr">@{row.apifyApi1.username}</span>
+                                                  )}
+                                                  {typeof row.apifyApi1?.remainingCreditUsd === 'number' && (
+                                                    <span className="font-mono dir-ltr tabular-nums">
+                                                      ${row.apifyApi1.remainingCreditUsd.toFixed(2)}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              )}
+                                              {errorOrMsg && (
+                                                <p
+                                                  className={`text-[10px] leading-snug break-words ${
+                                                    fb?.ok || row.apifyApi1?.status === 'active'
+                                                      ? 'gc-admin-accent-text'
+                                                      : 'gc-admin-muted'
+                                                  }`}
+                                                >
+                                                  {errorOrMsg}
+                                                </p>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {/* Field 3: apify api 2 */}
+                                  {(() => {
+                                    const scopeKey = `${row.id}::apify2`;
+                                    const isSlotTesting =
+                                      testingScope === scopeKey || testingScope === row.id || testingScope === 'ALL';
+                                    const fb = slotTestFeedback[scopeKey];
+                                    const errorOrMsg = fb?.text || (row.apifyApi2?.status !== 'active' ? row.apifyApi2?.lastError : undefined);
+                                    return (
+                                      <div className="space-y-1.5 min-w-0">
+                                        <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
+                                          <label
+                                            htmlFor={`unified-apify2-${row.id}`}
+                                            className="text-[11px] font-bold font-mono gc-admin-text dir-ltr truncate"
+                                          >
+                                            apify api 2
+                                          </label>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            id={`unified-apify2-${row.id}`}
+                                            type={revealedFields[key2RevealId] ? 'text' : 'password'}
+                                            value={row.apifyApi2?.token || ''}
+                                            onChange={(e) => handleUpdateApifySlot(row.id, 'apifyApi2', e.target.value)}
+                                            placeholder="apify_api_..."
+                                            className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleRevealField(key2RevealId)}
+                                            title={revealedFields[key2RevealId] ? 'مخفی کردن' : 'نمایش'}
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0"
+                                          >
+                                            {revealedFields[key2RevealId] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCopyProviderKey(key2RevealId, row.apifyApi2?.token || '')}
+                                            disabled={!row.apifyApi2?.token}
+                                            title="کپی کلید"
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0 disabled:opacity-40"
+                                          >
+                                            {copiedFieldKey === key2RevealId ? (
+                                              <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                            ) : (
+                                              <Copy className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </div>
+
+                                        {/* Test Button & Status Badge Side-by-Side Directly Under apify api 2, Results Below */}
+                                        <div className="space-y-1.5 pt-0.5">
+                                          <div className="flex items-center justify-start gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleTestSingleUnifiedSlot(row, 'apifyApi2')}
+                                              disabled={testingScope !== null || !row.apifyApi2?.token?.trim()}
+                                              className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                            >
+                                              <RefreshCw className={`w-3 h-3 ${isSlotTesting ? 'animate-spin' : ''}`} />
+                                              <span>{isSlotTesting ? 'تست...' : 'تست'}</span>
+                                            </button>
+                                            {renderSlotBadge(row.apifyApi2?.status, isEnabled)}
+                                          </div>
+
+                                          {(row.apifyApi2?.username ||
+                                            typeof row.apifyApi2?.remainingCreditUsd === 'number' ||
+                                            errorOrMsg) && (
+                                            <div className="space-y-0.5">
+                                              {(row.apifyApi2?.username ||
+                                                typeof row.apifyApi2?.remainingCreditUsd === 'number') && (
+                                                <div className="flex items-center gap-2 flex-wrap text-[10px] gc-admin-muted">
+                                                  {row.apifyApi2?.username && (
+                                                    <span className="font-mono dir-ltr">@{row.apifyApi2.username}</span>
+                                                  )}
+                                                  {typeof row.apifyApi2?.remainingCreditUsd === 'number' && (
+                                                    <span className="font-mono dir-ltr tabular-nums">
+                                                      ${row.apifyApi2.remainingCreditUsd.toFixed(2)}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              )}
+                                              {errorOrMsg && (
+                                                <p
+                                                  className={`text-[10px] leading-snug break-words ${
+                                                    fb?.ok || row.apifyApi2?.status === 'active'
+                                                      ? 'gc-admin-accent-text'
+                                                      : 'gc-admin-muted'
+                                                  }`}
+                                                >
+                                                  {errorOrMsg}
+                                                </p>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {/* Field 4: socialcrawl.dev */}
+                                  {(() => {
+                                    const scopeKey = `${row.id}::sc`;
+                                    const isSlotTesting =
+                                      testingScope === scopeKey || testingScope === row.id || testingScope === 'ALL';
+                                    const fb = slotTestFeedback[scopeKey];
+                                    const errorOrMsg = fb?.text || (row.socialcrawl?.status !== 'active' ? row.socialcrawl?.lastError : undefined);
+                                    return (
+                                      <div className="space-y-1.5 min-w-0">
+                                        <div className="flex items-center justify-between gap-1.5 min-h-[20px]">
+                                          <label
+                                            htmlFor={`unified-sc-${row.id}`}
+                                            className="text-[11px] font-bold font-mono gc-admin-text dir-ltr truncate"
+                                          >
+                                            socialcrawl.dev
+                                          </label>
+                                        </div>
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            id={`unified-sc-${row.id}`}
+                                            type={revealedFields[keyScRevealId] ? 'text' : 'password'}
+                                            value={row.socialcrawl?.apiKey || ''}
+                                            onChange={(e) => handleUpdateSocialCrawlSlot(row.id, e.target.value)}
+                                            placeholder="sc_..."
+                                            className="gc-admin-input flex-1 min-w-0 border rounded-xl px-2.5 py-1.5 text-xs font-mono outline-none dir-ltr text-left"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() => toggleRevealField(keyScRevealId)}
+                                            title={revealedFields[keyScRevealId] ? 'مخفی کردن' : 'نمایش'}
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0"
+                                          >
+                                            {revealedFields[keyScRevealId] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleCopyProviderKey(keyScRevealId, row.socialcrawl?.apiKey || '')}
+                                            disabled={!row.socialcrawl?.apiKey}
+                                            title="کپی کلید"
+                                            className="gc-admin-subtle-btn p-1.5 rounded-lg cursor-pointer shrink-0 disabled:opacity-40"
+                                          >
+                                            {copiedFieldKey === keyScRevealId ? (
+                                              <Check className="w-3.5 h-3.5 gc-admin-accent-text" />
+                                            ) : (
+                                              <Copy className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </div>
+
+                                        {/* Test Button & Status Badge Side-by-Side Directly Under socialcrawl.dev, Results Below */}
+                                        <div className="space-y-1.5 pt-0.5">
+                                          <div className="flex items-center justify-start gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleTestSingleUnifiedSlot(row, 'socialcrawl')}
+                                              disabled={testingScope !== null || !row.socialcrawl?.apiKey?.trim()}
+                                              className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                                            >
+                                              <RefreshCw className={`w-3 h-3 ${isSlotTesting ? 'animate-spin' : ''}`} />
+                                              <span>{isSlotTesting ? 'تست...' : 'تست'}</span>
+                                            </button>
+                                            {renderSlotBadge(row.socialcrawl?.status, isEnabled)}
+                                          </div>
+
+                                          {(typeof row.socialcrawl?.remainingCredits === 'number' || errorOrMsg) && (
+                                            <div className="space-y-0.5">
+                                              {typeof row.socialcrawl?.remainingCredits === 'number' && (
+                                                <div className="text-[10px] font-mono gc-admin-muted tabular-nums">
+                                                  {row.socialcrawl.remainingCredits} کردیت (+18)
+                                                </div>
+                                              )}
+                                              {errorOrMsg && (
+                                                <p
+                                                  className={`text-[10px] leading-snug break-words ${
+                                                    fb?.ok || row.socialcrawl?.status === 'active'
+                                                      ? 'gc-admin-accent-text'
+                                                      : 'gc-admin-muted'
+                                                  }`}
+                                                >
+                                                  {errorOrMsg}
+                                                </p>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {providerTestResult && (
+                        <div
+                          className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
+                            providerTestResult.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
+                          }`}
+                        >
+                          <span>{providerTestResult.message}</span>
+                          {providerTestResult.details && (
+                            <span className="text-[11px] font-mono gc-admin-muted">{providerTestResult.details}</span>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Footer Actions */}
+                      <div className="flex items-center justify-between gap-3 pt-2 border-t gc-admin-divider flex-wrap">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            id="btn-add-unified-provider-row-bottom"
+                            onClick={handleAddUnifiedProviderRow}
+                            className="gc-admin-subtle-btn px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>ADD</span>
+                          </button>
+                          {providerSaveSuccess && (
+                            <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
+                              <Check className="w-4 h-4" />
+                              تنظیمات یکپارچه APIها ذخیره شد.
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          id="btn-save-unified-providers"
+                          onClick={() => persistUnifiedProviders(unifiedProviders, { showSavedBanner: true })}
+                          disabled={isSavingProviders}
+                          className="gc-admin-primary-btn px-4 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <Save className="w-4 h-4" />
+                          <span>{isSavingProviders ? 'در حال ذخیره...' : 'ذخیره تنظیمات'}</span>
+                        </button>
+                      </div>
                     </div>
-                  </div>
-
-                  {altTestResult && (
-                    <div className={`p-3 rounded-xl text-xs font-bold flex flex-col gap-1 ${
-                      altTestResult.ok ? 'gc-admin-notice-accent' : 'gc-admin-notice'
-                    }`}>
-                      <span>{altTestResult.message}</span>
-                      {altTestResult.details && <span className="text-[11px] font-mono gc-admin-muted">{altTestResult.details}</span>}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between pt-1">
-                    {altSaveSuccess && (
-                      <span className="text-xs font-bold gc-admin-accent-text flex items-center gap-1">
-                        <Check className="w-4 h-4" />
-                        تنظیمات API جایگزین (+18) ذخیره شد.
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      id="btn-save-alt-api"
-                      onClick={() => handleSaveAltApiSettings()}
-                      className="gc-admin-primary-btn mr-auto px-4 py-2 font-bold text-xs rounded-xl transition cursor-pointer"
-                    >
-                      ذخیره تنظیمات API جایگزین
-                    </button>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* PHP CDN Host Settings Card */}
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
@@ -4433,7 +4724,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               ];
 
               return (
-                <div className="max-w-4xl mx-auto space-y-6">
+                <div className="w-full space-y-6">
                   <div className="gc-admin-card p-6 rounded-2xl space-y-5">
                     <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b pb-4">
                       <div className="flex items-center gap-3.5">
@@ -4582,7 +4873,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* Composio Instagram Tab */}
             {activeTab === 'composio' && (
-              <div className="max-w-4xl mx-auto space-y-6">
+              <div className="w-full space-y-6">
                 <div className="gc-admin-card p-6 rounded-2xl space-y-4">
                   <div className="gc-admin-divider flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b pb-4">
                     <div className="flex items-center gap-3.5">
@@ -5098,7 +5389,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
 
             {/* 8. Broadcast Tab */}
             {activeTab === 'broadcast' && (
-              <div className="max-w-xl mx-auto space-y-4">
+              <div className="w-full space-y-4">
                 <div className="gc-admin-card p-4 rounded-2xl text-xs gc-admin-muted leading-relaxed">
                   این پیام به عنوان اعلان رسمی مدیریت مستقیماً در این‌باکس کاربران قرار خواهد گرفت.
                 </div>

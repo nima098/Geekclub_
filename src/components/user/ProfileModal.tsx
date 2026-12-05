@@ -503,21 +503,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           {activeTab === 'my_contents' && (
             <div className="space-y-5">
               {/* Summary Stats Card */}
-              <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[14px]">
+              <div className="gc-profile-stats-card p-4 rounded-2xl bg-slate-900 border border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[14px]">
                 <div className="gc-profile-stat-card-neutral p-2.5 rounded-xl bg-slate-800 border border-slate-700">
-                  <span className="text-[11px] font-bold text-slate-400 block mb-0.5">کل پست‌ها</span>
+                  <span className="gc-profile-stat-label text-[11px] font-bold text-slate-400 block mb-0.5">کل پست‌ها</span>
                   <span className="text-base font-mono font-bold text-slate-100">{userContents.length}</span>
                 </div>
                 <div className="gc-profile-stat-card-emerald p-2.5 rounded-xl bg-emerald-950 border border-emerald-800">
-                  <span className="text-[11px] font-bold text-emerald-400 block mb-0.5">مجموع لایک‌ها</span>
+                  <span className="gc-profile-stat-label text-[11px] font-bold text-emerald-400 block mb-0.5">مجموع لایک‌ها</span>
                   <span className="text-base font-mono font-bold text-emerald-300">+{totalLikes}</span>
                 </div>
                 <div className="gc-profile-stat-card-rose p-2.5 rounded-xl bg-rose-950 border border-rose-800">
-                  <span className="text-[11px] font-bold text-rose-400 block mb-0.5">مجموع دیس‌لایک‌ها</span>
+                  <span className="gc-profile-stat-label text-[11px] font-bold text-rose-400 block mb-0.5">مجموع دیس‌لایک‌ها</span>
                   <span className="text-base font-mono font-bold text-rose-300">-{totalDislikes}</span>
                 </div>
                 <div className="gc-profile-stat-card-amber p-2.5 rounded-xl bg-amber-950 border border-amber-800">
-                  <span className="text-[11px] font-bold text-amber-400 block mb-0.5">امتیاز خالص</span>
+                  <span className="gc-profile-stat-label text-[11px] font-bold text-amber-400 block mb-0.5">امتیاز خالص</span>
                   <span className="text-base font-mono font-bold text-amber-300 dir-ltr">
                     {netScore > 0 ? `+${netScore}` : netScore}
                   </span>
@@ -1213,7 +1213,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
           {/* 5. Feedback Tab */}
           {activeTab === 'feedback' && (
-            <div className="space-y-6 w-full py-2">
+            <div className="gc-profile-feedback-wrapper space-y-6 w-full py-2">
               <div className="p-4 rounded-2xl bg-indigo-950/30 border border-indigo-500/30 text-xs text-slate-300 leading-relaxed">
                 دیدگاه، ایده، پیشنهاد یا گزارش باگ خود را مستقیماً از طریق این بخش برای تیم مدیریت گیک‌کلاب ارسال کنید.
               </div>
@@ -1229,7 +1229,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </p>
                 </div>
               ) : (
-                <form onSubmit={handleFeedbackSubmit} className="space-y-4 bg-slate-800/30 p-5 sm:p-6 rounded-3xl border border-slate-800">
+                <form onSubmit={handleFeedbackSubmit} className="gc-profile-feedback-form space-y-4 bg-slate-800/30 p-5 sm:p-6 rounded-3xl border border-slate-800">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {[
                       { id: 'suggestion', label: 'پیشنهاد قابلیت' },

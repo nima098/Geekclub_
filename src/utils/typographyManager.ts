@@ -1,10 +1,12 @@
 import {
   DEFAULT_TYPOGRAPHY_SETTINGS,
+  DEFAULT_CUSTOM_COMPONENTS,
   MONO_FONT_OPTIONS,
   PERSIAN_FONT_OPTIONS,
   PersianFontFamilyId,
   MonoFontFamilyId,
-  TypographyAndStyleSettings
+  TypographyAndStyleSettings,
+  ComponentCustomStyleEntry
 } from '../types/content';
 
 export interface TypographyStylePreset {
@@ -16,6 +18,44 @@ export interface TypographyStylePreset {
 
 function cloneDefault(): TypographyAndStyleSettings {
   return JSON.parse(JSON.stringify(DEFAULT_TYPOGRAPHY_SETTINGS)) as TypographyAndStyleSettings;
+}
+
+function normalizeCustomComponents(
+  rawList?: ComponentCustomStyleEntry[] | null
+): ComponentCustomStyleEntry[] {
+  const defaults = DEFAULT_CUSTOM_COMPONENTS.map((d) => ({ ...d }));
+  if (!Array.isArray(rawList) || rawList.length === 0) return defaults;
+
+  const byId = new Map<string, ComponentCustomStyleEntry>();
+  defaults.forEach((d) => byId.set(d.id, d));
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || !item.id || !item.selector) continue;
+    const existing = byId.get(item.id);
+    if (existing) {
+      byId.set(item.id, { ...existing, ...item });
+    } else {
+      byId.set(item.id, {
+        id: String(item.id),
+        name: String(item.name || item.selector),
+        selector: String(item.selector),
+        description: item.description ? String(item.description) : undefined,
+        enabled: item.enabled ?? true,
+        bgDark: item.bgDark || '#15181e',
+        bgLight: item.bgLight || '#ffffff',
+        textDark: item.textDark || '#f1f5f9',
+        textLight: item.textLight || '#0f172a',
+        borderDark: item.borderDark || '#2d323c',
+        borderLight: item.borderLight || '#e2e8f0',
+        radiusPx: typeof item.radiusPx === 'number' ? item.radiusPx : 16,
+        fontSizePx: typeof item.fontSizePx === 'number' ? item.fontSizePx : 14,
+        fontWeight: ([400, 500, 600, 700, 800].includes(Number(item.fontWeight)) ? Number(item.fontWeight) : 500) as ComponentCustomStyleEntry['fontWeight'],
+        paddingPx: typeof item.paddingPx === 'number' ? item.paddingPx : 16
+      });
+    }
+  }
+
+  return Array.from(byId.values());
 }
 
 export function normalizeTypographySettings(
@@ -42,7 +82,8 @@ export function normalizeTypographySettings(
       modals: { ...base.components.modals, ...(raw.components?.modals || {}) },
       profile: { ...base.components.profile, ...(raw.components?.profile || {}) },
       footer: { ...base.components.footer, ...(raw.components?.footer || {}) },
-      admin: { ...base.components.admin, ...(raw.components?.admin || {}) }
+      admin: { ...base.components.admin, ...(raw.components?.admin || {}) },
+      customComponents: normalizeCustomComponents(raw.components?.customComponents)
     }
   };
 }
@@ -178,8 +219,98 @@ export function buildTypographyCss(settings: TypographyAndStyleSettings): string
     const clean = (val || '').trim();
     return /^(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|hsla?\([^)]+\)|transparent)$/i.test(clean) ? clean : fallback;
   };
+  const sanitizeSelector = (sel: string | undefined) => {
+    const clean = (sel || '').trim();
+    if (!clean || /[{};<>@\\]/.test(clean)) return '';
+    return clean;
+  };
+
+  const headerBgDark = sanitizeCssColor(cmp.header.backgroundColorDark, '#15181e');
+  const headerBgLight = sanitizeCssColor(cmp.header.backgroundColorLight, '#ffffff');
+  const headerBorderDark = sanitizeCssColor(cmp.header.borderColorDark, '#2d323c');
+  const headerBorderLight = sanitizeCssColor(cmp.header.borderColorLight, '#e2e8f0');
+
   const sidebarBgDark = sanitizeCssColor(cmp.sidebar.backgroundColorDark, '#1c1f26');
   const sidebarBgLight = sanitizeCssColor(cmp.sidebar.backgroundColorLight, '#f5f8fc');
+  const sidebarBorderDark = sanitizeCssColor(cmp.sidebar.borderColorDark, '#2d323c');
+  const sidebarBorderLight = sanitizeCssColor(cmp.sidebar.borderColorLight, '#e2e8f0');
+  const sidebarHeaderBoxBgDark = sanitizeCssColor(cmp.sidebar.headerBoxBgDark, 'transparent');
+  const sidebarHeaderBoxBgLight = sanitizeCssColor(cmp.sidebar.headerBoxBgLight, '#f8f5f5');
+  const sidebarHeaderBoxRadius = typeof cmp.sidebar.headerBoxRadiusPx === 'number' ? cmp.sidebar.headerBoxRadiusPx : 8;
+
+  const cardBgDark = sanitizeCssColor(cmp.cards.backgroundColorDark, '#1c1f26');
+  const cardBgLight = sanitizeCssColor(cmp.cards.backgroundColorLight, '#f5f8fc');
+  const cardBorderDark = sanitizeCssColor(cmp.cards.borderColorDark, '#2d323c');
+  const cardBorderLight = sanitizeCssColor(cmp.cards.borderColorLight, '#e2e8f0');
+  const cardTitleDark = sanitizeCssColor(cmp.cards.titleColorDark, '#ffffff');
+  const cardTitleLight = sanitizeCssColor(cmp.cards.titleColorLight, '#0e1217');
+
+  const modalBgDark = sanitizeCssColor(cmp.modals.backgroundColorDark, '#0f172a');
+  const modalBgLight = sanitizeCssColor(cmp.modals.backgroundColorLight, '#ffffff');
+  const modalBorderDark = sanitizeCssColor(cmp.modals.borderColorDark, '#334155');
+  const modalBorderLight = sanitizeCssColor(cmp.modals.borderColorLight, '#e2e8f0');
+
+  const profileShellBgDark = sanitizeCssColor(cmp.profile.shellBgDark, '#0f172a');
+  const profileShellBgLight = sanitizeCssColor(cmp.profile.shellBgLight, '#ffffff');
+  const profileSidebarBgDark = sanitizeCssColor(cmp.profile.sidebarBgDark, '#0f172a');
+  const profileSidebarBgLight = sanitizeCssColor(cmp.profile.sidebarBgLight, '#f8fafc');
+  const profileHeaderBgDark = sanitizeCssColor(cmp.profile.headerBgDark, '#0f172a');
+  const profileHeaderBgLight = sanitizeCssColor(cmp.profile.headerBgLight, '#f5f5f5');
+  const profileHeaderBorderDark = sanitizeCssColor(cmp.profile.headerBorderDark, '#1e293b');
+  const profileHeaderBorderLight = sanitizeCssColor(cmp.profile.headerBorderLight, '#e2caca');
+  const profileStatRadius = typeof cmp.profile.statCardRadiusPx === 'number' ? cmp.profile.statCardRadiusPx : 12;
+  const profileStatLabelSize = typeof cmp.profile.statLabelFontSizePx === 'number' ? cmp.profile.statLabelFontSizePx : 11;
+  const profileStatLabelWeight = cmp.profile.statLabelBold === false ? 500 : 700;
+  const statNeutralDark = sanitizeCssColor(cmp.profile.statNeutralBgDark, '#1e293b');
+  const statNeutralLight = sanitizeCssColor(cmp.profile.statNeutralBgLight, '#f1f5f9');
+  const statLikesDark = sanitizeCssColor(cmp.profile.statLikesBgDark, '#022c22');
+  const statLikesLight = sanitizeCssColor(cmp.profile.statLikesBgLight, '#ecfdf5');
+  const statDislikesDark = sanitizeCssColor(cmp.profile.statDislikesBgDark, '#4c0519');
+  const statDislikesLight = sanitizeCssColor(cmp.profile.statDislikesBgLight, '#fff1f2');
+  const statScoreDark = sanitizeCssColor(cmp.profile.statScoreBgDark, '#451a03');
+  const statScoreLight = sanitizeCssColor(cmp.profile.statScoreBgLight, '#fffbeb');
+
+  const footerBgDark = sanitizeCssColor(cmp.footer.backgroundColorDark, '#15181e');
+  const footerBgLight = sanitizeCssColor(cmp.footer.backgroundColorLight, '#ffffff');
+  const footerIconSize = typeof cmp.footer.brandIconSizePx === 'number' ? cmp.footer.brandIconSizePx : 48;
+
+  const customComponentsCss = (cmp.customComponents || [])
+    .filter((entry) => entry && entry.enabled)
+    .map((entry) => {
+      const sel = sanitizeSelector(entry.selector);
+      if (!sel) return '';
+      const bgD = sanitizeCssColor(entry.bgDark, '#15181e');
+      const bgL = sanitizeCssColor(entry.bgLight, '#ffffff');
+      const txtD = sanitizeCssColor(entry.textDark, '#f1f5f9');
+      const txtL = sanitizeCssColor(entry.textLight, '#0f172a');
+      const brdD = sanitizeCssColor(entry.borderDark, '#2d323c');
+      const brdL = sanitizeCssColor(entry.borderLight, '#e2e8f0');
+      const rad = Number.isFinite(entry.radiusPx) ? entry.radiusPx : 16;
+      const fs = Number.isFinite(entry.fontSizePx) ? entry.fontSizePx : 14;
+      const fw = Number.isFinite(entry.fontWeight) ? entry.fontWeight : 500;
+      const pad = Number.isFinite(entry.paddingPx) ? entry.paddingPx : 16;
+      return `
+html[data-style]:not(.light) ${sel} {
+  background-color: ${bgD} !important;
+  color: ${txtD} !important;
+  border-color: ${brdD} !important;
+  border-radius: ${rad}px !important;
+  font-size: ${fs}px !important;
+  font-weight: ${fw} !important;
+  padding: ${pad}px !important;
+}
+html[data-style].light ${sel} {
+  background-color: ${bgL} !important;
+  color: ${txtL} !important;
+  border-color: ${brdL} !important;
+  border-radius: ${rad}px !important;
+  font-size: ${fs}px !important;
+  font-weight: ${fw} !important;
+  padding: ${pad}px !important;
+}`;
+    })
+    .filter(Boolean)
+    .join('\n');
 
   const headingScaleMultiplier =
     gt.headingScale === 'compact' ? 0.92 : gt.headingScale === 'large' ? 1.12 : 1;
@@ -387,6 +518,16 @@ html[data-style] .gc-site-header {
   ${cmp.header.backdropBlur && ps.glassBlur ? '' : 'backdrop-filter: none !important; -webkit-backdrop-filter: none !important;'}
 }
 
+html[data-style]:not(.light) .gc-site-header {
+  background-color: ${headerBgDark} !important;
+  border-bottom-color: ${headerBorderDark} !important;
+}
+
+html[data-style].light .gc-site-header {
+  background-color: ${headerBgLight} !important;
+  border-bottom-color: ${headerBorderLight} !important;
+}
+
 html[data-style] .gc-site-header-inner {
   height: ${cmp.header.heightPx}px !important;
   min-height: ${cmp.header.heightPx}px !important;
@@ -424,10 +565,25 @@ html[data-style] .feed-right-sidebar {
 
 html[data-style]:not(.light) .feed-right-sidebar {
   background-color: ${sidebarBgDark} !important;
+  border-color: ${sidebarBorderDark} !important;
 }
 
 html[data-style].light .feed-right-sidebar {
   background-color: ${sidebarBgLight} !important;
+  border-color: ${sidebarBorderLight} !important;
+}
+
+html[data-style] .feed-sidebar-header > div:first-of-type {
+  border-radius: ${sidebarHeaderBoxRadius}px !important;
+  ${cmp.sidebar.headerBoxFullWidth === false ? 'width: auto !important; flex: 0 1 auto !important;' : 'width: 100% !important; flex: 1 1 0% !important;'}
+}
+
+html[data-style]:not(.light) .feed-sidebar-header > div:first-of-type {
+  background-color: ${sidebarHeaderBoxBgDark} !important;
+}
+
+html[data-style].light .feed-sidebar-header > div:first-of-type {
+  background-color: ${sidebarHeaderBoxBgLight} !important;
 }
 
 html[data-style] .feed-sidebar-header h3,
@@ -461,6 +617,16 @@ html[data-style] .gc-content-card {
   box-shadow: ${cardShadow} !important;
 }
 
+html[data-style]:not(.light) .gc-content-card {
+  background-color: ${cardBgDark} !important;
+  border-color: ${cardBorderDark} !important;
+}
+
+html[data-style].light .gc-content-card {
+  background-color: ${cardBgLight} !important;
+  border-color: ${cardBorderLight} !important;
+}
+
 html[data-style] .gc-content-card:not(.gc-content-card-compact) .gc-content-card-media,
 html[data-style] .gc-content-card-compact .gc-content-card-media {
   border-radius: ${cmp.cards.mediaRadiusPx}px !important;
@@ -476,6 +642,14 @@ html[data-style] .gc-content-card-title {
   font-weight: ${cmp.cards.titleFontWeight} !important;
   line-height: ${cmp.cards.titleLineHeight} !important;
   -webkit-line-clamp: ${cmp.cards.titleClamp} !important;
+}
+
+html[data-style]:not(.light) .gc-content-card-title {
+  color: ${cardTitleDark} !important;
+}
+
+html[data-style].light .gc-content-card-title {
+  color: ${cardTitleLight} !important;
 }
 
 html[data-style] .gc-content-card-hover-desc {
@@ -527,6 +701,24 @@ html[data-style] .gc-username-setup-modal {
   border-radius: ${cmp.modals.radiusPx}px !important;
 }
 
+html[data-style]:not(.light) .gc-article-reader-modal,
+html[data-style]:not(.light) .modal-daily-box,
+html[data-style]:not(.light) .gc-comments-modal,
+html[data-style]:not(.light) .gc-feedback-modal,
+html[data-style]:not(.light) .gc-username-setup-modal {
+  background-color: ${modalBgDark} !important;
+  border-color: ${modalBorderDark} !important;
+}
+
+html[data-style].light .gc-article-reader-modal,
+html[data-style].light .modal-daily-box,
+html[data-style].light .gc-comments-modal,
+html[data-style].light .gc-feedback-modal,
+html[data-style].light .gc-username-setup-modal {
+  background-color: ${modalBgLight} !important;
+  border-color: ${modalBorderLight} !important;
+}
+
 html[data-style] .gc-article-reader-modal {
   max-width: ${cmp.modals.maxWidthPx}px !important;
 }
@@ -550,8 +742,46 @@ html[data-style] .gc-modal-backdrop {
 `}
 
 /* 6. Component: User Profile Page */
+html[data-style] .gc-profile-page-container {
+  max-width: ${cmp.profile.fullWidthPage === false ? '80rem' : 'none'} !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+html[data-style] .gc-profile-feedback-wrapper {
+  max-width: ${cmp.profile.fullWidthFeedbackForm === false ? '36rem' : 'none'} !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
 html[data-style] .gc-profile-shell {
   border-radius: ${cmp.profile.radiusPx}px !important;
+}
+
+html[data-style]:not(.light) .gc-profile-shell {
+  background-color: ${profileShellBgDark} !important;
+}
+
+html[data-style].light .gc-profile-shell {
+  background-color: ${profileShellBgLight} !important;
+}
+
+html[data-style]:not(.light) .gc-profile-shell .gc-profile-header {
+  background-color: ${profileHeaderBgDark} !important;
+  border-color: ${profileHeaderBorderDark} !important;
+}
+
+html[data-style].light .gc-profile-shell .gc-profile-header {
+  background-color: ${profileHeaderBgLight} !important;
+  border-color: ${profileHeaderBorderLight} !important;
+}
+
+html[data-style]:not(.light) #profile-sidebar-nav {
+  background-color: ${profileSidebarBgDark} !important;
+}
+
+html[data-style].light #profile-sidebar-nav {
+  background-color: ${profileSidebarBgLight} !important;
 }
 
 html[data-style] .gc-profile-header-title {
@@ -570,12 +800,50 @@ html[data-style] #profile-sidebar-nav button {
   border-radius: ${cmp.buttons.radiusPx}px !important;
 }
 
+html[data-style] .gc-profile-stat-card-neutral,
+html[data-style] .gc-profile-stat-card-emerald,
+html[data-style] .gc-profile-stat-card-rose,
+html[data-style] .gc-profile-stat-card-amber {
+  border-radius: ${profileStatRadius}px !important;
+}
+
+html[data-style] .gc-profile-stat-label {
+  font-size: ${profileStatLabelSize}px !important;
+  font-weight: ${profileStatLabelWeight} !important;
+}
+
+html[data-style]:not(.light) .gc-profile-stat-card-neutral { background-color: ${statNeutralDark} !important; }
+html[data-style].light .gc-profile-stat-card-neutral { background-color: ${statNeutralLight} !important; }
+html[data-style]:not(.light) .gc-profile-stat-card-emerald { background-color: ${statLikesDark} !important; }
+html[data-style].light .gc-profile-stat-card-emerald { background-color: ${statLikesLight} !important; }
+html[data-style]:not(.light) .gc-profile-stat-card-rose { background-color: ${statDislikesDark} !important; }
+html[data-style].light .gc-profile-stat-card-rose { background-color: ${statDislikesLight} !important; }
+html[data-style]:not(.light) .gc-profile-stat-card-amber { background-color: ${statScoreDark} !important; }
+html[data-style].light .gc-profile-stat-card-amber { background-color: ${statScoreLight} !important; }
+
+html[data-style] .gc-profile-card-item {
+  border-radius: ${cmp.profile.cardRadiusPx}px !important;
+}
+
 /* 7. Component: Footer */
 html[data-style] .gc-site-footer {
   padding-top: ${cmp.footer.paddingYPx}px !important;
   padding-bottom: ${cmp.footer.paddingYPx}px !important;
   font-size: ${cmp.footer.fontSizePx}px !important;
   border-top-width: ${cmp.footer.borderWidthPx}px !important;
+}
+
+html[data-style]:not(.light) .gc-site-footer {
+  background-color: ${footerBgDark} !important;
+}
+
+html[data-style].light .gc-site-footer {
+  background-color: ${footerBgLight} !important;
+}
+
+html[data-style] .gc-site-footer .site-brand-icon-wrap {
+  width: ${footerIconSize}px !important;
+  height: ${footerIconSize}px !important;
 }
 
 /* 8. Component: Admin Panel */
@@ -593,6 +861,9 @@ html body :is(.admin-panel-daily, .gc-admin-shell) :is(.gc-admin-card, .gc-admin
     width: ${cmp.admin.sidebarWidthPx}px !important;
   }
 }
+
+/* 9. Custom & Newly Registered Components */
+${customComponentsCss}
 
 ${blurCss}
 `;
