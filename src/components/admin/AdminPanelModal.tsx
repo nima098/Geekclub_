@@ -100,9 +100,11 @@ import {
   getCDNConfig, 
   saveCDNConfig, 
   PHP_CDN_SCRIPT_CODE,
+  generateComplexCdnToken,
   testCDNConnection,
   transferExternalUrlToCDN,
-  CDNHealthReport
+  CDNHealthReport,
+  RemoteCDNQueueStatus
 } from '../../services/cdnService';
 import { InstagramPipelineDebugger } from './InstagramPipelineDebugger';
 import { ImageCDNUpload } from '../common/ImageCDNUpload';
@@ -166,12 +168,6 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [composioSyncResult, setComposioSyncResult] = useState<{ success: boolean; message: string; count?: number } | null>(null);
   const [composioStatus, setComposioStatus] = useState<any>(null);
   const [isPhpCodeCopied, setIsPhpCodeCopied] = useState(false);
-
-  const handleCopyPhpCode = () => {
-    navigator.clipboard.writeText(PHP_CDN_SCRIPT_CODE);
-    setIsPhpCodeCopied(true);
-    setTimeout(() => setIsPhpCodeCopied(false), 2500);
-  };
 
   const fetchComposioStatus = async () => {
     try {
@@ -622,6 +618,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       fetchPanelContents();
     } else if (activeTab === 'settings') {
       syncApifyFromServer();
+      fetchCdnQueueStatus();
     } else if (activeTab === 'diagnostic') {
       if (!diagnosticReport) handleRunDiagnostic();
       if (!apifyDiagnosticReport) handleRunApifyDiagnostic();
@@ -774,9 +771,12 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [isSavingAdminEdit, setIsSavingAdminEdit] = useState(false);
   const [adminEditError, setAdminEditError] = useState<string | null>(null);
 
-  // Admin Batch Source Importer State (10 items/page)
+  // Admin Batch Source Importer State (10 items/page + Bulk Mixed URLs)
+  const [batchImportMode, setBatchImportMode] = useState<'source' | 'bulk_urls'>('source');
   const [batchSourceUrl, setBatchSourceUrl] = useState('');
   const [batchSourceType, setBatchSourceType] = useState<'auto' | 'website' | 'instagram' | 'youtube' | 'aparat' | 'telegram'>('auto');
+  const [bulkUrlsText, setBulkUrlsText] = useState('');
+  const [bulkExtractProgress, setBulkExtractProgress] = useState<{ completed: number; total: number } | null>(null);
   const [batchPage, setBatchPage] = useState(1);
   const [batchItems, setBatchItems] = useState<any[]>([]);
   const [batchSelectedUrls, setBatchSelectedUrls] = useState<Set<string>>(new Set());
@@ -950,6 +950,133 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  const parseBulkUrlsInput = (rawText: string) => {
+    const tokens = String(rawText || '')
+      .split(/[\r\n\s]+/)
+      .map((t) => t.trim().replace(/^[<("'`]+|[>),;"'`]+$/g, ''))
+      .filter(Boolean);
+
+    const uniqueUrls: string[] = [];
+    const seen = new Set<string>();
+    const platformCounts: Record<Platform, number> = {
+      youtube: 0,
+      instagram: 0,
+      aparat: 0,
+      telegram: 0,
+      article: 0
+    };
+    let duplicateCount = 0;
+    let invalidCount = 0;
+
+    for (const token of tokens) {
+      const candidate = /^https?:\/\//i.test(token)
+        ? token
+        : /^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/.*)?$/i.test(token)
+          ? `https://${token}`
+          : '';
+      if (!candidate) {
+        invalidCount++;
+        continue;
+      }
+      try {
+        const parsed = new URL(candidate);
+        if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname.includes('.')) {
+          invalidCount++;
+          continue;
+        }
+        const normalized = parsed.toString();
+        const dedupKey = normalized.replace(/\/$/, '').toLowerCase();
+        if (seen.has(dedupKey)) {
+          duplicateCount++;
+          continue;
+        }
+        seen.add(dedupKey);
+        uniqueUrls.push(normalized);
+
+        const host = parsed.hostname.toLowerCase();
+        if (host.includes('youtube.com') || host.includes('youtu.be')) platformCounts.youtube++;
+        else if (host.includes('instagram.com') || host.includes('instagr.am')) platformCounts.instagram++;
+        else if (host.includes('aparat.com')) platformCounts.aparat++;
+        else if (host === 't.me' || host === 'telegram.me') platformCounts.telegram++;
+        else platformCounts.article++;
+      } catch {
+        invalidCount++;
+      }
+    }
+
+    return { uniqueUrls, duplicateCount, invalidCount, platformCounts };
+  };
+
+  const parsedBulkSummary = parseBulkUrlsInput(bulkUrlsText);
+
+  const handleFetchBulkUrls = async () => {
+    const { uniqueUrls } = parseBulkUrlsInput(bulkUrlsText);
+    if (uniqueUrls.length === 0) {
+      setBatchError('لطفاً حداقل یک لینک معتبر (از یوتیوب، اینستاگرام، آپارات، تلگرام یا وب‌سایت‌ها) وارد کنید.');
+      return;
+    }
+
+    setIsFetchingBatch(true);
+    setBatchError(null);
+    setBatchSuccessMsg(null);
+    setBatchPage(1);
+    setBatchItems([]);
+    setBatchSelectedUrls(new Set());
+    setBulkExtractProgress({ completed: 0, total: uniqueUrls.length });
+    setBatchMeta({
+      platform: undefined,
+      sourceName: 'لینک‌های گروهی (چندمنبعی)',
+      sourceHandle: '',
+      hasMore: false,
+      totalCount: uniqueUrls.length
+    });
+
+    const CHUNK_SIZE = 4;
+    const accumulatedItems: any[] = [];
+    const accumulatedSelected = new Set<string>();
+
+    try {
+      for (let i = 0; i < uniqueUrls.length; i += CHUNK_SIZE) {
+        const chunk = uniqueUrls.slice(i, i + CHUNK_SIZE);
+        const res = await api.extractBulkUrls(chunk);
+        if (!res.success || !Array.isArray(res.items)) {
+          setBatchError(res.message || 'خطا در استخراج اطلاعات برخی لینک‌ها');
+          break;
+        }
+
+        for (const it of res.items) {
+          accumulatedItems.push(it);
+          if (!it.alreadyExists && !it.extractFailed && it.url) {
+            accumulatedSelected.add(it.url);
+          }
+        }
+
+        setBatchItems([...accumulatedItems]);
+        setBatchSelectedUrls(new Set(accumulatedSelected));
+        setBulkExtractProgress({
+          completed: Math.min(uniqueUrls.length, i + chunk.length),
+          total: uniqueUrls.length
+        });
+      }
+
+      if (accumulatedItems.length > 0) {
+        const readyCount = accumulatedItems.filter((it) => !it.alreadyExists && !it.extractFailed).length;
+        const existsCount = accumulatedItems.filter((it) => it.alreadyExists).length;
+        const failCount = accumulatedItems.filter((it) => it.extractFailed).length;
+        setBatchSuccessMsg(
+          `بررسی ${accumulatedItems.length} لینک انجام شد: ${readyCount} مورد آماده افزودن` +
+            (existsCount > 0 ? ` • ${existsCount} مورد قبلاً ثبت شده` : '') +
+            (failCount > 0 ? ` • ${failCount} مورد ناموفق` : '')
+        );
+      }
+    } catch (err: any) {
+      setBatchError(err?.message || 'خطا در ارتباط با سرور هنگام استخراج لینک‌ها');
+    } finally {
+      setIsFetchingBatch(false);
+      setBulkExtractProgress(null);
+    }
+  };
+
   const handleToggleBatchItem = (url: string) => {
     setBatchSelectedUrls((prev) => {
       const next = new Set(prev);
@@ -965,7 +1092,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       return;
     }
     const next = new Set<string>(
-      batchItems.filter((it) => !it.alreadyExists && it.url).map((it) => it.url)
+      batchItems.filter((it) => !it.alreadyExists && !it.extractFailed && it.url).map((it) => it.url)
     );
     setBatchSelectedUrls(next);
   };
@@ -1035,10 +1162,108 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [cdnToken, setCdnToken] = useState(() => getCDNConfig().apiToken);
   const [copiedPhpScript, setCopiedPhpScript] = useState(false);
   const [cdnSaveSuccess, setCdnSaveSuccess] = useState(false);
+  const [forumToken, setForumToken] = useState('');
+  const [copiedTokenKey, setCopiedTokenKey] = useState<'geekclub' | 'forum' | null>(null);
+
+  const escapePhpSingleQuote = (val: string) => val.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+  const renderedPhpCdnScript = PHP_CDN_SCRIPT_CODE
+    .replace(
+      'CHANGE_ME_GEEKCLUB_LONG_RANDOM_SECRET',
+      cdnToken.trim() ? escapePhpSingleQuote(cdnToken.trim()) : 'CHANGE_ME_GEEKCLUB_LONG_RANDOM_SECRET'
+    )
+    .replace(
+      'CHANGE_ME_FORUM_LONG_RANDOM_SECRET',
+      forumToken.trim() ? escapePhpSingleQuote(forumToken.trim()) : 'CHANGE_ME_FORUM_LONG_RANDOM_SECRET'
+    );
+
+  const handleGenerateComplexTokens = () => {
+    const newGeekToken = generateComplexCdnToken(64);
+    const newForumToken = generateComplexCdnToken(64);
+    setCdnToken(newGeekToken);
+    setForumToken(newForumToken);
+  };
+
+  const handleCopySiteToken = (key: 'geekclub' | 'forum', value: string) => {
+    if (!value.trim()) return;
+    navigator.clipboard.writeText(value.trim());
+    setCopiedTokenKey(key);
+    setTimeout(() => setCopiedTokenKey(null), 2000);
+  };
+
+  const handleCopyPhpCode = () => {
+    navigator.clipboard.writeText(renderedPhpCdnScript);
+    setIsPhpCodeCopied(true);
+    setTimeout(() => setIsPhpCodeCopied(false), 2500);
+  };
 
   // CDN Health Check & Diagnostics state
   const [cdnHealthReport, setCdnHealthReport] = useState<CDNHealthReport | null>(null);
   const [isTestingCdn, setIsTestingCdn] = useState(false);
+
+  // CDN Queue & Concurrency Monitor state
+  const [cdnQueueData, setCdnQueueData] = useState<{
+    endpoint: string;
+    hasToken: boolean;
+    local: {
+      maxConcurrent: number;
+      activeCount: number;
+      waitingCount: number;
+      totalCompleted: number;
+      totalRetried: number;
+      totalFailed: number;
+      activeItems: Array<{ id: string; kind: 'image' | 'video'; filename: string; folder: string; startedAt: string }>;
+      recentTransfers: Array<{
+        id: string;
+        kind: 'image' | 'video';
+        filename: string;
+        folder: string;
+        status: 'success' | 'retried' | 'failed';
+        durationMs: number;
+        waitedMs: number;
+        attempts: number;
+        url?: string;
+        error?: string;
+        finishedAt: string;
+      }>;
+    };
+    remote: RemoteCDNQueueStatus;
+  } | null>(null);
+  const [isLoadingCdnQueue, setIsLoadingCdnQueue] = useState(false);
+  const [cdnQueueError, setCdnQueueError] = useState<string | null>(null);
+  const [cdnAutoRefresh, setCdnAutoRefresh] = useState(false);
+
+  const fetchCdnQueueStatus = async (silent = false) => {
+    if (!silent) setIsLoadingCdnQueue(true);
+    setCdnQueueError(null);
+    try {
+      const res = await fetch(`/api/admin/cdn-queue-status?_t=${Date.now()}`, {
+        headers: await getAdminHeaders()
+      });
+      if (!res.ok) {
+        setCdnQueueError(`خطا در دریافت وضعیت صف (${res.status})`);
+        return;
+      }
+      const json = await safeReadJsonResponse(res, 'خطا در خواندن وضعیت صف CDN');
+      if (json?.success && json?.data) {
+        setCdnQueueData(json.data);
+      } else {
+        setCdnQueueError(json?.message || 'پاسخ نامعتبر از سرور');
+      }
+    } catch (err: any) {
+      setCdnQueueError(err?.message || 'خطا در ارتباط با سرور');
+    } finally {
+      if (!silent) setIsLoadingCdnQueue(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'settings' || !cdnAutoRefresh) return;
+    const timer = setInterval(() => {
+      fetchCdnQueueStatus(true);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [isOpen, activeTab, cdnAutoRefresh]);
 
   // CDN Image Migration state
   const [isMigratingImages, setIsMigratingImages] = useState(false);
@@ -1832,6 +2057,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       }
       setCdnSaveSuccess(true);
       setTimeout(() => setCdnSaveSuccess(false), 2500);
+      fetchCdnQueueStatus(true);
     } catch {
       alert('خطا در ارتباط با سرور هنگام ذخیره تنظیمات CDN');
     }
@@ -2860,73 +3086,210 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             )}
 
-            {/* 2.5. Admin Batch Source Importer Tab (10 items per page) */}
+            {/* 2.5. Admin Batch Source Importer Tab (10 items per page + Mixed Bulk URLs) */}
             {activeTab === 'batch_import' && (
               <div id="admin-batch-import-panel" className="space-y-5 w-full">
                 <div className="gc-admin-card p-5 rounded-2xl space-y-4">
-                  <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
-                    <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
-                      <Globe className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h4 className="text-sm sm:text-base font-bold gc-admin-text">
-                        استخراج و درون‌ریزی دسته‌ای از منابع خارجی
-                      </h4>
-                      <p className="text-xs gc-admin-muted mt-0.5">
-                        وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                    <div className="md:col-span-3">
-                      <label className="block text-[11px] font-bold gc-admin-muted mb-1">نوع منبع</label>
-                      <select
-                        id="batchSourceTypeSelect"
-                        value={batchSourceType}
-                        onChange={(e) => setBatchSourceType(e.target.value as any)}
-                        className="gc-admin-input w-full px-3 py-2.5 rounded-xl border text-xs focus:outline-none"
-                      >
-                        <option value="auto">تشخیص خودکار از آدرس</option>
-                        <option value="website">وب‌سایت / وبلاگ / RSS</option>
-                        <option value="instagram">پیج اینستاگرام</option>
-                        <option value="youtube">کانال یوتیوب</option>
-                        <option value="aparat">کانال آپارات</option>
-                        <option value="telegram">کانال تلگرام</option>
-                      </select>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b gc-admin-divider pb-3">
+                    <div className="flex items-center gap-3">
+                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                        <Globe className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text">
+                          استخراج و درون‌ریزی دسته‌ای از منابع خارجی
+                        </h4>
+                        <p className="text-xs gc-admin-muted mt-0.5">
+                          {batchImportMode === 'source'
+                            ? 'وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.'
+                            : 'چند لینک از منابع و پلتفرم‌های مختلف (یوتیوب، اینستاگرام، آپارات، تلگرام، وب‌سایت) را همزمان وارد کنید و به‌صورت گروهی به سایت اضافه نمایید.'}
+                        </p>
+                      </div>
                     </div>
 
-                    <div className="md:col-span-6">
-                      <label className="block text-[11px] font-bold gc-admin-muted mb-1">آدرس منبع یا آیدی کانال / پیج</label>
-                      <input
-                        type="text"
-                        id="batchSourceUrlInput"
-                        value={batchSourceUrl}
-                        onChange={(e) => setBatchSourceUrl(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleFetchBatchPage(1);
-                          }
-                        }}
-                        placeholder="https://t.me/channel یا youtube.com/@channel یا aparat.com/user یا آدرس سایت..."
-                        className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono dir-ltr text-left focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="md:col-span-3 flex items-end">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        id="btn-fetch-batch-source"
-                        onClick={() => handleFetchBatchPage(1)}
-                        disabled={isFetchingBatch || !batchSourceUrl.trim()}
-                        className="btn-fetch-batch-source gc-admin-primary-btn w-full py-2.5 px-4 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                        id="btn-batch-mode-source"
+                        disabled={isFetchingBatch || isImportingBatch}
+                        onClick={() => {
+                          if (batchImportMode !== 'source') {
+                            setBatchImportMode('source');
+                            setBatchItems([]);
+                            setBatchSelectedUrls(new Set());
+                            setBatchError(null);
+                            setBatchSuccessMsg(null);
+                          }
+                        }}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                          batchImportMode === 'source' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                        }`}
                       >
-                        <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
-                        <span>{isFetchingBatch ? 'در حال دریافت...' : 'دریافت لیست ۱۰ تایی'}</span>
+                        استخراج از یک منبع / کانال
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-batch-mode-bulk-urls"
+                        disabled={isFetchingBatch || isImportingBatch}
+                        onClick={() => {
+                          if (batchImportMode !== 'bulk_urls') {
+                            setBatchImportMode('bulk_urls');
+                            setBatchItems([]);
+                            setBatchSelectedUrls(new Set());
+                            setBatchError(null);
+                            setBatchSuccessMsg(null);
+                          }
+                        }}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                          batchImportMode === 'bulk_urls' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                        }`}
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>درون‌ریزی چند لینک (Bulk)</span>
                       </button>
                     </div>
                   </div>
+
+                  {batchImportMode === 'source' ? (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                      <div className="md:col-span-3">
+                        <label className="block text-[11px] font-bold gc-admin-muted mb-1">نوع منبع</label>
+                        <select
+                          id="batchSourceTypeSelect"
+                          value={batchSourceType}
+                          onChange={(e) => setBatchSourceType(e.target.value as any)}
+                          className="gc-admin-input w-full px-3 py-2.5 rounded-xl border text-xs focus:outline-none"
+                        >
+                          <option value="auto">تشخیص خودکار از آدرس</option>
+                          <option value="website">وب‌سایت / وبلاگ / RSS</option>
+                          <option value="instagram">پیج اینستاگرام</option>
+                          <option value="youtube">کانال یوتیوب</option>
+                          <option value="aparat">کانال آپارات</option>
+                          <option value="telegram">کانال تلگرام</option>
+                        </select>
+                      </div>
+
+                      <div className="md:col-span-6">
+                        <label className="block text-[11px] font-bold gc-admin-muted mb-1">آدرس منبع یا آیدی کانال / پیج</label>
+                        <input
+                          type="text"
+                          id="batchSourceUrlInput"
+                          value={batchSourceUrl}
+                          onChange={(e) => setBatchSourceUrl(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleFetchBatchPage(1);
+                            }
+                          }}
+                          placeholder="https://t.me/channel یا youtube.com/@channel یا aparat.com/user یا آدرس سایت..."
+                          className="gc-admin-input w-full px-3.5 py-2.5 rounded-xl border text-xs font-mono dir-ltr text-left focus:outline-none"
+                        />
+                      </div>
+
+                      <div className="md:col-span-3 flex items-end">
+                        <button
+                          type="button"
+                          id="btn-fetch-batch-source"
+                          onClick={() => handleFetchBatchPage(1)}
+                          disabled={isFetchingBatch || !batchSourceUrl.trim()}
+                          className="btn-fetch-batch-source gc-admin-primary-btn w-full py-2.5 px-4 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
+                          <span>{isFetchingBatch ? 'در حال دریافت...' : 'دریافت لیست ۱۰ تایی'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="block text-[11px] font-bold gc-admin-muted">
+                          لیست لینک‌ها (هر لینک در یک خط یا با فاصله — ترکیبی از یوتیوب، اینستاگرام، آپارات، تلگرام و وب‌سایت)
+                        </label>
+                        {bulkUrlsText.trim() && (
+                          <button
+                            type="button"
+                            disabled={isFetchingBatch}
+                            onClick={() => {
+                              setBulkUrlsText('');
+                              setBatchError(null);
+                              setBatchSuccessMsg(null);
+                            }}
+                            className="text-[11px] font-bold gc-admin-muted hover:gc-admin-text cursor-pointer disabled:opacity-40"
+                          >
+                            پاک کردن متن
+                          </button>
+                        )}
+                      </div>
+
+                      <textarea
+                        id="bulkUrlsTextarea"
+                        rows={6}
+                        value={bulkUrlsText}
+                        onChange={(e) => setBulkUrlsText(e.target.value)}
+                        placeholder={`https://www.youtube.com/watch?v=...\nhttps://www.instagram.com/reel/...\nhttps://www.aparat.com/v/...\nhttps://t.me/channel/123\nhttps://example.com/article-slug`}
+                        className="gc-admin-input w-full px-3.5 py-3 rounded-xl border text-xs font-mono dir-ltr text-left leading-relaxed focus:outline-none resize-y"
+                      />
+
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                          <span className="gc-admin-meta-badge px-2.5 py-1 rounded-lg font-bold">
+                            {parsedBulkSummary.uniqueUrls.length} لینک معتبر شناسایی شد
+                          </span>
+                          {parsedBulkSummary.platformCounts.youtube > 0 && (
+                            <span className="gc-admin-badge-accent px-2 py-0.5 rounded-full font-mono">
+                              YouTube: {parsedBulkSummary.platformCounts.youtube}
+                            </span>
+                          )}
+                          {parsedBulkSummary.platformCounts.instagram > 0 && (
+                            <span className="gc-admin-badge-accent px-2 py-0.5 rounded-full font-mono">
+                              Instagram: {parsedBulkSummary.platformCounts.instagram}
+                            </span>
+                          )}
+                          {parsedBulkSummary.platformCounts.aparat > 0 && (
+                            <span className="gc-admin-badge-accent px-2 py-0.5 rounded-full font-mono">
+                              Aparat: {parsedBulkSummary.platformCounts.aparat}
+                            </span>
+                          )}
+                          {parsedBulkSummary.platformCounts.telegram > 0 && (
+                            <span className="gc-admin-badge-accent px-2 py-0.5 rounded-full font-mono">
+                              Telegram: {parsedBulkSummary.platformCounts.telegram}
+                            </span>
+                          )}
+                          {parsedBulkSummary.platformCounts.article > 0 && (
+                            <span className="gc-admin-badge-accent px-2 py-0.5 rounded-full font-mono">
+                              Web/Article: {parsedBulkSummary.platformCounts.article}
+                            </span>
+                          )}
+                          {parsedBulkSummary.duplicateCount > 0 && (
+                            <span className="gc-admin-muted">
+                              ({parsedBulkSummary.duplicateCount} تکراری حذف شد)
+                            </span>
+                          )}
+                          {parsedBulkSummary.invalidCount > 0 && (
+                            <span className="gc-admin-muted">
+                              ({parsedBulkSummary.invalidCount} مورد نامعتبر)
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          id="btn-fetch-bulk-urls"
+                          onClick={handleFetchBulkUrls}
+                          disabled={isFetchingBatch || parsedBulkSummary.uniqueUrls.length === 0}
+                          className="btn-fetch-bulk-urls gc-admin-primary-btn py-2.5 px-5 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
+                          <span>
+                            {isFetchingBatch && bulkExtractProgress
+                              ? `در حال استخراج (${bulkExtractProgress.completed} از ${bulkExtractProgress.total})...`
+                              : `بررسی و استخراج ${parsedBulkSummary.uniqueUrls.length || ''} لینک`}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {batchError && (
                     <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
@@ -2950,16 +3313,19 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b gc-admin-divider">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-black gc-admin-text">
-                          منبع: {batchMeta.sourceName || batchSourceUrl}
+                          {batchImportMode === 'bulk_urls'
+                            ? 'نتیجه استخراج لینک‌های گروهی (چندمنبعی)'
+                            : `منبع: ${batchMeta.sourceName || batchSourceUrl}`}
                         </span>
-                        {batchMeta.platform && (
+                        {batchMeta.platform && batchImportMode === 'source' && (
                           <span className="gc-admin-badge-accent text-[10px] px-2 py-0.5 rounded-full font-mono uppercase">
                             {batchMeta.platform}
                           </span>
                         )}
                         <span className="text-[11px] gc-admin-muted font-mono">
-                          صفحه {batchPage} • {batchItems.length} مورد بارگزاری شده
-                          {batchMeta.totalCount ? ` از ${batchMeta.totalCount}` : ''}
+                          {batchImportMode === 'bulk_urls'
+                            ? `${batchItems.length} لینک پردازش‌شده`
+                            : `صفحه ${batchPage} • ${batchItems.length} مورد بارگزاری شده${batchMeta.totalCount ? ` از ${batchMeta.totalCount}` : ''}`}
                         </span>
                       </div>
 
@@ -2999,7 +3365,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="btn-batch-select-all"
                           onClick={() =>
                             handleSelectAllNewBatch(
-                              batchSelectedUrls.size < batchItems.filter((it) => !it.alreadyExists).length
+                              batchSelectedUrls.size < batchItems.filter((it) => !it.alreadyExists && !it.extractFailed).length
                             )
                           }
                           className="btn-batch-select-all gc-admin-subtle-btn px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
@@ -3067,12 +3433,35 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                 <div className="min-w-0 flex-1 space-y-1">
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <span className="text-xs font-bold gc-admin-text line-clamp-1">{it.title}</span>
+                                    {it.platform && (
+                                      <span className="gc-admin-badge-accent text-[10px] px-2 py-0.5 rounded-full font-mono uppercase">
+                                        {it.platform}
+                                      </span>
+                                    )}
+                                    {it.sourceName && batchImportMode === 'bulk_urls' && (
+                                      <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                        {it.sourceName}
+                                      </span>
+                                    )}
                                     {it.alreadyExists && (
                                       <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
                                         قبلاً در سایت ثبت شده
                                       </span>
                                     )}
+                                    {it.extractFailed && (
+                                      <span className="gc-admin-notice text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                        خطا در استخراج
+                                      </span>
+                                    )}
+                                    {!it.extractFailed && it.partialFallback && (
+                                      <span className="gc-admin-meta-badge text-[10px] font-bold px-2 py-0.5 rounded-full">
+                                        پیش‌فرض جایگزین
+                                      </span>
+                                    )}
                                   </div>
+                                  {it.extractError && (
+                                    <p className="text-[11px] gc-admin-accent-text line-clamp-1">{it.extractError}</p>
+                                  )}
                                   {it.platform !== 'instagram' && it.platform !== 'youtube' && it.description && (
                                     <p className="text-[11px] gc-admin-muted line-clamp-1">{it.description}</p>
                                   )}
@@ -3154,34 +3543,36 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       })}
                     </div>
 
-                    {/* 10-per-page Pagination Controls */}
-                    <div className="pt-3 border-t gc-admin-divider flex items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        id="btn-batch-prev-page"
-                        disabled={isFetchingBatch || batchPage <= 1}
-                        onClick={() => handleFetchBatchPage(Math.max(1, batchPage - 1))}
-                        className="btn-batch-prev-page gc-admin-subtle-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <ChevronRight className="w-4 h-4" />
-                        <span>صفحه قبلی</span>
-                      </button>
+                    {/* 10-per-page Pagination Controls (only for single-source feed mode) */}
+                    {batchImportMode === 'source' && (
+                      <div className="pt-3 border-t gc-admin-divider flex items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          id="btn-batch-prev-page"
+                          disabled={isFetchingBatch || batchPage <= 1}
+                          onClick={() => handleFetchBatchPage(Math.max(1, batchPage - 1))}
+                          className="btn-batch-prev-page gc-admin-subtle-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                          <span>صفحه قبلی</span>
+                        </button>
 
-                      <span className="text-xs font-bold gc-admin-muted">
-                        صفحه <span className="font-mono gc-admin-text px-1.5">{batchPage}</span> (لیست ۱۰ تایی)
-                      </span>
+                        <span className="text-xs font-bold gc-admin-muted">
+                          صفحه <span className="font-mono gc-admin-text px-1.5">{batchPage}</span> (لیست ۱۰ تایی)
+                        </span>
 
-                      <button
-                        type="button"
-                        id="btn-batch-next-page"
-                        disabled={isFetchingBatch || !batchMeta.hasMore}
-                        onClick={() => handleFetchBatchPage(batchPage + 1)}
-                        className="btn-batch-next-page gc-admin-primary-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                      >
-                        <span>{isFetchingBatch ? 'در حال بارگذاری...' : 'صفحه بعدی (۱۰ مورد بعدی)'}</span>
-                        <ChevronLeft className="w-4 h-4" />
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          id="btn-batch-next-page"
+                          disabled={isFetchingBatch || !batchMeta.hasMore}
+                          onClick={() => handleFetchBatchPage(batchPage + 1)}
+                          className="btn-batch-next-page gc-admin-primary-btn px-4 py-2 rounded-xl disabled:opacity-40 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <span>{isFetchingBatch ? 'در حال بارگذاری...' : 'صفحه بعدی (۱۰ مورد بعدی)'}</span>
+                          <ChevronLeft className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -4765,7 +5156,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           id="cdn-endpoint-input"
                           value={cdnEndpoint}
                           onChange={(e) => setCdnEndpoint(e.target.value)}
-                          placeholder="https://upc.geekclub.ir/s1/upload.php"
+                          placeholder="https://upc.geekclub.ir/upload.php"
                           className="gc-admin-input w-full border rounded-xl px-3.5 py-2 text-xs font-mono outline-none"
                         />
                       </div>
@@ -4807,30 +5198,378 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       </button>
                     </div>
 
+                    {/* Live CDN 6-Slot Concurrency & Queue Monitor */}
+                    <div className="mt-4 pt-4 border-t gc-admin-divider space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <h5 className="text-xs sm:text-sm font-bold gc-admin-text flex items-center gap-1.5">
+                            <Clock className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                            <span>وضعیت صف و ظرفیت همزمان هاست دانلود (حداکثر ۶ آپلود همزمان)</span>
+                          </h5>
+                          <p className="text-[11px] gc-admin-muted">
+                            سهمیه مشترک ویدیو و تصویر برای <span className="font-mono">geekclub.ir</span> و <span className="font-mono">forum.geekclub.ir</span> روی <span className="font-mono">upload.php</span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setCdnAutoRefresh((prev) => !prev)}
+                            className={`px-3 py-1.5 font-bold text-[11px] rounded-xl border transition cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                              cdnAutoRefresh
+                                ? 'gc-admin-notice-accent border-emerald-500/30'
+                                : 'gc-admin-subtle-btn gc-admin-divider'
+                            }`}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full ${cdnAutoRefresh ? 'bg-emerald-500 animate-pulse' : 'bg-current opacity-40'}`} />
+                            <span>{cdnAutoRefresh ? 'پایش خودکار فعال (۴ ثانیه)' : 'پایش خودکار خاموش'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fetchCdnQueueStatus(false)}
+                            disabled={isLoadingCdnQueue}
+                            className="gc-admin-subtle-btn px-3 py-1.5 font-bold text-[11px] rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingCdnQueue ? 'animate-spin' : ''}`} />
+                            <span>{isLoadingCdnQueue ? 'در حال بروزرسانی...' : 'بروزرسانی وضعیت'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {cdnQueueError && (
+                        <div className="gc-admin-notice p-2.5 rounded-xl text-[11px] font-bold flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 shrink-0" />
+                          <span>{cdnQueueError}</span>
+                        </div>
+                      )}
+
+                      {isLoadingCdnQueue && !cdnQueueData ? (
+                        <div className="grid grid-cols-2 lg:grid-cols-4 border gc-admin-divider rounded-xl divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse gc-admin-divider animate-pulse">
+                          {[0, 1, 2, 3].map((i) => (
+                            <div key={i} className="p-3 space-y-2">
+                              <div className="h-3 w-24 rounded bg-current opacity-10" />
+                              <div className="h-5 w-14 rounded bg-current opacity-15" />
+                            </div>
+                          ))}
+                        </div>
+                      ) : cdnQueueData ? (
+                        <div className="space-y-3">
+                          {(() => {
+                            const { remote, local } = cdnQueueData;
+                            const activeSlots = remote.available ? remote.activeSlots : local.activeCount;
+                            const maxConcurrent = remote.available ? remote.maxConcurrent : local.maxConcurrent;
+                            const usagePercent = Math.min(100, Math.round((activeSlots / Math.max(1, maxConcurrent)) * 100));
+                            const remoteStatusLabel = !remote.available
+                              ? 'نیاز به بروزرسانی'
+                              : remote.activeSlots >= remote.maxConcurrent
+                                ? 'تکمیل ظرفیت'
+                                : 'ظرفیت آزاد';
+                            const queueLoadLabel = !remote.available
+                              ? 'نامشخص'
+                              : remote.waitingCount === 0
+                                ? 'بدون صف'
+                                : remote.waitingCount >= remote.maxQueueSize
+                                  ? 'صف تکمیل'
+                                  : 'در حال انتظار';
+
+                            return (
+                              <>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 border gc-admin-divider rounded-xl divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse gc-admin-divider">
+                                  <div className="p-3 space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] gc-admin-muted">اسلات فعال هاست</span>
+                                      <span
+                                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md whitespace-nowrap ${
+                                          !remote.available
+                                            ? 'gc-admin-notice'
+                                            : remote.activeSlots >= remote.maxConcurrent
+                                              ? 'gc-admin-notice'
+                                              : 'gc-admin-notice-accent'
+                                        }`}
+                                      >
+                                        {remoteStatusLabel}
+                                      </span>
+                                    </div>
+                                    <div className="text-sm sm:text-base font-bold gc-admin-text tabular-nums">
+                                      {remote.available ? `${remote.activeSlots} از ${remote.maxConcurrent}` : '— / 6'}
+                                    </div>
+                                    <div className="w-full h-1.5 rounded-full overflow-hidden bg-black/10 dark:bg-white/10">
+                                      <div
+                                        className={`h-full transition-all duration-300 ${
+                                          usagePercent >= 100 ? 'bg-amber-500' : 'bg-emerald-500'
+                                        }`}
+                                        style={{ width: `${usagePercent}%` }}
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="p-3 space-y-1.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-[11px] gc-admin-muted">صف انتظار سراسری</span>
+                                      <span className="text-[10px] font-bold gc-admin-muted whitespace-nowrap">{queueLoadLabel}</span>
+                                    </div>
+                                    <div className="text-sm sm:text-base font-bold gc-admin-text tabular-nums">
+                                      {remote.available ? `${remote.waitingCount} از ${remote.maxQueueSize}` : '— / 24'}
+                                    </div>
+                                    <p className="text-[10px] gc-admin-muted tabular-nums">
+                                      حداکثر انتظار PHP: {remote.maxWaitSeconds} ثانیه
+                                    </p>
+                                  </div>
+
+                                  <div className="p-3 space-y-1.5">
+                                    <span className="text-[11px] gc-admin-muted block">صف محلی سرور گیک کلاب</span>
+                                    <div className="text-sm sm:text-base font-bold gc-admin-text tabular-nums">
+                                      {local.activeCount} فعال · {local.waitingCount} در انتظار
+                                    </div>
+                                    <p className="text-[10px] gc-admin-muted tabular-nums">
+                                      سقف ارسال همزمان سرور: {local.maxConcurrent} فایل
+                                    </p>
+                                  </div>
+
+                                  <div className="p-3 space-y-1.5">
+                                    <span className="text-[11px] gc-admin-muted block">آمار انتقال سرور</span>
+                                    <div className="text-xs sm:text-sm font-bold gc-admin-text tabular-nums flex items-center gap-2 flex-wrap">
+                                      <span className="gc-admin-accent-text">{local.totalCompleted} موفق</span>
+                                      <span className="gc-admin-muted">·</span>
+                                      <span>{local.totalRetried} تلاش مجدد</span>
+                                      <span className="gc-admin-muted">·</span>
+                                      <span>{local.totalFailed} خطا</span>
+                                    </div>
+                                    <p className="text-[10px] gc-admin-muted tabular-nums">
+                                      فایل‌های ویدیو و تصویر
+                                    </p>
+                                  </div>
+                                </div>
+
+                                {remote.available && Array.isArray(remote.bySite) && remote.bySite.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <span className="text-[11px] font-bold gc-admin-muted block">
+                                      تفکیک مصرف و صف بر اساس سایت:
+                                    </span>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 border gc-admin-divider rounded-xl divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse gc-admin-divider">
+                                      {remote.bySite.map((site) => {
+                                        const siteStatusText = site.activeSlots > 0
+                                          ? 'در حال آپلود'
+                                          : site.waitingCount > 0
+                                            ? 'در صف انتظار'
+                                            : 'آماده';
+                                        const lastUploadLabel = site.lastUploadAt
+                                          ? new Date(site.lastUploadAt).toLocaleTimeString('fa-IR')
+                                          : 'ثبت نشده';
+
+                                        return (
+                                          <div key={site.siteKey} className="p-3 space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="text-xs font-bold gc-admin-text truncate">{site.label}</span>
+                                                <span className="text-[10px] font-mono gc-admin-muted" dir="ltr">
+                                                  ({site.siteKey})
+                                                </span>
+                                              </div>
+                                              <span
+                                                className={`text-[11px] font-bold whitespace-nowrap ${
+                                                  site.activeSlots > 0
+                                                    ? 'gc-admin-accent-text'
+                                                    : site.waitingCount > 0
+                                                      ? 'text-amber-500'
+                                                      : 'gc-admin-muted'
+                                                }`}
+                                              >
+                                                {siteStatusText}
+                                              </span>
+                                            </div>
+                                            <div className="flex items-center gap-2 text-[11px] gc-admin-muted tabular-nums flex-wrap">
+                                              <span>
+                                                اسلات فعال: <strong className="gc-admin-text font-mono">{site.activeSlots}</strong>
+                                              </span>
+                                              <span aria-hidden="true">·</span>
+                                              <span>
+                                                در صف: <strong className="gc-admin-text font-mono">{site.waitingCount}</strong>
+                                              </span>
+                                              <span aria-hidden="true">·</span>
+                                              <span>
+                                                کل آپلود: <strong className="gc-admin-text font-mono">{site.totalUploads}</strong>
+                                              </span>
+                                            </div>
+                                            <div className="text-[10px] gc-admin-muted tabular-nums">
+                                              آخرین آپلود: {lastUploadLabel}
+                                            </div>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+
+                                {!remote.available && (
+                                  <div className="gc-admin-notice p-2.5 rounded-xl text-[11px] flex items-start gap-2">
+                                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                    <div className="space-y-0.5">
+                                      <div className="font-bold">
+                                        وضعیت صف سراسری هاست دانلود دریافت نشد: {remote.error || 'اسکریپت قدیمی است'}
+                                      </div>
+                                      <div className="gc-admin-muted">
+                                        برای فعال شدن محدودیت دقیق ۶ آپلود همزمان و تفکیک آمار دو سایت، کد جدید <span className="font-mono">upload.php</span> پایین را کپی و در روت هاست (<span className="font-mono">upc.geekclub.ir/upload.php</span>) قرار دهید و آدرس Endpoint بالا را روی <span className="font-mono">https://upc.geekclub.ir/upload.php</span> ذخیره کنید.
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {local.activeItems.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <span className="text-[11px] font-bold gc-admin-muted block">در حال آپلود از سرور گیک کلاب:</span>
+                                    <div className="border gc-admin-divider rounded-xl divide-y gc-admin-divider">
+                                      {local.activeItems.map((item) => (
+                                        <div key={item.id} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                                          <div className="flex items-center gap-2 min-w-0">
+                                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold gc-admin-notice-accent whitespace-nowrap">
+                                              {item.kind === 'video' ? 'ویدیو' : 'تصویر'}
+                                            </span>
+                                            <span className="font-mono truncate gc-admin-text" dir="ltr">{item.filename}</span>
+                                          </div>
+                                          <span className="font-mono text-[10px] gc-admin-muted shrink-0 tabular-nums" dir="ltr">
+                                            {item.folder}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="space-y-1.5">
+                                  <span className="text-[11px] font-bold gc-admin-muted block">آخرین انتقال‌های سرور به CDN:</span>
+                                  {local.recentTransfers.length === 0 ? (
+                                    <div className="border gc-admin-divider rounded-xl px-3 py-3 text-[11px] gc-admin-muted text-center">
+                                      هنوز انتقال سرور به هاست دانلود در این نشست ثبت نشده است.
+                                    </div>
+                                  ) : (
+                                    <div className="border gc-admin-divider rounded-xl overflow-x-auto">
+                                      <table className="w-full text-right text-[11px]">
+                                        <thead>
+                                          <tr className="border-b gc-admin-divider gc-admin-muted">
+                                            <th className="px-3 py-2 font-bold">فایل</th>
+                                            <th className="px-3 py-2 font-bold">نوع</th>
+                                            <th className="px-3 py-2 font-bold">وضعیت</th>
+                                            <th className="px-3 py-2 font-bold">انتظار / مدت</th>
+                                            <th className="px-3 py-2 font-bold">زمان</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y gc-admin-divider">
+                                          {local.recentTransfers.slice(0, 6).map((tr) => (
+                                            <tr key={tr.id}>
+                                              <td className="px-3 py-2 font-mono max-w-[180px] truncate gc-admin-text" dir="ltr" title={tr.error || tr.url || tr.filename}>
+                                                {tr.filename}
+                                              </td>
+                                              <td className="px-3 py-2 whitespace-nowrap gc-admin-muted">
+                                                {tr.kind === 'video' ? 'ویدیو' : 'تصویر'}
+                                              </td>
+                                              <td className="px-3 py-2 whitespace-nowrap">
+                                                <span
+                                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                                    tr.status === 'success'
+                                                      ? 'gc-admin-notice-accent'
+                                                      : 'gc-admin-notice'
+                                                  }`}
+                                                >
+                                                  {tr.status === 'success'
+                                                    ? 'موفق'
+                                                    : tr.status === 'retried'
+                                                      ? `موفق (${tr.attempts} تلاش)`
+                                                      : 'ناموفق'}
+                                                </span>
+                                              </td>
+                                              <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap gc-admin-muted" dir="ltr">
+                                                {(tr.waitedMs / 1000).toFixed(1)}s / {(tr.durationMs / 1000).toFixed(1)}s
+                                              </td>
+                                              <td className="px-3 py-2 tabular-nums whitespace-nowrap gc-admin-muted">
+                                                {new Date(tr.finishedAt).toLocaleTimeString('fa-IR')}
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </div>
+                              </>
+                            );
+                          })()}
+                        </div>
+                      ) : null}
+                    </div>
+
                     {/* PHP script code viewing and copying section */}
                     <div className="mt-4 pt-4 border-t gc-admin-divider space-y-3">
                       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                         <div>
                           <h5 className="text-xs sm:text-sm font-bold gc-admin-text flex items-center gap-1.5">
                             <Code className="w-4 h-4 gc-admin-accent-text" />
-                            محتوای کدهای فایل upload.php (برای بارگذاری روی هاست CDN در مسیر s1/upload.php)
+                            محتوای کدهای فایل upload.php (مجهز به صف ۶ تایی و توکن مجزا برای روت upc.geekclub.ir/upload.php)
                           </h5>
-                          <p className="text-[11px] gc-admin-muted">این کد را در فایل upload.php در پوشه s1 هاست خود قرار دهید و توکن امنیتی را با توکن بالا مطابقت دهید.</p>
+                          <p className="text-[11px] gc-admin-muted">ابتدا دکمه تولید توکن‌های پیچیده را بزنید، تنظیمات CDN بالا را ذخیره کنید و سپس کد زیر را در <span className="font-mono">upc.geekclub.ir/upload.php</span> قرار دهید.</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={handleCopyPhpCode}
-                          className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0"
-                        >
-                          {isPhpCodeCopied ? <Check className="w-3.5 h-3.5 gc-admin-accent-text" /> : <Copy className="w-3.5 h-3.5" />}
-                          <span>{isPhpCodeCopied ? 'کپی شد!' : 'کپی کل کد PHP'}</span>
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={handleGenerateComplexTokens}
+                            className="gc-admin-subtle-btn px-3 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                          >
+                            <Key className="w-3.5 h-3.5 gc-admin-accent-text" />
+                            <span>تولید توکن‌های پیچیده جدید</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCopyPhpCode}
+                            className="gc-admin-subtle-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+                          >
+                            {isPhpCodeCopied ? <Check className="w-3.5 h-3.5 gc-admin-accent-text" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{isPhpCodeCopied ? 'کپی شد!' : 'کپی کل کد PHP'}</span>
+                          </button>
+                        </div>
                       </div>
+
+                      {(cdnToken.trim() || forumToken.trim()) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 border gc-admin-divider rounded-xl divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse gc-admin-divider text-[11px]">
+                          <div className="p-2.5 flex items-center justify-between gap-2 min-w-0">
+                            <div className="min-w-0">
+                              <span className="gc-admin-muted block text-[10px]">توکن geekclub.ir (تنظیم‌شده در فیلد بالا):</span>
+                              <span className="font-mono gc-admin-text truncate block" dir="ltr">
+                                {cdnToken.trim() || 'تنظیم نشده'}
+                              </span>
+                            </div>
+                            {cdnToken.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopySiteToken('geekclub', cdnToken)}
+                                className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 cursor-pointer whitespace-nowrap"
+                              >
+                                {copiedTokenKey === 'geekclub' ? 'کپی شد' : 'کپی'}
+                              </button>
+                            )}
+                          </div>
+                          <div className="p-2.5 flex items-center justify-between gap-2 min-w-0">
+                            <div className="min-w-0">
+                              <span className="gc-admin-muted block text-[10px]">توکن forum.geekclub.ir (برای تنظیمات انجمن):</span>
+                              <span className="font-mono gc-admin-text truncate block" dir="ltr">
+                                {forumToken.trim() || 'برای ساخت روی دکمه تولید کلیک کنید'}
+                              </span>
+                            </div>
+                            {forumToken.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopySiteToken('forum', forumToken)}
+                                className="gc-admin-subtle-btn px-2.5 py-1 rounded-lg text-[10px] font-bold shrink-0 cursor-pointer whitespace-nowrap"
+                              >
+                                {copiedTokenKey === 'forum' ? 'کپی شد' : 'کپی'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="relative">
                         <textarea
                           readOnly
-                          value={PHP_CDN_SCRIPT_CODE}
+                          value={renderedPhpCdnScript}
                           className="gc-admin-code-box w-full h-52 border font-mono text-[11px] p-3.5 rounded-xl outline-none select-all resize-y"
                           onClick={(e) => (e.target as HTMLTextAreaElement).select()}
                         />

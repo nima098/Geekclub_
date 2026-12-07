@@ -432,7 +432,7 @@ export async function downloadMediaToVercelTemp(mediaUrl, shortcode, isVideo = t
 export async function uploadToCdnHost(fileBuffer, fileName, contentType, cleanUsername = 'instagram', customEndpoint = null, customToken = null) {
   const startTime = Date.now();
   const dbSettings = loadDiskSettings();
-  const cdnEndpoint = customEndpoint || process.env.CDN_ENDPOINT || 'https://upc.geekclub.ir/s1/upload.php';
+  const cdnEndpoint = customEndpoint || process.env.CDN_ENDPOINT || dbSettings.cdnEndpoint || 'https://upc.geekclub.ir/upload.php';
   const cdnToken = customToken || process.env.CDN_SECRET || dbSettings.cdnSecret || '';
 
   if (!cdnToken) {

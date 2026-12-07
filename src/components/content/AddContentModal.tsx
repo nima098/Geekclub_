@@ -514,6 +514,8 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
         mediaType: fetchedMeta?.mediaType || (fetchedMeta?.slides && fetchedMeta.slides.length > 1 ? 'carousel' : 'image'),
         images: fetchedMeta?.images || [],
         apifyFetched: Boolean(fetchedMeta?.data?.apify),
+        ...(fetchedMeta?.providerMetadata ? { providerMetadata: fetchedMeta.providerMetadata } : {}),
+        ...(fetchedMeta?.data ? { data: fetchedMeta.data } : {}),
         hasCustomTitle: Boolean(userEditedTitle && title.trim()),
         hasCustomDescription: Boolean(userEditedDescription && description.trim())
       });

@@ -82,6 +82,46 @@ export interface MediaSlide {
 
 export type UserRole = 'super_admin' | 'admin' | 'editor' | 'user' | 'مدیر کل سایت (Super Admin)' | 'کاربر عضو' | string;
 
+export interface ProviderMetadata {
+  provider: 'apify' | 'socialcrawl';
+  actorId?: string;
+  endpoint?: string;
+  fetchedAt: string;
+  shortCode?: string;
+  postId?: string;
+  postType?: string;
+  productType?: string;
+  publishedTimestamp?: string;
+  likesCount?: number;
+  commentsCount?: number;
+  viewsCount?: number;
+  playsCount?: number;
+  sharesCount?: number;
+  savesCount?: number;
+  videoDurationSec?: number;
+  dimensions?: { width?: number; height?: number };
+  hashtags?: string[];
+  mentions?: string[];
+  taggedUsers?: any[];
+  coauthorProducers?: any[];
+  altText?: string;
+  location?: { id?: string; name?: string; slug?: string; lat?: number; lng?: number };
+  musicInfo?: any;
+  owner?: {
+    id?: string;
+    username?: string;
+    fullName?: string;
+    profilePicUrl?: string;
+    isVerified?: boolean;
+    followersCount?: number;
+  };
+  firstComment?: string;
+  latestComments?: any[];
+  creditsUsed?: number;
+  creditsRemaining?: number;
+  rawResponse: any;
+}
+
 export interface ContentItem {
   id: string;
   title: string;
@@ -121,6 +161,7 @@ export interface ContentItem {
   hasCustomDescription?: boolean;
   sourceName?: string;
   sourceHandle?: string;
+  providerMetadata?: ProviderMetadata;
   data?: any;
   sharedBy?: {
     name?: string;

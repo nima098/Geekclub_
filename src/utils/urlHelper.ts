@@ -1,4 +1,4 @@
-import { Platform, Category, MediaSlide, inferCategoryFromContent } from '../types/content';
+import { Platform, Category, MediaSlide, ProviderMetadata, inferCategoryFromContent } from '../types/content';
 import { FALLBACK_IMAGES } from './imageHelper';
 import { transferExternalUrlToCDN } from '../services/cdnService';
 
@@ -26,6 +26,7 @@ export interface ExtractedMetadata {
   videoUrl?: string;
   mediaType?: 'video' | 'image' | 'carousel';
   images?: string[];
+  providerMetadata?: ProviderMetadata;
   data?: any;
 }
 
@@ -166,6 +167,7 @@ export async function fetchMetadataFromUrl(rawUrl: string): Promise<ExtractedMet
           mediaType: data.mediaType,
           images: data.images,
           slides: data.slides,
+          providerMetadata: data.providerMetadata,
           data: data.data
         };
       }

@@ -1148,6 +1148,8 @@ export default function App() {
               ...(resolvedImages && resolvedImages.length > 0 ? { images: resolvedImages } : {}),
               ...(resolvedSlides && resolvedSlides.length > 0 ? { slides: resolvedSlides } : {}),
               ...(enriched.apifyFetched || enriched.data?.apify ? { apifyFetched: true } : {}),
+              ...(enriched.providerMetadata ? { providerMetadata: enriched.providerMetadata } : {}),
+              ...(enriched.data ? { data: enriched.data } : {}),
               ...(enriched.readingOrWatchTime ? { readingOrWatchTime: enriched.readingOrWatchTime } : {}),
               ...(enriched.embedUrl ? { embedUrl: enriched.embedUrl } : {}),
               ...(enriched.sourceName ? { sourceName: enriched.sourceName } : {}),

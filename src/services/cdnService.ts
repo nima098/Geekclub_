@@ -10,6 +10,28 @@ export interface CDNConfig {
   apiToken: string;
 }
 
+export interface SiteQueueStats {
+  siteKey: string;
+  label: string;
+  activeSlots: number;
+  waitingCount: number;
+  totalUploads: number;
+  lastUploadAt: string | null;
+}
+
+export interface RemoteCDNQueueStatus {
+  available: boolean;
+  activeSlots: number;
+  maxConcurrent: number;
+  waitingCount: number;
+  maxQueueSize: number;
+  availableSlots: number;
+  maxWaitSeconds: number;
+  checkedAt: string;
+  bySite?: SiteQueueStats[];
+  error?: string;
+}
+
 export interface CDNHealthReport {
   ok: boolean;
   statusCode: number;
@@ -18,13 +40,35 @@ export interface CDNHealthReport {
   message: string;
   details?: string;
   timestamp: string;
+  queueStatus?: RemoteCDNQueueStatus;
 }
 
 const STORAGE_KEY_CDN_URL = 'geekclub_cdn_endpoint';
 const STORAGE_KEY_CDN_TOKEN = 'geekclub_cdn_token';
 
-export const DEFAULT_CDN_ENDPOINT = 'https://upc.geekclub.ir/s1/upload.php';
+export const DEFAULT_CDN_ENDPOINT = 'https://upc.geekclub.ir/upload.php';
 export const DEFAULT_CDN_TOKEN = ''; // never ship a real token in the client bundle - enter it in the admin panel
+
+/**
+ * Generates a high-entropy 64-character cryptic token safe for PHP strings, .env files, and HTTP headers.
+ */
+export const generateComplexCdnToken = (length = 64): string => {
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789_-~.!@#%^&*+';
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  const randomBytes = new Uint32Array(length);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(randomBytes);
+  } else {
+    for (let i = 0; i < length; i++) {
+      randomBytes[i] = Math.floor(Math.random() * 0xffffffff);
+    }
+  }
+  let token = '';
+  for (let i = 0; i < length; i++) {
+    token += charset[randomBytes[i] % charset.length];
+  }
+  return token;
+};
 
 export const getCDNConfig = (): CDNConfig => {
   const endpointUrl = localStorage.getItem(STORAGE_KEY_CDN_URL) || DEFAULT_CDN_ENDPOINT;
@@ -38,6 +82,111 @@ export const saveCDNConfig = (config: Partial<CDNConfig>): void => {
   }
   if (config.apiToken !== undefined) {
     localStorage.setItem(STORAGE_KEY_CDN_TOKEN, config.apiToken.trim());
+  }
+};
+
+/**
+ * Fetches live queue & slot usage telemetry from upload.php (?queue_status=1).
+ */
+export const fetchCDNQueueStatus = async (
+  endpointOverride?: string,
+  tokenOverride?: string
+): Promise<RemoteCDNQueueStatus> => {
+  const config = getCDNConfig();
+  const endpoint = (endpointOverride || config.endpointUrl || DEFAULT_CDN_ENDPOINT).trim();
+  const token = (tokenOverride !== undefined ? tokenOverride : config.apiToken).trim();
+  const checkedAt = new Date().toLocaleTimeString('fa-IR');
+
+  if (!token) {
+    return {
+      available: false,
+      activeSlots: 0,
+      maxConcurrent: 6,
+      waitingCount: 0,
+      maxQueueSize: 24,
+      availableSlots: 6,
+      maxWaitSeconds: 55,
+      checkedAt,
+      error: 'توکن امنیتی CDN تنظیم نشده است.'
+    };
+  }
+
+  try {
+    const separator = endpoint.includes('?') ? '&' : '?';
+    const response = await fetch(`${endpoint}${separator}queue_status=1&_t=${Date.now()}`, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'X-Api-Token': token
+      }
+    });
+
+    if (!response.ok) {
+      return {
+        available: false,
+        activeSlots: 0,
+        maxConcurrent: 6,
+        waitingCount: 0,
+        maxQueueSize: 24,
+        availableSlots: 6,
+        maxWaitSeconds: 55,
+        checkedAt,
+        error: `پاسخ ${response.status} از هاست دانلود`
+      };
+    }
+
+    const data = await response.json();
+    if (typeof data?.maxConcurrent === 'number') {
+      const bySite: SiteQueueStats[] | undefined = Array.isArray(data.bySite)
+        ? data.bySite.map((entry: any) => ({
+            siteKey: String(entry?.siteKey || 'unknown'),
+            label: String(entry?.label || entry?.siteKey || 'سایت'),
+            activeSlots: Number(entry?.activeSlots || 0),
+            waitingCount: Number(entry?.waitingCount || 0),
+            totalUploads: Number(entry?.totalUploads || 0),
+            lastUploadAt: entry?.lastUploadAt ? String(entry.lastUploadAt) : null
+          }))
+        : undefined;
+      return {
+        available: true,
+        activeSlots: Number(data.activeSlots || 0),
+        maxConcurrent: Number(data.maxConcurrent || 6),
+        waitingCount: Number(data.waitingCount || 0),
+        maxQueueSize: Number(data.maxQueueSize || 24),
+        availableSlots: Number(
+          data.availableSlots !== undefined
+            ? data.availableSlots
+            : Math.max(0, Number(data.maxConcurrent || 6) - Number(data.activeSlots || 0))
+        ),
+        maxWaitSeconds: Number(data.maxWaitSeconds || 55),
+        checkedAt,
+        bySite
+      };
+    }
+
+    return {
+      available: false,
+      activeSlots: 0,
+      maxConcurrent: 6,
+      waitingCount: 0,
+      maxQueueSize: 24,
+      availableSlots: 6,
+      maxWaitSeconds: 55,
+      checkedAt,
+      error: 'نسخه فعلی upload.php روی هاست از گزارش صف پشتیبانی نمی‌کند (نیاز به بروزرسانی فایل).'
+    };
+  } catch (err: any) {
+    return {
+      available: false,
+      activeSlots: 0,
+      maxConcurrent: 6,
+      waitingCount: 0,
+      maxQueueSize: 24,
+      availableSlots: 6,
+      maxWaitSeconds: 55,
+      checkedAt,
+      error: err?.message || 'خطا در دریافت وضعیت صف هاست دانلود'
+    };
   }
 };
 
@@ -61,14 +210,22 @@ export const testCDNConnection = async (): Promise<CDNHealthReport> => {
     const latencyMs = Date.now() - startTime;
 
     if (response.ok || response.status === 200) {
+      let queueStatus: RemoteCDNQueueStatus | undefined;
+      if (config.apiToken) {
+        queueStatus = await fetchCDNQueueStatus(config.endpointUrl, config.apiToken);
+      }
+      const queueDetail = queueStatus?.available
+        ? ` | اسلات‌های فعال: ${queueStatus.activeSlots}/${queueStatus.maxConcurrent}، در صف: ${queueStatus.waitingCount}/${queueStatus.maxQueueSize}`
+        : '';
       return {
         ok: true,
         statusCode: response.status,
         endpoint: config.endpointUrl,
         latencyMs,
         message: 'اتصال به سرور CDN و توکن امنیتی کاملاً برقرار و معتبر است.',
-        details: `پاسخ مثبت دریافت شد (زمان پاسخ‌دهی: ${latencyMs}ms). فایل upload.php و تنظیمات CORS آماده آپلود عکس‌ها در پوشه s1 می‌باشند.`,
-        timestamp
+        details: `پاسخ مثبت دریافت شد (زمان پاسخ‌دهی: ${latencyMs}ms${queueDetail}). فایل upload.php و تنظیمات CORS آماده آپلود فایل‌ها می‌باشند.`,
+        timestamp,
+        queueStatus
       };
     } else {
       return {
@@ -89,7 +246,7 @@ export const testCDNConnection = async (): Promise<CDNHealthReport> => {
       endpoint: config.endpointUrl,
       latencyMs,
       message: 'خطا در برقراری ارتباط با هاست CDN',
-      details: err.message || 'خطای شبکه یا مسدود شدن توسط CORS در مرورگر. از آپلود فایل upload.php در مسیر https://upc.geekclub.ir/s1/upload.php اطمینان حاصل فرمایید.',
+      details: err.message || 'خطای شبکه یا مسدود شدن توسط CORS در مرورگر. از آپلود فایل upload.php در مسیر https://upc.geekclub.ir/upload.php اطمینان حاصل فرمایید.',
       timestamp
     };
   }
@@ -177,13 +334,13 @@ export const compressAndConvertToWebP = (
   });
 };
 
-// Concurrency queue manager for CDN uploads (Max 5 concurrent uploads)
+// Concurrency queue manager for CDN uploads (Max 6 concurrent uploads matching upload.php)
 class ConcurrencyQueue {
   private maxConcurrent: number;
   private activeCount: number = 0;
   private queue: Array<{ fn: () => Promise<any>; resolve: (val: any) => void; reject: (err: any) => void }> = [];
 
-  constructor(maxConcurrent = 4) {
+  constructor(maxConcurrent = 6) {
     this.maxConcurrent = maxConcurrent;
   }
 
@@ -214,34 +371,29 @@ class ConcurrencyQueue {
   }
 }
 
-const cdnUploadQueue = new ConcurrencyQueue(5);
+const cdnUploadQueue = new ConcurrencyQueue(6);
 
-/**
- * Uploads a compressed file to the remote PHP CDN host (upc.geekclub.ir).
- * Organizes files into s1/{folder}/YYYY/MM structure.
- * Limited to max 5 concurrent uploads.
- */
-export const uploadImageToCDN = async (
-  file: File,
-  folder = 'contents',
+const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const sendCdnUploadXhr = (
+  endpointUrl: string,
+  apiToken: string,
+  compressedFile: File,
+  compressedSize: number,
+  folder: string,
   onProgress?: (percent: number) => void
-): Promise<{ url: string; filename: string; size: number }> => {
-  return cdnUploadQueue.add(async () => {
-    const config = getCDNConfig();
-
-  // Compress and resize for card cover dimensions (max 800x600, WebP 80%)
-  const { file: compressedFile, originalSize, compressedSize } = await compressAndConvertToWebP(file, 0.80, 800, 600);
-
+): Promise<{ ok: true; data: { url: string; filename: string; size: number } } | { ok: false; retryable: boolean; retryAfterMs: number; error: Error }> => {
   const formData = new FormData();
   formData.append('file', compressedFile);
-  formData.append('api_token', config.apiToken);
+  formData.append('api_token', apiToken);
   formData.append('folder', folder);
 
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', config.endpointUrl, true);
-    xhr.setRequestHeader('Authorization', `Bearer ${config.apiToken}`);
-    xhr.setRequestHeader('X-Api-Token', config.apiToken);
+    xhr.open('POST', endpointUrl, true);
+    xhr.timeout = 95000;
+    xhr.setRequestHeader('Authorization', `Bearer ${apiToken}`);
+    xhr.setRequestHeader('X-Api-Token', apiToken);
 
     if (xhr.upload && onProgress) {
       xhr.upload.onprogress = (e) => {
@@ -258,36 +410,122 @@ export const uploadImageToCDN = async (
           const response = JSON.parse(xhr.responseText);
           if (response.status && response.url) {
             resolve({
-              url: response.url,
-              filename: response.filename || compressedFile.name,
-              size: response.size || compressedSize
+              ok: true,
+              data: {
+                url: response.url,
+                filename: response.filename || compressedFile.name,
+                size: response.size || compressedSize
+              }
             });
           } else {
-            reject(new Error(response.message || 'خطا در ذخیره فایل روی هاست CDN'));
+            resolve({
+              ok: false,
+              retryable: false,
+              retryAfterMs: 0,
+              error: new Error(response.message || 'خطا در ذخیره فایل روی هاست CDN')
+            });
           }
         } catch {
-          reject(new Error('پاسخ نامعتبر از سرور CDN دریافت شد'));
+          resolve({
+            ok: false,
+            retryable: false,
+            retryAfterMs: 0,
+            error: new Error('پاسخ نامعتبر از سرور CDN دریافت شد')
+          });
         }
-      } else {
-        try {
-          const errResp = JSON.parse(xhr.responseText);
-          reject(new Error(errResp.message || `خطای سرور CDN با کد ${xhr.status}`));
-        } catch {
-          reject(new Error(`خطای ارتباط با سرور CDN (${xhr.status}). لطفاً از آپلود فایل upload.php روی upc.geekclub.ir/s1/upload.php اطمینان حاصل فرمایید.`));
-        }
+        return;
+      }
+
+      const retryable = xhr.status === 429 || xhr.status === 503;
+      const retryAfterSec = parseInt(xhr.getResponseHeader('Retry-After') || '', 10);
+      const retryAfterMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+        ? Math.min(retryAfterSec * 1000, 15000)
+        : 3000;
+
+      try {
+        const errResp = JSON.parse(xhr.responseText);
+        resolve({
+          ok: false,
+          retryable,
+          retryAfterMs,
+          error: new Error(errResp.message || `خطای سرور CDN با کد ${xhr.status}`)
+        });
+      } catch {
+        resolve({
+          ok: false,
+          retryable,
+          retryAfterMs,
+          error: new Error(`خطای ارتباط با سرور CDN (${xhr.status}). لطفاً از آپلود فایل upload.php روی upc.geekclub.ir/upload.php اطمینان حاصل فرمایید.`)
+        });
       }
     };
 
+    xhr.ontimeout = () => {
+      resolve({
+        ok: false,
+        retryable: true,
+        retryAfterMs: 3000,
+        error: new Error('زمان انتظار در صف یا آپلود به هاست CDN به پایان رسید.')
+      });
+    };
+
     xhr.onerror = () => {
-      reject(
-        new Error(
+      resolve({
+        ok: false,
+        retryable: false,
+        retryAfterMs: 0,
+        error: new Error(
           'خطای شبکه در اتصال به upc.geekclub.ir. لطفاً مطمئن شوید فایل upload.php روی هاست آپلود شده و تنظیمات CORS فعال است.'
         )
-      );
+      });
     };
 
     xhr.send(formData);
   });
+};
+
+/**
+ * Uploads a compressed file to the remote PHP CDN host (upc.geekclub.ir).
+ * Organizes files into s1/{folder}/YYYY/MM structure.
+ * Limited to max 6 concurrent uploads with automatic retry on 429/503 queue busy responses.
+ */
+export const uploadImageToCDN = async (
+  file: File,
+  folder = 'contents',
+  onProgress?: (percent: number) => void
+): Promise<{ url: string; filename: string; size: number }> => {
+  return cdnUploadQueue.add(async () => {
+    const config = getCDNConfig();
+
+    // Compress and resize for card cover dimensions (max 800x600, WebP 80%)
+    const { file: compressedFile, compressedSize } = await compressAndConvertToWebP(file, 0.80, 800, 600);
+
+    const maxAttempts = 3;
+    let lastError: Error = new Error('خطا در آپلود فایل روی هاست CDN');
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const result = await sendCdnUploadXhr(
+        config.endpointUrl,
+        config.apiToken,
+        compressedFile,
+        compressedSize,
+        folder,
+        onProgress
+      );
+
+      if (result.ok) {
+        return result.data;
+      }
+
+      lastError = result.error;
+      if (!result.retryable || attempt >= maxAttempts) {
+        throw lastError;
+      }
+
+      await sleepMs(result.retryAfterMs * attempt);
+    }
+
+    throw lastError;
   });
 };
 
@@ -356,19 +594,28 @@ export const transferExternalUrlToCDN = async (
 };
 
 /**
- * PHP code content template for user to copy/paste onto upc.geekclub.ir/s1/upload.php
+ * PHP code content template for user to copy/paste onto upc.geekclub.ir/upload.php
  */
 export const PHP_CDN_SCRIPT_CODE = `<?php
 /**
- * GeekClub CDN Upload Bridge Script
- * Save this file as upload.php inside s1 folder (https://upc.geekclub.ir/s1/upload.php)
- * Files are automatically organized into s1/{folder}/{YYYY}/{MM} directory structure
+ * GeekClub Unified Multi-Site CDN Upload Bridge Script
+ * Save this file in the root folder: https://upc.geekclub.ir/upload.php
+ * - Global 6-slot concurrency + 24-waiter FIFO queue shared across all sites
+ * - Separate token authentication per site with per-site stats telemetry
+ * - Preserves each site's default folder layout (baseSubdir: 's1' for geekclub.ir, '' for forum.geekclub.ir)
  */
+
+// 0. Global Concurrency & Queue Settings (Shared across all connected sites)
+$MAX_ACTIVE_UPLOADS = 6;   // Maximum concurrent uploads (videos + images combined)
+$MAX_QUEUE_WAITERS  = 24;  // Maximum FIFO waiting requests before returning 503 Retry-After
+$MAX_WAIT_SECONDS   = 55;  // Maximum time a request waits in queue before timing out
+$QUEUE_STALE_SEC    = 75;  // Stale waiter ticket cleanup threshold
 
 // 1. CORS Headers
 header("Access-Control-Allow-Origin: *");
 header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Api-Token");
+header("Access-Control-Expose-Headers: Retry-After");
 header("Content-Type: application/json; charset=UTF-8");
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -376,38 +623,246 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
 }
 
-// 2. Secret Token (Matches the token configured in GeekClub Admin)
-$REQUIRED_TOKEN = "CHANGE_ME_TO_A_LONG_RANDOM_SECRET";
+// 2. Per-Site Secret Tokens & Default Base Subdirectories
+// Use the "تولید توکن‌های پیچیده جدید" button in Admin Panel to auto-fill high-entropy tokens here.
+$SITE_TOKENS = [
+    'geekclub' => [
+        'label' => 'گیک کلاب (geekclub.ir)',
+        'token' => 'CHANGE_ME_GEEKCLUB_LONG_RANDOM_SECRET',
+        'baseSubdir' => 's1', // Keeps geekclub.ir files inside /s1/{folder}/...
+    ],
+    'forum' => [
+        'label' => 'انجمن گیک کلاب (forum.geekclub.ir)',
+        'token' => 'CHANGE_ME_FORUM_LONG_RANDOM_SECRET',
+        'baseSubdir' => '',   // Keeps forum.geekclub.ir files in its own default root-relative folder (/{folder}/...)
+    ],
+];
 
-// Check Authorization Token
-$headers = getallheaders();
-$providedToken = '';
-if (isset($headers['Authorization'])) {
-    $providedToken = str_replace('Bearer ', '', $headers['Authorization']);
-} elseif (isset($headers['X-Api-Token'])) {
-    $providedToken = $headers['X-Api-Token'];
-} elseif (isset($_POST['api_token'])) {
-    $providedToken = $_POST['api_token'];
+// Read headers safely across Apache / Nginx / PHP-FPM / LiteSpeed
+$headers = function_exists('getallheaders') ? getallheaders() : [];
+$lowerHeaders = [];
+foreach ($headers as $k => $v) {
+    $lowerHeaders[strtolower($k)] = $v;
 }
 
-if (empty($providedToken) || !hash_equals($REQUIRED_TOKEN, $providedToken)) {
+$providedToken = '';
+if (!empty($lowerHeaders['authorization'])) {
+    $providedToken = trim(str_ireplace('Bearer ', '', $lowerHeaders['authorization']));
+} elseif (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
+    $providedToken = trim(str_ireplace('Bearer ', '', $_SERVER['HTTP_AUTHORIZATION']));
+} elseif (!empty($lowerHeaders['x-api-token'])) {
+    $providedToken = trim($lowerHeaders['x-api-token']);
+} elseif (!empty($_SERVER['HTTP_X_API_TOKEN'])) {
+    $providedToken = trim($_SERVER['HTTP_X_API_TOKEN']);
+} elseif (!empty($_POST['api_token'])) {
+    $providedToken = trim($_POST['api_token']);
+}
+
+$matchedSiteKey = null;
+$matchedSiteConfig = null;
+if (!empty($providedToken)) {
+    foreach ($SITE_TOKENS as $siteKey => $cfg) {
+        $expected = isset($cfg['token']) ? (string)$cfg['token'] : '';
+        if ($expected !== '' && hash_equals($expected, $providedToken)) {
+            $matchedSiteKey = $siteKey;
+            $matchedSiteConfig = $cfg;
+        }
+    }
+}
+
+if ($matchedSiteKey === null) {
     http_response_code(401);
     echo json_encode(["status" => false, "message" => "خطای دسترسی: توکن امنیتی API معتبر نیست"]);
     exit;
 }
 
-// Ping / Health Check Endpoint Response
-if ($_SERVER['REQUEST_METHOD'] === 'GET' || (isset($_GET['ping']) || isset($_POST['ping']))) {
+$matchedSiteLabel = $matchedSiteConfig['label'] ?? $matchedSiteKey;
+$matchedBaseSubdir = trim((string)($matchedSiteConfig['baseSubdir'] ?? ''), '/');
+
+// Queue Helper Functions using OS-level flock()
+function gc_get_queue_dir() {
+    $tmpBase = rtrim(sys_get_temp_dir(), '/\\\\');
+    $dir = $tmpBase . '/gc_cdn_queue_' . md5(__DIR__);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    if (!is_dir($dir) || !is_writable($dir)) {
+        $dir = __DIR__ . '/.gc_queue';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0755, true);
+            @file_put_contents($dir . '/.htaccess', "Deny from all\\n");
+        }
+    }
+    return $dir;
+}
+
+function gc_cleanup_stale_waiters($queueDir, $staleSec) {
+    $tickets = @glob($queueDir . '/wait_*.ticket');
+    if (!is_array($tickets)) return;
+    $now = time();
+    foreach ($tickets as $ticket) {
+        $mtime = @filemtime($ticket);
+        if ($mtime !== false && ($now - $mtime) > $staleSec) {
+            @unlink($ticket);
+        }
+    }
+}
+
+function gc_list_waiters($queueDir) {
+    $tickets = @glob($queueDir . '/wait_*.ticket');
+    if (!is_array($tickets)) return [];
+    sort($tickets, SORT_STRING);
+    return $tickets;
+}
+
+function gc_read_site_stats($queueDir) {
+    $statsFile = $queueDir . '/stats.json';
+    if (!file_exists($statsFile)) return [];
+    $raw = @file_get_contents($statsFile);
+    if (!$raw) return [];
+    $decoded = @json_decode($raw, true);
+    return is_array($decoded) ? $decoded : [];
+}
+
+function gc_record_site_upload($queueDir, $siteKey) {
+    $lockFile = $queueDir . '/stats.lock';
+    $statsFile = $queueDir . '/stats.json';
+    $fp = @fopen($lockFile, 'c+');
+    if ($fp === false) return;
+    if (@flock($fp, LOCK_EX)) {
+        $stats = gc_read_site_stats($queueDir);
+        if (!isset($stats[$siteKey]) || !is_array($stats[$siteKey])) {
+            $stats[$siteKey] = ['totalUploads' => 0, 'lastUploadAt' => null];
+        }
+        $stats[$siteKey]['totalUploads'] = (int)($stats[$siteKey]['totalUploads'] ?? 0) + 1;
+        $stats[$siteKey]['lastUploadAt'] = date('c');
+        @file_put_contents($statsFile, json_encode($stats), LOCK_EX);
+        @flock($fp, LOCK_UN);
+    }
+    @fclose($fp);
+}
+
+function gc_count_active_slots($queueDir, $maxSlots) {
+    $active = 0;
+    for ($i = 0; $i < $maxSlots; $i++) {
+        $lockFile = $queueDir . "/slot_{$i}.lock";
+        $fp = @fopen($lockFile, 'c+');
+        if ($fp === false) continue;
+        if (@flock($fp, LOCK_EX | LOCK_NB)) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        } else {
+            $active++;
+            @fclose($fp);
+        }
+    }
+    return $active;
+}
+
+function gc_collect_telemetry($queueDir, $maxSlots, $siteTokens) {
+    $activeTotal = 0;
+    $activeBySite = [];
+    $waitingBySite = [];
+    foreach ($siteTokens as $key => $_cfg) {
+        $activeBySite[$key] = 0;
+        $waitingBySite[$key] = 0;
+    }
+
+    for ($i = 0; $i < $maxSlots; $i++) {
+        $lockFile = $queueDir . "/slot_{$i}.lock";
+        $fp = @fopen($lockFile, 'c+');
+        if ($fp === false) continue;
+        if (@flock($fp, LOCK_EX | LOCK_NB)) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        } else {
+            $activeTotal++;
+            $metaRaw = @file_get_contents($lockFile);
+            $meta = $metaRaw ? @json_decode($metaRaw, true) : null;
+            $sKey = (is_array($meta) && !empty($meta['site'])) ? (string)$meta['site'] : 'geekclub';
+            if (!isset($activeBySite[$sKey])) $activeBySite[$sKey] = 0;
+            $activeBySite[$sKey]++;
+            @fclose($fp);
+        }
+    }
+
+    $tickets = gc_list_waiters($queueDir);
+    foreach ($tickets as $ticket) {
+        $tRaw = @file_get_contents($ticket);
+        $tMeta = $tRaw ? @json_decode($tRaw, true) : null;
+        $sKey = (is_array($tMeta) && !empty($tMeta['site'])) ? (string)$tMeta['site'] : 'geekclub';
+        if (!isset($waitingBySite[$sKey])) $waitingBySite[$sKey] = 0;
+        $waitingBySite[$sKey]++;
+    }
+
+    $storedStats = gc_read_site_stats($queueDir);
+    $bySite = [];
+    foreach ($siteTokens as $key => $cfg) {
+        $bySite[] = [
+            'siteKey' => $key,
+            'label' => $cfg['label'] ?? $key,
+            'activeSlots' => (int)($activeBySite[$key] ?? 0),
+            'waitingCount' => (int)($waitingBySite[$key] ?? 0),
+            'totalUploads' => (int)($storedStats[$key]['totalUploads'] ?? 0),
+            'lastUploadAt' => $storedStats[$key]['lastUploadAt'] ?? null,
+        ];
+    }
+
+    return [
+        'activeSlots' => $activeTotal,
+        'waitingCount' => count($tickets),
+        'bySite' => $bySite,
+    ];
+}
+
+function gc_try_acquire_slot($queueDir, $maxSlots, $siteKey, $siteLabel) {
+    for ($i = 0; $i < $maxSlots; $i++) {
+        $lockFile = $queueDir . "/slot_{$i}.lock";
+        $fp = @fopen($lockFile, 'c+');
+        if ($fp === false) continue;
+        if (@flock($fp, LOCK_EX | LOCK_NB)) {
+            @ftruncate($fp, 0);
+            @fwrite($fp, json_encode([
+                'slot' => $i,
+                'site' => $siteKey,
+                'label' => $siteLabel,
+                'pid' => getmypid(),
+                'startedAt' => time()
+            ]));
+            @fflush($fp);
+            return $fp;
+        }
+        @fclose($fp);
+    }
+    return false;
+}
+
+$queueDir = gc_get_queue_dir();
+gc_cleanup_stale_waiters($queueDir, $QUEUE_STALE_SEC);
+
+// Ping / Health Check / Queue Status Telemetry Endpoint
+if ($_SERVER['REQUEST_METHOD'] === 'GET' || isset($_GET['ping']) || isset($_POST['ping']) || isset($_GET['queue_status'])) {
+    $telemetry = gc_collect_telemetry($queueDir, $MAX_ACTIVE_UPLOADS, $SITE_TOKENS);
+    $activeSlots = $telemetry['activeSlots'];
+    $waitingCount = $telemetry['waitingCount'];
     http_response_code(200);
     echo json_encode([
         "status" => true,
-        "message" => "ارتباط با CDN اختصاصی و فایل upload.php در پوشه s1 برقرار است",
+        "message" => "ارتباط با CDN اختصاصی و فایل upload.php برقرار است",
+        "site" => $matchedSiteKey,
+        "activeSlots" => $activeSlots,
+        "maxConcurrent" => $MAX_ACTIVE_UPLOADS,
+        "waitingCount" => $waitingCount,
+        "maxQueueSize" => $MAX_QUEUE_WAITERS,
+        "availableSlots" => max(0, $MAX_ACTIVE_UPLOADS - $activeSlots),
+        "maxWaitSeconds" => $MAX_WAIT_SECONDS,
+        "bySite" => $telemetry['bySite'],
         "timestamp" => date('Y-m-d H:i:s')
     ]);
     exit;
 }
 
-// 3. Folder & Directory Setup inside 's1' folder
+// 3. Folder & Directory Setup (Preserves each site's configured path)
 $rawFolder = isset($_POST['folder']) ? $_POST['folder'] : 'contents';
 $folderCategory = preg_replace('/[^a-zA-Z0-9_\\-\\/]/', '', $rawFolder);
 $folderCategory = trim($folderCategory, '/');
@@ -415,33 +870,33 @@ if (empty($folderCategory)) {
     $folderCategory = 'contents';
 }
 
-// If folder specifies instagram/username (or custom subfolder), save directly under s1/instagram/username/; otherwise append YYYY/MM date
+// If folder specifies instagram/username (or custom subfolder), save directly under instagram/username/; otherwise append YYYY/MM date
 if (strpos($folderCategory, 'instagram/') === 0 || strpos($folderCategory, 'instagram') === 0) {
     $uploadSubpath = $folderCategory;
 } else {
     $uploadSubpath = $folderCategory . '/' . date('Y/m');
 }
 
-// Save file physically inside __DIR__/{uploadSubpath}
-$uploadBaseDir = __DIR__ . '/' . $uploadSubpath;
+$effectiveSubpath = ($matchedBaseSubdir !== '' ? $matchedBaseSubdir . '/' : '') . $uploadSubpath;
+
+// Save file physically inside __DIR__/{effectiveSubpath}
+$uploadBaseDir = __DIR__ . '/' . $effectiveSubpath;
 if (!file_exists($uploadBaseDir)) {
     @mkdir($uploadBaseDir, 0755, true);
 }
 
-// 4. Construct Public CDN Base URL automatically matching the script's exact web location
+// 4. Construct Public CDN Base URL matching the script's web location
 $scheme = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https' : 'http';
 $host = $_SERVER['HTTP_HOST'] ?? 'upc.geekclub.ir';
 
-// Detect web subpath of this upload.php script automatically (e.g. "/s1" or "" or "/s1/upload")
-$scriptPath = $_SERVER['SCRIPT_NAME'] ?? '/s1/upload.php';
+$scriptPath = $_SERVER['SCRIPT_NAME'] ?? '/upload.php';
 $scriptDir = str_replace('\\\\', '/', dirname($scriptPath));
 if ($scriptDir === '/' || $scriptDir === '.') {
     $scriptDir = '';
 }
+$baseUrl = $scheme . "://" . $host . $scriptDir . "/" . $effectiveSubpath . "/";
 
-$baseUrl = $scheme . "://" . $host . $scriptDir . "/" . $uploadSubpath . "/";
-
-// 5. File Validation
+// 5. File Validation (before entering queue so invalid files do not occupy slots)
 if (!isset($_FILES['file'])) {
     http_response_code(400);
     echo json_encode(["status" => false, "message" => "هیچ فایلی برای آپلود دریافت نشد"]);
@@ -456,7 +911,7 @@ if ($file['error'] !== UPLOAD_ERR_OK) {
 }
 
 // Allowed File Formats (Images & Videos)
-$allowedExts = ['webp', 'jpg', 'jpeg', 'png', 'gif', 'mp4', 'webm', 'mov']; // SVG is intentionally NOT allowed (can carry script)
+$allowedExts = ['webp', 'jpg', 'jpeg', 'png', 'gif', 'mp4', 'webm', 'mov']; // SVG intentionally blocked
 $fileExt = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
 
 if (!in_array($fileExt, $allowedExts)) {
@@ -465,26 +920,134 @@ if (!in_array($fileExt, $allowedExts)) {
     exit;
 }
 
-// Images must really be images (extension alone can be faked)
 if (in_array($fileExt, ['webp', 'jpg', 'jpeg', 'png', 'gif']) && @getimagesize($file['tmp_name']) === false) {
     http_response_code(400);
     echo json_encode(["status" => false, "message" => "فایل تصویر معتبر نیست"]);
     exit;
 }
 
-// 6. Generate Unique Filename
+// 6. Global 6-Slot Concurrency Lock & Bounded FIFO Queue
+@set_time_limit(180);
+@ignore_user_abort(false);
+
+$waitStart = microtime(true);
+$slotHandle = gc_try_acquire_slot($queueDir, $MAX_ACTIVE_UPLOADS, $matchedSiteKey, $matchedSiteLabel);
+$ticketPath = null;
+
+register_shutdown_function(function () use (&$ticketPath, &$slotHandle) {
+    if ($ticketPath && file_exists($ticketPath)) {
+        @unlink($ticketPath);
+    }
+    if (is_resource($slotHandle)) {
+        @flock($slotHandle, LOCK_UN);
+        @fclose($slotHandle);
+    }
+});
+
+if ($slotHandle === false) {
+    gc_cleanup_stale_waiters($queueDir, $QUEUE_STALE_SEC);
+    $currentWaiters = gc_list_waiters($queueDir);
+    if (count($currentWaiters) >= $MAX_QUEUE_WAITERS) {
+        http_response_code(503);
+        header("Retry-After: 5");
+        echo json_encode([
+            "status" => false,
+            "code" => "QUEUE_FULL",
+            "message" => "صف انتظار آپلود هاست دانلود تکمیل است (" . count($currentWaiters) . "/" . $MAX_QUEUE_WAITERS . "). چند ثانیه بعد مجدداً تلاش کنید.",
+            "activeSlots" => $MAX_ACTIVE_UPLOADS,
+            "waitingCount" => count($currentWaiters),
+            "maxQueueSize" => $MAX_QUEUE_WAITERS
+        ]);
+        exit;
+    }
+
+    $ticketName = sprintf('wait_%016d_%s.ticket', (int)(microtime(true) * 1000000), bin2hex(random_bytes(3)));
+    $ticketPath = $queueDir . '/' . $ticketName;
+    @file_put_contents($ticketPath, json_encode([
+        'site' => $matchedSiteKey,
+        'createdAt' => time(),
+        'ext' => $fileExt
+    ]));
+    $lastTouch = time();
+
+    while ($slotHandle === false) {
+        if (connection_aborted()) {
+            @unlink($ticketPath);
+            $ticketPath = null;
+            exit;
+        }
+
+        if ((microtime(true) - $waitStart) >= $MAX_WAIT_SECONDS) {
+            @unlink($ticketPath);
+            $ticketPath = null;
+            http_response_code(503);
+            header("Retry-After: 5");
+            echo json_encode([
+                "status" => false,
+                "code" => "QUEUE_TIMEOUT",
+                "message" => "زمان انتظار در صف آپلود هاست دانلود به پایان رسید. لطفاً مجدداً تلاش کنید.",
+                "activeSlots" => gc_count_active_slots($queueDir, $MAX_ACTIVE_UPLOADS),
+                "waitingCount" => count(gc_list_waiters($queueDir)),
+                "maxQueueSize" => $MAX_QUEUE_WAITERS
+            ]);
+            exit;
+        }
+
+        if ((time() - $lastTouch) >= 5) {
+            @touch($ticketPath);
+            $lastTouch = time();
+        }
+
+        $waiters = gc_list_waiters($queueDir);
+        $position = array_search($ticketPath, $waiters, true);
+        if ($position === 0 || $position === false) {
+            $slotHandle = gc_try_acquire_slot($queueDir, $MAX_ACTIVE_UPLOADS, $matchedSiteKey, $matchedSiteLabel);
+            if ($slotHandle !== false) {
+                break;
+            }
+        }
+
+        usleep(180000); // 180ms FIFO poll
+    }
+
+    if ($ticketPath && file_exists($ticketPath)) {
+        @unlink($ticketPath);
+        $ticketPath = null;
+    }
+}
+
+$waitedMs = (int) round((microtime(true) - $waitStart) * 1000);
+
+// 7. Generate Unique Filename & Save Inside Acquired Slot
 $randomName = 'gc_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4)) . '.' . $fileExt;
 $targetPath = $uploadBaseDir . '/' . $randomName;
 
-if (move_uploaded_file($file['tmp_name'], $targetPath)) {
+$moved = @move_uploaded_file($file['tmp_name'], $targetPath);
+$activeAfter = gc_count_active_slots($queueDir, $MAX_ACTIVE_UPLOADS);
+
+// Release slot immediately after disk write finishes
+if (is_resource($slotHandle)) {
+    @flock($slotHandle, LOCK_UN);
+    @fclose($slotHandle);
+    $slotHandle = null;
+}
+
+if ($moved) {
+    gc_record_site_upload($queueDir, $matchedSiteKey);
     $fileUrl = $baseUrl . $randomName;
     http_response_code(200);
     echo json_encode([
         "status" => true,
-        "message" => "فایل با موفقیت در پوشه s1 آپلود شد",
+        "message" => "فایل با موفقیت روی هاست دانلود آپلود شد",
         "url" => $fileUrl,
         "filename" => $randomName,
-        "size" => $file['size']
+        "size" => $file['size'],
+        "queueInfo" => [
+            "site" => $matchedSiteKey,
+            "waitedMs" => $waitedMs,
+            "activeSlots" => $activeAfter,
+            "maxConcurrent" => $MAX_ACTIVE_UPLOADS
+        ]
     ]);
 } else {
     http_response_code(500);

@@ -408,7 +408,7 @@ export const InstagramPipelineDebugger: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">آدرس اندپوینت CDN:</span>
                   <span className="font-mono text-emerald-300 font-bold dir-ltr">
-                    {step4Details?.cdnEndpoint || 'https://upc.geekclub.ir/s1/upload.php'}
+                    {step4Details?.cdnEndpoint || 'https://upc.geekclub.ir/upload.php'}
                   </span>
                 </div>
 
@@ -619,7 +619,7 @@ export const InstagramPipelineDebugger: React.FC = () => {
             <StageItem
               stepNumber={4}
               title="۴. انتقال موفق فایل به هاست CDN اختصاصی (upc.geekclub.ir)"
-              description="ارسال مستقیم با توکن به s1/upload.php در پوشه s1/instagram/{user}/ و تست زنده دسترسی عمومی"
+              description="ارسال مستقیم با توکن به upc.geekclub.ir/upload.php در پوشه s1/instagram/{user}/ و تست زنده دسترسی عمومی"
               icon={<CloudUpload className="w-4 h-4 text-emerald-400" />}
               stepData={report?.steps?.[3]}
               isRunning={isRunning && Boolean(report?.steps?.[2]) && !report?.steps?.[3]}

@@ -87,7 +87,7 @@ const UPLOADS_DIR = IS_VERCEL
   ? path.resolve('/tmp', 'uploads')
   : path.resolve(__dirname, 'public', 'uploads');
 
-app.use(express.json());
+app.use(express.json({ limit: '5mb' }));
 
 try {
   if (!fs.existsSync(UPLOADS_DIR)) {
@@ -145,9 +145,9 @@ function getCdnEndpoint(): string {
   if (fromEnv) return fromEnv;
   try {
     const db = loadDatabase();
-    return String(db.settings?.cdnEndpoint || 'https://upc.geekclub.ir/s1/upload.php').trim() || 'https://upc.geekclub.ir/s1/upload.php';
+    return String(db.settings?.cdnEndpoint || 'https://upc.geekclub.ir/upload.php').trim() || 'https://upc.geekclub.ir/upload.php';
   } catch {
-    return 'https://upc.geekclub.ir/s1/upload.php';
+    return 'https://upc.geekclub.ir/upload.php';
   }
 }
 if (!CDN_SECRET) {
@@ -1286,6 +1286,257 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
   }
 });
 
+interface CdnQueueActiveItem {
+  id: string;
+  kind: 'image' | 'video';
+  filename: string;
+  folder: string;
+  startedAt: string;
+}
+
+interface CdnQueueRecentTransfer {
+  id: string;
+  kind: 'image' | 'video';
+  filename: string;
+  folder: string;
+  status: 'success' | 'retried' | 'failed';
+  durationMs: number;
+  waitedMs: number;
+  attempts: number;
+  url?: string;
+  error?: string;
+  finishedAt: string;
+}
+
+class ServerCdnUploadQueue {
+  readonly maxConcurrent: number;
+  private activeCount = 0;
+  private queue: Array<{
+    enqueuedAt: number;
+    fn: (waitedMs: number) => Promise<any>;
+    resolve: (v: any) => void;
+    reject: (e: any) => void;
+  }> = [];
+  private activeMap = new Map<string, CdnQueueActiveItem>();
+  private recentTransfers: CdnQueueRecentTransfer[] = [];
+  private totalCompleted = 0;
+  private totalRetried = 0;
+  private totalFailed = 0;
+
+  constructor(maxConcurrent = 6) {
+    this.maxConcurrent = maxConcurrent;
+  }
+
+  enqueue<T>(
+    meta: { id: string; kind: 'image' | 'video'; filename: string; folder: string },
+    fn: (waitedMs: number) => Promise<T>
+  ): Promise<T> {
+    return new Promise((resolve, reject) => {
+      this.queue.push({ enqueuedAt: Date.now(), fn, resolve, reject });
+      this.pump(meta);
+    });
+  }
+
+  private pump(metaHint?: { id: string; kind: 'image' | 'video'; filename: string; folder: string }) {
+    while (this.activeCount < this.maxConcurrent && this.queue.length > 0) {
+      const task = this.queue.shift()!;
+      this.activeCount++;
+      const waitedMs = Math.max(0, Date.now() - task.enqueuedAt);
+
+      Promise.resolve()
+        .then(() => task.fn(waitedMs))
+        .then((res) => {
+          this.activeCount = Math.max(0, this.activeCount - 1);
+          task.resolve(res);
+          this.pump();
+        })
+        .catch((err) => {
+          this.activeCount = Math.max(0, this.activeCount - 1);
+          task.reject(err);
+          this.pump();
+        });
+    }
+    void metaHint;
+  }
+
+  markActive(item: CdnQueueActiveItem) {
+    this.activeMap.set(item.id, item);
+  }
+
+  clearActive(id: string) {
+    this.activeMap.delete(id);
+  }
+
+  incrementRetry() {
+    this.totalRetried++;
+  }
+
+  recordTransfer(entry: CdnQueueRecentTransfer) {
+    if (entry.status === 'failed') {
+      this.totalFailed++;
+    } else {
+      this.totalCompleted++;
+    }
+    this.recentTransfers.unshift(entry);
+    if (this.recentTransfers.length > 20) {
+      this.recentTransfers.length = 20;
+    }
+  }
+
+  getSnapshot() {
+    return {
+      maxConcurrent: this.maxConcurrent,
+      activeCount: this.activeCount,
+      waitingCount: this.queue.length,
+      totalCompleted: this.totalCompleted,
+      totalRetried: this.totalRetried,
+      totalFailed: this.totalFailed,
+      activeItems: Array.from(this.activeMap.values()),
+      recentTransfers: [...this.recentTransfers]
+    };
+  }
+}
+
+const serverCdnUploadQueue = new ServerCdnUploadQueue(6);
+
+async function uploadBufferToCdnWithQueue(params: {
+  buffer: Buffer;
+  mimeType: string;
+  filename: string;
+  folder: string;
+  kind: 'image' | 'video';
+  secret: string;
+  requireS1Path?: boolean;
+}): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  const { buffer, mimeType, filename, folder, kind, secret, requireS1Path } = params;
+  const taskId = `${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  return serverCdnUploadQueue.enqueue(
+    { id: taskId, kind, filename, folder },
+    async (waitedMs) => {
+      const startedAtMs = Date.now();
+      serverCdnUploadQueue.markActive({
+        id: taskId,
+        kind,
+        filename,
+        folder,
+        startedAt: new Date(startedAtMs).toISOString()
+      });
+
+      const maxAttempts = 3;
+      const timeoutMs = kind === 'video' ? 95_000 : 65_000;
+      let lastError = 'Unknown CDN upload error';
+      let attempts = 0;
+      let hadRetry = false;
+
+      try {
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          attempts = attempt;
+          try {
+            const fileBlob = new Blob([new Uint8Array(buffer)], { type: mimeType });
+            const formData = new FormData();
+            formData.append('file', fileBlob, filename);
+            formData.append('api_token', secret);
+            formData.append('folder', folder);
+
+            const cdnResp = await fetch(getCdnEndpoint(), {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${secret}`,
+                'X-Api-Token': secret
+              },
+              body: formData,
+              signal: AbortSignal.timeout(timeoutMs)
+            });
+
+            if (cdnResp.ok) {
+              const cdnData = (await cdnResp.json()) as any;
+              const validUrl =
+                cdnData?.status &&
+                typeof cdnData?.url === 'string' &&
+                cdnData.url.length > 0 &&
+                (!requireS1Path || /^https?:\/\//i.test(cdnData.url));
+
+              if (validUrl) {
+                serverCdnUploadQueue.recordTransfer({
+                  id: taskId,
+                  kind,
+                  filename,
+                  folder,
+                  status: hadRetry ? 'retried' : 'success',
+                  durationMs: Date.now() - startedAtMs,
+                  waitedMs,
+                  attempts,
+                  url: cdnData.url,
+                  finishedAt: new Date().toISOString()
+                });
+                return { ok: true, url: cdnData.url };
+              }
+
+              lastError = cdnData?.message || `Unexpected CDN response for ${filename}`;
+              break;
+            }
+
+            let errMessage = `HTTP ${cdnResp.status}`;
+            try {
+              const errBody = (await cdnResp.json()) as any;
+              if (errBody?.message) errMessage = String(errBody.message);
+            } catch {}
+            lastError = errMessage;
+
+            const retryable = cdnResp.status === 429 || cdnResp.status === 503;
+            if (!retryable || attempt >= maxAttempts) {
+              break;
+            }
+
+            const retryAfterSec = parseInt(cdnResp.headers.get('retry-after') || '', 10);
+            const delayMs =
+              Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                ? Math.min(retryAfterSec * 1000, 15_000)
+                : Math.min(3000 * attempt, 12_000);
+
+            hadRetry = true;
+            serverCdnUploadQueue.incrementRetry();
+            console.warn(
+              `[CDN Queue Retry] ${kind} ${filename} received ${cdnResp.status}; retrying attempt ${attempt + 1}/${maxAttempts} after ${delayMs}ms`
+            );
+            await new Promise((r) => setTimeout(r, delayMs));
+          } catch (err: any) {
+            lastError = err?.message || String(err);
+            const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /timeout|aborted/i.test(lastError);
+            if (!isTimeout || attempt >= maxAttempts) {
+              break;
+            }
+            hadRetry = true;
+            serverCdnUploadQueue.incrementRetry();
+            const delayMs = 3000 * attempt;
+            console.warn(
+              `[CDN Queue Timeout Retry] ${kind} ${filename} timed out; retrying attempt ${attempt + 1}/${maxAttempts} after ${delayMs}ms`
+            );
+            await new Promise((r) => setTimeout(r, delayMs));
+          }
+        }
+
+        serverCdnUploadQueue.recordTransfer({
+          id: taskId,
+          kind,
+          filename,
+          folder,
+          status: 'failed',
+          durationMs: Date.now() - startedAtMs,
+          waitedMs,
+          attempts,
+          error: lastError,
+          finishedAt: new Date().toISOString()
+        });
+        return { ok: false, error: lastError };
+      } finally {
+        serverCdnUploadQueue.clearActive(taskId);
+      }
+    }
+  );
+}
+
 // Helper to download real cover image from external platform, optimize with Sharp, and cache locally & on CDN with structured subfolders
 async function downloadAndCacheImage(
   imageUrl: string,
@@ -1381,35 +1632,23 @@ async function downloadAndCacheImage(
       localUrl = imageUrl.startsWith('http') ? `/api/proxy-image?url=${encodeURIComponent(imageUrl)}` : imageUrl;
     }
 
-    // Upload optimized image to upc.geekclub.ir CDN (only if CDN secret is configured)
+    // Upload optimized image to upc.geekclub.ir CDN via 6-slot queue (only if CDN secret is configured)
     const activeCdnSecret = getCdnSecret();
     if (activeCdnSecret) {
-      try {
-        const fileBlob = new Blob([new Uint8Array(finalBuffer)], { type: mimeType });
-        const formData = new FormData();
-        formData.append('file', fileBlob, filename);
-        formData.append('api_token', activeCdnSecret);
-        formData.append('folder', `${cleanPlatform}/${cleanSource}`);
-
-        const cdnResp = await fetch(getCdnEndpoint(), {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${activeCdnSecret}`,
-            'X-Api-Token': activeCdnSecret
-          },
-          body: formData,
-          signal: AbortSignal.timeout(15000)
-        });
-
-        if (cdnResp.ok) {
-          const cdnData = await cdnResp.json() as any;
-          if (cdnData.status && cdnData.url && typeof cdnData.url === 'string' && cdnData.url.includes('/s1/')) {
-            console.log(`[CDN Upload SUCCESS] Optimized cover ${filenamePrefix} uploaded to CDN (${cleanPlatform}/${cleanSource}): ${cdnData.url}`);
-            return cdnData.url;
-          }
-        }
-      } catch (cdnErr: any) {
-        console.warn(`[CDN Upload Warning] Upload to upc.geekclub.ir failed for ${filenamePrefix}:`, cdnErr.message);
+      const uploadRes = await uploadBufferToCdnWithQueue({
+        buffer: finalBuffer,
+        mimeType,
+        filename,
+        folder: `${cleanPlatform}/${cleanSource}`,
+        kind: 'image',
+        secret: activeCdnSecret,
+        requireS1Path: true
+      });
+      if (uploadRes.ok) {
+        console.log(`[CDN Upload SUCCESS] Optimized cover ${filenamePrefix} uploaded to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+        return uploadRes.url;
+      } else {
+        console.warn(`[CDN Upload Warning] Upload to upc.geekclub.ir failed for ${filenamePrefix}:`, uploadRes.error);
       }
     }
 
@@ -1472,38 +1711,25 @@ async function downloadAndCacheVideo(
       localUrl = videoUrl;
     }
 
-    // Transfer video to CDN (upc.geekclub.ir) - only if CDN secret is configured
+    // Transfer video to CDN (upc.geekclub.ir) via shared 6-slot queue - only if CDN secret is configured
     const activeCdnSecret = getCdnSecret();
     if (activeCdnSecret) {
-      try {
-        const fileBlob = new Blob([new Uint8Array(buffer)], { type: 'video/mp4' });
-        const formData = new FormData();
-        formData.append('file', fileBlob, filename);
-        formData.append('api_token', activeCdnSecret);
-        formData.append('folder', `${cleanPlatform}/${cleanSource}`);
-
-        const cdnResp = await fetch(getCdnEndpoint(), {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${activeCdnSecret}`,
-            'X-Api-Token': activeCdnSecret
-          },
-          body: formData,
-          signal: AbortSignal.timeout(25000)
-        });
-
-        if (cdnResp.ok) {
-          const cdnData = await cdnResp.json() as any;
-          if (cdnData.status && cdnData.url) {
-            console.log(`[Video Pipeline SUCCESS] Video transferred to CDN (${cleanPlatform}/${cleanSource}): ${cdnData.url}`);
-            if (fs.existsSync(localFilePath)) {
-              try { fs.unlinkSync(localFilePath); } catch {}
-            }
-            return cdnData.url;
-          }
+      const uploadRes = await uploadBufferToCdnWithQueue({
+        buffer,
+        mimeType: 'video/mp4',
+        filename,
+        folder: `${cleanPlatform}/${cleanSource}`,
+        kind: 'video',
+        secret: activeCdnSecret
+      });
+      if (uploadRes.ok) {
+        console.log(`[Video Pipeline SUCCESS] Video transferred to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+        if (fs.existsSync(localFilePath)) {
+          try { fs.unlinkSync(localFilePath); } catch {}
         }
-      } catch (cdnErr: any) {
-        console.warn(`[CDN Video Transfer Warning] CDN upload failed for ${filenamePrefix}, serving via local server:`, cdnErr.message);
+        return uploadRes.url;
+      } else {
+        console.warn(`[CDN Video Transfer Warning] CDN upload failed for ${filenamePrefix}, serving via local server:`, uploadRes.error);
       }
     }
 
@@ -1564,6 +1790,7 @@ export interface ExtractedMetaResult {
   slides?: MediaSlide[];
   sourceName?: string;
   sourceHandle?: string;
+  providerMetadata?: any;
   data?: any;
   error?: string;
 }
@@ -2730,6 +2957,226 @@ function isAgeRestrictedAltApiReady(cfg: AgeRestrictedAltApiResolvedConfig, dbIn
   return Boolean(cfg.apifyToken && cfg.apifyActorId);
 }
 
+function toOptionalFiniteNumber(val: any): number | undefined {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const n = Number(val);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function toOptionalIsoTimestamp(val: any): string | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    const ms = val < 1e12 ? val * 1000 : val;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+  }
+  const str = String(val).trim();
+  if (!str) return undefined;
+  if (/^\d{9,13}$/.test(str)) {
+    const num = Number(str);
+    const ms = num < 1e12 ? num * 1000 : num;
+    const d = new Date(ms);
+    return Number.isNaN(d.getTime()) ? str : d.toISOString();
+  }
+  const parsed = Date.parse(str);
+  return Number.isNaN(parsed) ? str : new Date(parsed).toISOString();
+}
+
+function sanitizeRawProviderPayload(raw: any, seen = new WeakSet<object>()): any {
+  if (raw === null || raw === undefined) return raw;
+  if (typeof raw === 'string') {
+    if (raw.startsWith('data:') && raw.length > 32768) {
+      return `${raw.slice(0, 128)}...[truncated_data_uri:${raw.length}]`;
+    }
+    return raw;
+  }
+  if (typeof raw === 'number' || typeof raw === 'boolean') return raw;
+  if (Array.isArray(raw)) {
+    if (seen.has(raw)) return '[Circular]';
+    seen.add(raw);
+    return raw.map((entry) => sanitizeRawProviderPayload(entry, seen));
+  }
+  if (typeof raw === 'object') {
+    if (seen.has(raw)) return '[Circular]';
+    seen.add(raw);
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === undefined || typeof v === 'function') continue;
+      out[k] = sanitizeRawProviderPayload(v, seen);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function buildProviderMetadataFromApify(itemsOrItem: any, actorId?: string): Record<string, any> {
+  const item = Array.isArray(itemsOrItem) ? (itemsOrItem[0] || {}) : (itemsOrItem || {});
+  const hashtags = Array.isArray(item.hashtags)
+    ? item.hashtags.map((h: any) => String(h || '').replace(/^#/, '').trim()).filter(Boolean)
+    : undefined;
+  const mentions = Array.isArray(item.mentions)
+    ? item.mentions.map((m: any) => String(m || '').trim()).filter(Boolean)
+    : undefined;
+  const ownerObj = item.owner && typeof item.owner === 'object' ? item.owner : {};
+  const ownerUsername = item.ownerUsername || item.owner_username || ownerObj.username;
+  const ownerFullName = item.ownerFullName || item.owner_fullname || ownerObj.full_name;
+  const ownerPic = item.ownerProfilePicUrl || item.owner_profile_pic_url || ownerObj.profile_pic_url || ownerObj.profilePicUrl;
+  const ownerId = item.ownerId || item.owner_id || ownerObj.id;
+  const ownerVerified = typeof item.ownerIsVerified === 'boolean'
+    ? item.ownerIsVerified
+    : (typeof ownerObj.is_verified === 'boolean' ? ownerObj.is_verified : ownerObj.isVerified);
+  const ownerFollowers = toOptionalFiniteNumber(item.ownerFollowersCount ?? ownerObj.followersCount ?? ownerObj.edge_followed_by?.count);
+
+  const locObj = item.location && typeof item.location === 'object' ? item.location : {};
+  const locationName = item.locationName || locObj.name;
+  const locationId = item.locationId || locObj.id;
+  const hasLocation = Boolean(locationName || locationId || locObj.lat || locObj.lng);
+
+  const width = toOptionalFiniteNumber(item.dimensionsWidth ?? item.width ?? item.dimensions?.width);
+  const height = toOptionalFiniteNumber(item.dimensionsHeight ?? item.height ?? item.dimensions?.height);
+
+  return {
+    provider: 'apify',
+    ...(actorId ? { actorId } : {}),
+    fetchedAt: new Date().toISOString(),
+    ...(item.shortCode || item.shortcode || item.code ? { shortCode: String(item.shortCode || item.shortcode || item.code) } : {}),
+    ...(item.id || item.pk ? { postId: String(item.id || item.pk) } : {}),
+    ...(item.type ? { postType: String(item.type) } : {}),
+    ...(item.productType || item.product_type ? { productType: String(item.productType || item.product_type) } : {}),
+    ...(toOptionalIsoTimestamp(item.timestamp ?? item.takenAt ?? item.taken_at) ? { publishedTimestamp: toOptionalIsoTimestamp(item.timestamp ?? item.takenAt ?? item.taken_at) } : {}),
+    ...(toOptionalFiniteNumber(item.likesCount ?? item.likes ?? item.like_count) !== undefined ? { likesCount: toOptionalFiniteNumber(item.likesCount ?? item.likes ?? item.like_count) } : {}),
+    ...(toOptionalFiniteNumber(item.commentsCount ?? item.comments ?? item.comment_count) !== undefined ? { commentsCount: toOptionalFiniteNumber(item.commentsCount ?? item.comments ?? item.comment_count) } : {}),
+    ...(toOptionalFiniteNumber(item.videoViewCount ?? item.viewCount ?? item.viewsCount ?? item.views) !== undefined ? { viewsCount: toOptionalFiniteNumber(item.videoViewCount ?? item.viewCount ?? item.viewsCount ?? item.views) } : {}),
+    ...(toOptionalFiniteNumber(item.videoPlayCount ?? item.playCount ?? item.playsCount) !== undefined ? { playsCount: toOptionalFiniteNumber(item.videoPlayCount ?? item.playCount ?? item.playsCount) } : {}),
+    ...(toOptionalFiniteNumber(item.videoDuration ?? item.duration) !== undefined ? { videoDurationSec: toOptionalFiniteNumber(item.videoDuration ?? item.duration) } : {}),
+    ...((width !== undefined || height !== undefined) ? { dimensions: { ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}) } } : {}),
+    ...(hashtags && hashtags.length > 0 ? { hashtags } : {}),
+    ...(mentions && mentions.length > 0 ? { mentions } : {}),
+    ...(Array.isArray(item.taggedUsers) && item.taggedUsers.length > 0 ? { taggedUsers: item.taggedUsers } : {}),
+    ...(Array.isArray(item.coauthorProducers) && item.coauthorProducers.length > 0 ? { coauthorProducers: item.coauthorProducers } : {}),
+    ...(item.alt ? { altText: String(item.alt) } : {}),
+    ...(hasLocation ? {
+      location: {
+        ...(locationId ? { id: String(locationId) } : {}),
+        ...(locationName ? { name: String(locationName) } : {}),
+        ...(locObj.slug ? { slug: String(locObj.slug) } : {}),
+        ...(toOptionalFiniteNumber(locObj.lat) !== undefined ? { lat: toOptionalFiniteNumber(locObj.lat) } : {}),
+        ...(toOptionalFiniteNumber(locObj.lng) !== undefined ? { lng: toOptionalFiniteNumber(locObj.lng) } : {})
+      }
+    } : {}),
+    ...(item.musicInfo || item.music_info || item.clips_metadata?.music_info ? { musicInfo: item.musicInfo || item.music_info || item.clips_metadata?.music_info } : {}),
+    ...((ownerUsername || ownerFullName || ownerPic || ownerId) ? {
+      owner: {
+        ...(ownerId ? { id: String(ownerId) } : {}),
+        ...(ownerUsername ? { username: String(ownerUsername) } : {}),
+        ...(ownerFullName ? { fullName: String(ownerFullName) } : {}),
+        ...(ownerPic ? { profilePicUrl: String(ownerPic) } : {}),
+        ...(typeof ownerVerified === 'boolean' ? { isVerified: ownerVerified } : {}),
+        ...(ownerFollowers !== undefined ? { followersCount: ownerFollowers } : {})
+      }
+    } : {}),
+    ...(item.firstComment ? { firstComment: String(item.firstComment) } : {}),
+    ...(Array.isArray(item.latestComments) && item.latestComments.length > 0 ? { latestComments: item.latestComments } : {}),
+    rawResponse: sanitizeRawProviderPayload(itemsOrItem)
+  };
+}
+
+function buildProviderMetadataFromSocialCrawl(envelope: any, endpointUrl?: string): Record<string, any> {
+  const env = envelope && typeof envelope === 'object' ? envelope : {};
+  const post = env?.data?.post || env?.data || {};
+  const contentObj = post?.content && typeof post.content === 'object' ? post.content : {};
+  const extObj = post?.ext && typeof post.ext === 'object' ? post.ext : {};
+  const authorObj = post?.author && typeof post.author === 'object' ? post.author : {};
+  const metricsObj = (post?.metrics || post?.stats || post?.engagement || contentObj?.metrics || extObj?.metrics || {}) as Record<string, any>;
+
+  const rawHashtags = contentObj.hashtags || post.hashtags || extObj.hashtags;
+  const hashtags = Array.isArray(rawHashtags)
+    ? rawHashtags.map((h: any) => String(typeof h === 'string' ? h : (h?.name || h?.tag || '')).replace(/^#/, '').trim()).filter(Boolean)
+    : undefined;
+  const rawMentions = contentObj.mentions || post.mentions || extObj.mentions;
+  const mentions = Array.isArray(rawMentions)
+    ? rawMentions.map((m: any) => String(typeof m === 'string' ? m : (m?.username || m?.handle || '')).trim()).filter(Boolean)
+    : undefined;
+
+  const ownerUsername = authorObj.username || post.username;
+  const ownerFullName = authorObj.display_name || authorObj.name || post.author_name;
+  const ownerPic = authorObj.avatar_url || authorObj.profile_pic_url || authorObj.avatar || post.author_avatar;
+  const ownerId = authorObj.id || authorObj.user_id || post.author_id;
+  const ownerVerified = typeof authorObj.is_verified === 'boolean'
+    ? authorObj.is_verified
+    : (typeof authorObj.verified === 'boolean' ? authorObj.verified : undefined);
+  const ownerFollowers = toOptionalFiniteNumber(authorObj.followers_count ?? authorObj.followers);
+
+  const likesCount = toOptionalFiniteNumber(metricsObj.likes ?? metricsObj.like_count ?? post.likes_count ?? post.like_count ?? contentObj.like_count ?? extObj.like_count);
+  const commentsCount = toOptionalFiniteNumber(metricsObj.comments ?? metricsObj.comment_count ?? post.comments_count ?? post.comment_count ?? contentObj.comment_count ?? extObj.comment_count);
+  const viewsCount = toOptionalFiniteNumber(metricsObj.views ?? metricsObj.view_count ?? post.views_count ?? post.view_count ?? contentObj.view_count ?? extObj.view_count);
+  const playsCount = toOptionalFiniteNumber(metricsObj.plays ?? metricsObj.play_count ?? post.play_count ?? contentObj.play_count ?? extObj.play_count);
+  const sharesCount = toOptionalFiniteNumber(metricsObj.shares ?? metricsObj.share_count ?? post.share_count);
+  const savesCount = toOptionalFiniteNumber(metricsObj.saves ?? metricsObj.save_count ?? post.save_count);
+  const videoDurationSec = toOptionalFiniteNumber(contentObj.duration_seconds ?? post.duration_seconds ?? extObj.duration_seconds ?? post.duration);
+  const publishedTimestamp = toOptionalIsoTimestamp(post.published_at ?? post.created_at ?? contentObj.created_at ?? post.timestamp ?? extObj.timestamp);
+
+  const width = toOptionalFiniteNumber(contentObj.width ?? post.width ?? extObj.width);
+  const height = toOptionalFiniteNumber(contentObj.height ?? post.height ?? extObj.height);
+  const locObj = post.location && typeof post.location === 'object' ? post.location : {};
+  const locationName = post.location_name || locObj.name;
+  const locationId = post.location_id || locObj.id;
+
+  let safeEndpoint: string | undefined;
+  if (endpointUrl) {
+    try {
+      const u = new URL(endpointUrl);
+      safeEndpoint = `${u.origin}${u.pathname}`;
+    } catch {}
+  }
+
+  return {
+    provider: 'socialcrawl',
+    ...(safeEndpoint ? { endpoint: safeEndpoint } : {}),
+    fetchedAt: new Date().toISOString(),
+    ...(post.shortcode || post.shortCode || extObj.shortcode ? { shortCode: String(post.shortcode || post.shortCode || extObj.shortcode) } : {}),
+    ...(post.id || post.post_id || extObj.id ? { postId: String(post.id || post.post_id || extObj.id) } : {}),
+    ...(extObj.media_type || post.media_type || post.type ? { postType: String(extObj.media_type || post.media_type || post.type) } : {}),
+    ...(extObj.product_type || post.product_type ? { productType: String(extObj.product_type || post.product_type) } : {}),
+    ...(publishedTimestamp ? { publishedTimestamp } : {}),
+    ...(likesCount !== undefined ? { likesCount } : {}),
+    ...(commentsCount !== undefined ? { commentsCount } : {}),
+    ...(viewsCount !== undefined ? { viewsCount } : {}),
+    ...(playsCount !== undefined ? { playsCount } : {}),
+    ...(sharesCount !== undefined ? { sharesCount } : {}),
+    ...(savesCount !== undefined ? { savesCount } : {}),
+    ...(videoDurationSec !== undefined ? { videoDurationSec } : {}),
+    ...((width !== undefined || height !== undefined) ? { dimensions: { ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}) } } : {}),
+    ...(hashtags && hashtags.length > 0 ? { hashtags } : {}),
+    ...(mentions && mentions.length > 0 ? { mentions } : {}),
+    ...(Array.isArray(extObj.tagged_users || post.tagged_users) ? { taggedUsers: extObj.tagged_users || post.tagged_users } : {}),
+    ...(contentObj.alt_text || post.alt_text ? { altText: String(contentObj.alt_text || post.alt_text) } : {}),
+    ...((locationName || locationId) ? {
+      location: {
+        ...(locationId ? { id: String(locationId) } : {}),
+        ...(locationName ? { name: String(locationName) } : {})
+      }
+    } : {}),
+    ...(extObj.music_info || post.music_info || contentObj.music_info ? { musicInfo: extObj.music_info || post.music_info || contentObj.music_info } : {}),
+    ...((ownerUsername || ownerFullName || ownerPic || ownerId) ? {
+      owner: {
+        ...(ownerId ? { id: String(ownerId) } : {}),
+        ...(ownerUsername ? { username: String(ownerUsername) } : {}),
+        ...(ownerFullName ? { fullName: String(ownerFullName) } : {}),
+        ...(ownerPic ? { profilePicUrl: String(ownerPic) } : {}),
+        ...(typeof ownerVerified === 'boolean' ? { isVerified: ownerVerified } : {}),
+        ...(ownerFollowers !== undefined ? { followersCount: ownerFollowers } : {})
+      }
+    } : {}),
+    ...(typeof env.credits_used === 'number' ? { creditsUsed: env.credits_used } : {}),
+    ...(typeof env.credits_remaining === 'number' ? { creditsRemaining: env.credits_remaining } : {}),
+    rawResponse: sanitizeRawProviderPayload(env)
+  };
+}
+
 async function buildInstagramMetaFromApifyItems(
   items: any[],
   instagramUrl: string,
@@ -2986,6 +3433,11 @@ async function buildInstagramMetaFromApifyItems(
     return null;
   }
 
+  const providerMetadata = buildProviderMetadataFromApify(
+    items.length === 1 ? item : items,
+    typeof extraData?.actorId === 'string' ? extraData.actorId : undefined
+  );
+
   return {
     success: true,
     platform: 'instagram',
@@ -3004,6 +3456,7 @@ async function buildInstagramMetaFromApifyItems(
     embedUrl: cleanDirectUrl.replace(/\/$/, '') + '/embed',
     readingOrWatchTime: cdnSlides.length > 1 ? `${cdnSlides.length} اسلاید اینستاگرام` : (cdnPrimaryVideo ? 'ویدیو اینستاگرام' : 'پست اینستاگرام'),
     tags: ['اینستاگرام', 'ویدیو', 'رسانه', ownerUsername].filter(Boolean),
+    providerMetadata,
     data: {
       apify: true,
       ownerUsername,
@@ -3285,6 +3738,8 @@ async function extractViaAgeRestrictedAltApiDetailed(
 
           console.log(`[18+ Alt API SocialCrawl SUCCESS via ${candidate.name}] Extracted ${targetUrl} | Slides: ${cdnSlides.length} | Video: ${!!cdnPrimaryVideo} | Credits remaining: ${remCredits ?? 'n/a'}`);
 
+          const providerMetadata = buildProviderMetadataFromSocialCrawl(envelope, requestUrl);
+
           return {
             apiLabel: `SocialCrawl.dev (${candidate.name})`,
             result: {
@@ -3307,6 +3762,7 @@ async function extractViaAgeRestrictedAltApiDetailed(
                 ? `${cdnSlides.length} اسلاید (+18)`
                 : (cdnPrimaryVideo ? 'ویدیو (+18)' : 'پست (+18)'),
               tags: ['+18', platform, authorHandle].filter(Boolean),
+              providerMetadata,
               data: {
                 ageRestrictedAltApi: true,
                 ageRestrictionBypassed: true,
@@ -3359,7 +3815,8 @@ async function extractViaAgeRestrictedAltApiDetailed(
           ageRestrictedAltApi: true,
           ageRestrictionBypassed: true,
           restrictionReason,
-          altProvider: 'apify'
+          altProvider: 'apify',
+          actorId: cfg.apifyActorId
         });
         if (igResult) return { result: igResult, apiLabel };
       }
@@ -3378,6 +3835,11 @@ async function extractViaAgeRestrictedAltApiDetailed(
         return { result: null, apiLabel, errorReason: 'اطلاعات یا رسانه‌ای از Apify جایگزین بازگردانده نشد' };
       }
 
+      const providerMetadata = buildProviderMetadataFromApify(
+        items.length === 1 ? first : items,
+        cfg.apifyActorId
+      );
+
       return {
         apiLabel,
         result: {
@@ -3395,11 +3857,13 @@ async function extractViaAgeRestrictedAltApiDetailed(
           embedUrl: targetUrl,
           readingOrWatchTime: cachedVideo ? 'ویدیو (+18)' : 'محتوای (+18)',
           tags: ['+18', 'جایگزین', platform],
+          providerMetadata,
           data: {
             ageRestrictedAltApi: true,
             ageRestrictionBypassed: true,
             restrictionReason,
-            altProvider: 'apify'
+            altProvider: 'apify',
+            actorId: cfg.apifyActorId
           }
         }
       };
@@ -3878,7 +4342,7 @@ async function fetchInstagramViaApifyDetailed(instagramUrl: string): Promise<Ins
       console.log(`[Apify Pipeline] Active token used: ${usedEntry.label || usedEntry.id} (${maskApifyToken(usedEntry.token)}) | actor: ${actorId}`);
     }
     if (Array.isArray(items) && items.length > 0 && !items[0]?.error) {
-      const built = await buildInstagramMetaFromApifyItems(items, instagramUrl, cleanDirectUrl);
+      const built = await buildInstagramMetaFromApifyItems(items, instagramUrl, cleanDirectUrl, { actorId });
       if (built) return { result: built, apiLabel: usedLabel };
       return { result: null, apiLabel: usedLabel, errorReason: 'مدیای قابل دانلود در خروجی Apify یافت نشد' };
     } else {
@@ -4971,6 +5435,14 @@ function applyExtractedMetaToContentItem(item: any, meta: ExtractedMetaResult): 
     item.apifyFetched = true;
     changed = true;
   }
+  if (meta.providerMetadata) {
+    item.providerMetadata = meta.providerMetadata;
+    changed = true;
+  }
+  if (meta.data && typeof meta.data === 'object') {
+    item.data = { ...(item.data && typeof item.data === 'object' ? item.data : {}), ...meta.data };
+    changed = true;
+  }
   if (meta.sourceName && meta.sourceName !== item.sourceName) {
     item.sourceName = meta.sourceName;
     changed = true;
@@ -5043,6 +5515,8 @@ async function enrichDatabaseContent(id: string, url: string, options: { bypassC
         images: meta.images || [],
         slides: meta.slides || [],
         apifyFetched: !!meta.data?.apify,
+        ...(meta.providerMetadata ? { providerMetadata: meta.providerMetadata } : {}),
+        ...(meta.data ? { data: meta.data } : {}),
         sourceName: meta.sourceName || '',
         sourceHandle: meta.sourceHandle || '',
         author: {
@@ -5121,6 +5595,14 @@ async function enrichDatabaseContent(id: string, url: string, options: { bypassC
     }
     if (meta.data?.apify) {
       item.apifyFetched = true;
+      changed = true;
+    }
+    if (meta.providerMetadata) {
+      item.providerMetadata = meta.providerMetadata;
+      changed = true;
+    }
+    if (meta.data && typeof meta.data === 'object') {
+      item.data = { ...(item.data && typeof item.data === 'object' ? item.data : {}), ...meta.data };
       changed = true;
     }
     if (meta.sourceName && meta.sourceName !== item.sourceName) {
@@ -5262,6 +5744,16 @@ app.get('/api/contents', async (req: Request, res: Response) => {
   res.json({ success: true, count: results.length, data: results });
 });
 
+app.get('/api/contents/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const db = loadDatabase();
+  const item = (db.contents || []).find((c: any) => matchesContentId(c, id));
+  if (!item || isTombstoned(db, item.id)) {
+    return res.status(404).json({ success: false, error: 'Content not found' });
+  }
+  return res.json({ success: true, data: item });
+});
+
 async function ensureCDNImage(imageUrl: string, _folder = 'contents'): Promise<string> {
   if (!imageUrl || imageUrl.includes('upc.geekclub.ir') || imageUrl.startsWith('data:') || imageUrl.startsWith('/uploads/')) {
     return imageUrl;
@@ -5350,6 +5842,8 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
     images: req.body.images || [],
     slides: req.body.slides || [],
     apifyFetched: Boolean(req.body.apifyFetched),
+    ...(req.body.providerMetadata && typeof req.body.providerMetadata === 'object' ? { providerMetadata: req.body.providerMetadata } : {}),
+    ...(req.body.data && typeof req.body.data === 'object' ? { data: req.body.data } : {}),
     hasCustomTitle: Boolean(req.body.hasCustomTitle && typeof title === 'string' && title.trim()),
     hasCustomDescription: Boolean(req.body.hasCustomDescription && typeof description === 'string' && description.trim())
   };
@@ -5450,7 +5944,7 @@ function isTombstoned(db: DatabaseSchema, id: string): boolean {
 // Fields a NON-admin owner or background metadata enrichment may update
 const NON_ADMIN_UPDATABLE_FIELDS = new Set([
   'title', 'description', 'url', 'category', 'hasCustomTitle', 'hasCustomDescription', 'thumbnail', 'videoUrl', 'mediaType', 'images', 'slides',
-  'needsEnrichment', 'apifyFetched', 'articleContent', 'embedUrl', 'readingOrWatchTime', 'tags', 'sourceDomain',
+  'needsEnrichment', 'apifyFetched', 'providerMetadata', 'data', 'articleContent', 'embedUrl', 'readingOrWatchTime', 'tags', 'sourceDomain',
   'sourceName', 'sourceHandle', 'author'
 ]);
 
@@ -5500,7 +5994,7 @@ const handleContentUpdate = async (req: Request, res: Response) => {
   );
 
   const isBackgroundEnrichOnly = Object.keys(rawUpdates).every((k) =>
-    ['title', 'description', 'thumbnail', 'videoUrl', 'mediaType', 'images', 'slides', 'needsEnrichment', 'apifyFetched', 'articleContent', 'embedUrl', 'readingOrWatchTime', 'tags', 'sourceDomain', 'sourceName', 'sourceHandle', 'author'].includes(k)
+    ['title', 'description', 'thumbnail', 'videoUrl', 'mediaType', 'images', 'slides', 'needsEnrichment', 'apifyFetched', 'providerMetadata', 'data', 'articleContent', 'embedUrl', 'readingOrWatchTime', 'tags', 'sourceDomain', 'sourceName', 'sourceHandle', 'author'].includes(k)
   );
 
   if (!admin && !isOwner && !isBackgroundEnrichOnly) {
@@ -5935,7 +6429,7 @@ app.all('/api/debug-instagram-pipeline', requireAdminAuth, async (req: Request, 
   const primaryPoolToken = getOrderedApifyCandidates(db, { includeFallbackExhausted: false })[0]?.token || null;
   const apifyToken = req.body?.apifyToken || req.query?.apifyToken || primaryPoolToken || process.env.APIFY_API_TOKEN || db.settings?.apifyApiToken || null;
   const apifyActor = req.body?.apifyActor || req.query?.apifyActor || process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || null;
-  const cdnEndpoint = req.body?.cdnEndpoint || req.query?.cdnEndpoint || process.env.CDN_ENDPOINT || 'https://upc.geekclub.ir/s1/upload.php';
+  const cdnEndpoint = req.body?.cdnEndpoint || req.query?.cdnEndpoint || process.env.CDN_ENDPOINT || db.settings?.cdnEndpoint || 'https://upc.geekclub.ir/upload.php';
   const cdnToken = req.body?.cdnToken || req.query?.cdnToken || process.env.CDN_SECRET || db.settings?.cdnSecret || null;
   const simulate12hCleanup = req.body?.simulate12hCleanup !== false;
   const simulateIfNoKeys = req.body?.simulateIfNoKeys !== false;
@@ -6615,6 +7109,104 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   res.json({ success: true, data: db.settings });
 });
 
+// 8.0.5 GET /api/admin/cdn-queue-status - Live local + remote upload.php 6-slot queue telemetry
+app.get('/api/admin/cdn-queue-status', requireAdminAuth, async (_req: Request, res: Response) => {
+  const endpoint = getCdnEndpoint();
+  const secret = getCdnSecret();
+  const local = serverCdnUploadQueue.getSnapshot();
+
+  let remote: {
+    available: boolean;
+    activeSlots: number;
+    maxConcurrent: number;
+    waitingCount: number;
+    maxQueueSize: number;
+    availableSlots: number;
+    maxWaitSeconds: number;
+    checkedAt: string;
+    bySite?: Array<{
+      siteKey: string;
+      label: string;
+      activeSlots: number;
+      waitingCount: number;
+      totalUploads: number;
+      lastUploadAt: string | null;
+    }>;
+    error?: string;
+  } = {
+    available: false,
+    activeSlots: 0,
+    maxConcurrent: 6,
+    waitingCount: 0,
+    maxQueueSize: 24,
+    availableSlots: 6,
+    maxWaitSeconds: 55,
+    checkedAt: new Date().toISOString(),
+    error: secret ? undefined : 'توکن امنیتی CDN روی سرور تنظیم نشده است.'
+  };
+
+  if (secret) {
+    try {
+      const separator = endpoint.includes('?') ? '&' : '?';
+      const resp = await fetch(`${endpoint}${separator}queue_status=1&_t=${Date.now()}`, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${secret}`,
+          'X-Api-Token': secret
+        },
+        signal: AbortSignal.timeout(5000)
+      });
+
+      if (resp.ok) {
+        const json = (await resp.json()) as any;
+        if (typeof json?.maxConcurrent === 'number') {
+          const bySite = Array.isArray(json.bySite)
+            ? json.bySite.map((entry: any) => ({
+                siteKey: String(entry?.siteKey || 'unknown'),
+                label: String(entry?.label || entry?.siteKey || 'سایت'),
+                activeSlots: Number(entry?.activeSlots || 0),
+                waitingCount: Number(entry?.waitingCount || 0),
+                totalUploads: Number(entry?.totalUploads || 0),
+                lastUploadAt: entry?.lastUploadAt ? String(entry.lastUploadAt) : null
+              }))
+            : undefined;
+          remote = {
+            available: true,
+            activeSlots: Number(json.activeSlots || 0),
+            maxConcurrent: Number(json.maxConcurrent || 6),
+            waitingCount: Number(json.waitingCount || 0),
+            maxQueueSize: Number(json.maxQueueSize || 24),
+            availableSlots: Number(
+              json.availableSlots !== undefined
+                ? json.availableSlots
+                : Math.max(0, Number(json.maxConcurrent || 6) - Number(json.activeSlots || 0))
+            ),
+            maxWaitSeconds: Number(json.maxWaitSeconds || 55),
+            checkedAt: new Date().toISOString(),
+            bySite
+          };
+        } else {
+          remote.error = 'فایل upload.php روی هاست دانلود هنوز با نسخه جدید صف جایگزین نشده است.';
+        }
+      } else {
+        remote.error = `پاسخ ناموفق (${resp.status}) از هاست دانلود`;
+      }
+    } catch (err: any) {
+      remote.error = err?.message || 'عدم دسترسی به وضعیت صف هاست دانلود';
+    }
+  }
+
+  res.json({
+    success: true,
+    data: {
+      endpoint,
+      hasToken: Boolean(secret),
+      local,
+      remote
+    }
+  });
+});
+
 // 8.1 Admin Batch Source Feed Extractor (10 items per page across Website, Instagram, YouTube, Aparat, Telegram)
 interface BatchSourceFeedItem {
   tempId: string;
@@ -6634,6 +7226,7 @@ interface BatchSourceFeedItem {
   readingOrWatchTime: string;
   tags: string[];
   alreadyExists?: boolean;
+  providerMetadata?: any;
 }
 
 interface SourceFeedCacheEntry {
@@ -7264,7 +7857,8 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
               sourceHandle: `@${uname}`,
               publishedAt: p.timestamp ? new Date(p.timestamp).toLocaleDateString('fa-IR') : 'اینستاگرام',
               readingOrWatchTime: slides.length > 1 ? `${slides.length} اسلاید اینستاگرام` : (vid ? 'ریلز اینستاگرام' : 'پست اینستاگرام'),
-              tags: ['اینستاگرام', uname]
+              tags: ['اینستاگرام', uname],
+              providerMetadata: buildProviderMetadataFromApify(p, actorId)
             });
           }
         } else {
@@ -7489,6 +8083,196 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
   }
 });
 
+// 8.1.5 Admin Bulk URLs Metadata Extractor (Multiple Mixed-Platform Links)
+app.post('/api/admin/extract-bulk-urls', requireAdminAuth, async (req: Request, res: Response) => {
+  try {
+    const rawUrls = Array.isArray(req.body?.urls) ? req.body.urls : [];
+    if (rawUrls.length === 0) {
+      return res.status(400).json({ success: false, message: 'حداقل یک لینک معتبر وارد کنید.' });
+    }
+
+    const MAX_PER_REQUEST = 25;
+    const normalizedEntries: Array<{ raw: string; cleanUrl: string; dedupKey: string; invalidReason?: string }> = [];
+    const seenInBatch = new Set<string>();
+
+    for (const entry of rawUrls.slice(0, MAX_PER_REQUEST)) {
+      const trimmed = String(entry || '').trim();
+      if (!trimmed) continue;
+      const safeCheck = isSafeUrl(trimmed);
+      if (!safeCheck.safe || !safeCheck.parsedUrl) {
+        normalizedEntries.push({
+          raw: trimmed,
+          cleanUrl: trimmed,
+          dedupKey: trimmed.toLowerCase(),
+          invalidReason: safeCheck.reason || 'فرمت لینک نامعتبر است'
+        });
+        continue;
+      }
+      const cleanUrl = safeCheck.parsedUrl.toString();
+      const dedupKey = normalizeFeedUrlForDedup(cleanUrl);
+      if (seenInBatch.has(dedupKey)) continue;
+      seenInBatch.add(dedupKey);
+      normalizedEntries.push({ raw: trimmed, cleanUrl, dedupKey });
+    }
+
+    if (normalizedEntries.length === 0) {
+      return res.status(400).json({ success: false, message: 'لینک معتبری برای پردازش یافت نشد.' });
+    }
+
+    const db = loadDatabase();
+    const existingByDedup = new Map<string, any>();
+    for (const c of db.contents || []) {
+      if (!c.isDeleted && c.url) {
+        const key = normalizeFeedUrlForDedup(c.url);
+        if (!existingByDedup.has(key)) existingByDedup.set(key, c);
+      }
+    }
+
+    const results: any[] = new Array(normalizedEntries.length);
+    let cursor = 0;
+    const CONCURRENCY = 3;
+
+    const processOne = async (idx: number) => {
+      const item = normalizedEntries[idx];
+      if (item.invalidReason) {
+        results[idx] = {
+          tempId: `bulk_err_${idx}_${Date.now()}`,
+          title: item.raw,
+          description: '',
+          url: item.cleanUrl,
+          platform: 'article',
+          embedUrl: item.cleanUrl,
+          thumbnail: '',
+          mediaType: 'image',
+          sourceName: 'لینک نامعتبر',
+          sourceHandle: '',
+          publishedAt: 'نامعتبر',
+          readingOrWatchTime: '',
+          tags: [],
+          alreadyExists: false,
+          extractFailed: true,
+          extractError: item.invalidReason
+        };
+        return;
+      }
+
+      const existingContent = existingByDedup.get(item.dedupKey);
+      if (existingContent) {
+        results[idx] = {
+          tempId: `bulk_exists_${idx}_${Date.now()}`,
+          title: existingContent.title || item.cleanUrl,
+          description: existingContent.description || '',
+          url: item.cleanUrl,
+          platform: existingContent.platform || 'article',
+          embedUrl: existingContent.embedUrl || item.cleanUrl,
+          thumbnail: existingContent.thumbnail || '',
+          videoUrl: existingContent.videoUrl || '',
+          mediaType: existingContent.mediaType || 'image',
+          images: Array.isArray(existingContent.images) ? existingContent.images : [],
+          slides: Array.isArray(existingContent.slides) ? existingContent.slides : [],
+          sourceName: existingContent.sourceName || existingContent.author?.name || '',
+          sourceHandle: existingContent.sourceHandle || existingContent.author?.handle || '',
+          publishedAt: existingContent.publishedAt || 'موجود در سایت',
+          readingOrWatchTime: existingContent.readingOrWatchTime || '',
+          tags: Array.isArray(existingContent.tags) ? existingContent.tags : [],
+          alreadyExists: true,
+          extractFailed: false
+        };
+        return;
+      }
+
+      let host = 'وب‌سایت';
+      try {
+        host = new URL(item.cleanUrl).hostname.replace(/^www\./, '');
+      } catch {}
+
+      try {
+        const meta = await Promise.race([
+          extractMetadataForUrl(item.cleanUrl),
+          new Promise<ExtractedMetaResult>((_, reject) =>
+            setTimeout(() => reject(new Error('زمان استخراج لینک به پایان رسید')), 25000)
+          )
+        ]);
+
+        const isPartialFallback = Boolean(meta?.data?.instantFallback);
+        const extractFailed = !meta || !meta.success;
+
+        results[idx] = {
+          tempId: `bulk_${idx}_${Date.now()}`,
+          title: (meta?.title || '').trim() || meta?.sourceName || host || item.cleanUrl,
+          description: (meta?.description || '').trim(),
+          url: item.cleanUrl,
+          platform: meta?.platform || 'article',
+          embedUrl: meta?.embedUrl || item.cleanUrl,
+          thumbnail: meta?.thumbnail || meta?.image || '',
+          videoUrl: meta?.videoUrl || '',
+          mediaType:
+            meta?.mediaType ||
+            (meta?.videoUrl ? 'video' : Array.isArray(meta?.slides) && meta.slides.length > 1 ? 'carousel' : 'image'),
+          images: Array.isArray(meta?.images) ? meta.images : [],
+          slides: Array.isArray(meta?.slides) ? meta.slides : [],
+          sourceName: meta?.sourceName || meta?.authorName || meta?.author || host,
+          sourceHandle: meta?.sourceHandle || '',
+          publishedAt: 'جدید',
+          readingOrWatchTime: meta?.readingOrWatchTime || '۵ دقیقه',
+          tags: Array.isArray(meta?.tags) && meta.tags.length > 0 ? meta.tags : ['محتوا'],
+          alreadyExists: false,
+          extractFailed,
+          partialFallback: isPartialFallback,
+          extractError: extractFailed
+            ? meta?.error || 'امکان دریافت خودکار اطلاعات این لینک وجود نداشت'
+            : isPartialFallback
+              ? meta?.data?.failureReason || 'اطلاعات کامل از منبع دریافت نشد (پیش‌فرض جایگزین)'
+              : undefined,
+          ...(meta?.providerMetadata ? { providerMetadata: meta.providerMetadata } : {})
+        };
+      } catch (extractErr: any) {
+        results[idx] = {
+          tempId: `bulk_fail_${idx}_${Date.now()}`,
+          title: host || item.cleanUrl,
+          description: '',
+          url: item.cleanUrl,
+          platform: 'article',
+          embedUrl: item.cleanUrl,
+          thumbnail: '',
+          mediaType: 'image',
+          sourceName: host,
+          sourceHandle: '',
+          publishedAt: 'خطا',
+          readingOrWatchTime: '۵ دقیقه',
+          tags: ['محتوا'],
+          alreadyExists: false,
+          extractFailed: true,
+          extractError: extractErr?.message || 'خطا در استخراج مشخصات لینک'
+        };
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(CONCURRENCY, normalizedEntries.length) }, async () => {
+      while (cursor < normalizedEntries.length) {
+        const currentIdx = cursor++;
+        await processOne(currentIdx);
+      }
+    });
+    await Promise.all(workers);
+
+    const validResults = results.filter(Boolean);
+    return res.json({
+      success: true,
+      items: validResults,
+      totalRequested: validResults.length,
+      alreadyExistsCount: validResults.filter((it) => it.alreadyExists).length,
+      failedCount: validResults.filter((it) => it.extractFailed).length
+    });
+  } catch (err: any) {
+    console.warn('[Admin Extract Bulk URLs Error]:', err.message);
+    return res.status(400).json({
+      success: false,
+      message: `خطا در پردازش گروهی لینک‌ها: ${err.message}`
+    });
+  }
+});
+
 // 8.2 Admin Batch Import Selected Items into Database
 app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: Response) => {
   const { items = [], ownerUid = '', categoryOverride = 'auto' } = req.body || {};
@@ -7593,6 +8377,12 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
       approvalStatus: 'approved',
       articleContent: raw.description || '',
       sourceDomain: raw.platform || 'web',
+      ...(raw.providerMetadata && typeof raw.providerMetadata === 'object'
+        ? {
+            providerMetadata: raw.providerMetadata,
+            apifyFetched: raw.providerMetadata.provider === 'apify'
+          }
+        : {}),
       hasCustomTitle: true
     };
 
@@ -7650,6 +8440,7 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
   }
 
   // 2. Multi-tier Fallback Scraper Pipeline (Apify Failover Pool / Bridge)
+  let usedApifyActorId: string | undefined;
   if (fetchedPosts.length === 0) {
     const hasApifyPool = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
     if (hasApifyPool) {
@@ -7662,6 +8453,7 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
           { timeoutSec: 40, resultsLimit: 6, isProfileUrl: true }
         );
         fetchedPosts = failoverRes.items;
+        usedApifyActorId = failoverRes.actorId || actorId;
         console.log(`[Composio Scraper SUCCESS] Received ${fetchedPosts.length} posts for @${cleanUsername}`);
       } catch (err: any) {
         console.warn(`[Composio Scraper Warning] Scraper pipeline failed for @${cleanUsername}:`, err.message);
@@ -7733,7 +8525,8 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
       seedStatus: 'active',
       videoUrl: cdnVideo || undefined,
       mediaType: cdnVideo ? 'video' : (item.images && item.images.length > 1 ? 'carousel' : 'image'),
-      apifyFetched: true
+      apifyFetched: Boolean(usedApifyActorId),
+      providerMetadata: buildProviderMetadataFromApify(item, usedApifyActorId || 'composio')
     };
 
     db.contents.unshift(newItem);
@@ -7854,7 +8647,9 @@ async function syncComposioDirectMessages(botAcc: string = 'geekclub.ir__', send
             seedStatus: 'active',
             videoUrl: extracted.videoUrl || undefined,
             mediaType: extracted.mediaType || 'image',
-            apifyFetched: true
+            apifyFetched: true,
+            ...(extracted.providerMetadata ? { providerMetadata: extracted.providerMetadata } : {}),
+            ...(extracted.data ? { data: extracted.data } : {})
           };
 
           db.contents.unshift(newItem);
@@ -7973,7 +8768,9 @@ app.post('/api/composio/sync-dms', requireAdminAuth, async (req: Request, res: R
             seedStatus: 'active',
             videoUrl: extracted.videoUrl || undefined,
             mediaType: extracted.mediaType || 'image',
-            apifyFetched: true
+            apifyFetched: true,
+            ...(extracted.providerMetadata ? { providerMetadata: extracted.providerMetadata } : {}),
+            ...(extracted.data ? { data: extracted.data } : {})
           };
 
           db.contents.unshift(newItem);
@@ -9112,7 +9909,13 @@ async function startServer() {
 function injectInitialDataIntoHtml(html: string): string {
   try {
     const db = loadDatabase();
-    const initialContents = (db.contents || []).filter((c: any) => c.seedStatus !== 'pending_approval');
+    const initialContents = (db.contents || [])
+      .filter((c: any) => c.seedStatus !== 'pending_approval')
+      .map((c: any) => {
+        if (!c?.providerMetadata?.rawResponse) return c;
+        const { rawResponse: _omitRaw, ...compactProviderMeta } = c.providerMetadata;
+        return { ...c, providerMetadata: compactProviderMeta };
+      });
     const permDeletedIds = Array.from(new Set(db.deletedIds || []));
 
     const safeData = JSON.stringify(initialContents).replace(/<\/script/gi, '<\\/script');

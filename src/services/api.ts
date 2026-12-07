@@ -278,6 +278,8 @@ export const api = {
       images: contentData.images || [],
       slides: contentData.slides || [],
       apifyFetched: Boolean(contentData.apifyFetched),
+      ...(contentData.providerMetadata ? { providerMetadata: contentData.providerMetadata } : {}),
+      ...(contentData.data ? { data: contentData.data } : {}),
       hasCustomTitle: Boolean(contentData.hasCustomTitle),
       hasCustomDescription: Boolean(contentData.hasCustomDescription)
     };
@@ -937,6 +939,27 @@ export const api = {
       return await safeReadJsonResponse(res, 'خطا در دریافت لیست محتواهای منبع');
     } catch (err: any) {
       return { success: false, message: err?.message || 'خطا در دریافت لیست محتواهای منبع' };
+    }
+  },
+
+  // 36.5 Admin Bulk URLs Metadata Extractor (Multiple Mixed-Platform Links)
+  async extractBulkUrls(urls: string[]): Promise<{
+    success: boolean;
+    items?: any[];
+    totalRequested?: number;
+    alreadyExistsCount?: number;
+    failedCount?: number;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/extract-bulk-urls', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify({ urls })
+      });
+      return await safeReadJsonResponse(res, 'خطا در استخراج اطلاعات لینک‌ها');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در استخراج اطلاعات لینک‌ها' };
     }
   },
 
