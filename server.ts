@@ -12,6 +12,7 @@ import os from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createRequire } from 'module';
+import zlib from 'zlib';
 import { Composio } from 'composio-core';
 
 const execFileAsync = promisify(execFile);
@@ -1019,13 +1020,22 @@ app.post('/api/auth/google-verify', rateLimit('google-verify', 30, 60_000), asyn
       ? `/api/proxy-image?url=${encodeURIComponent(rawPhoto)}`
       : rawPhoto;
 
+    const db = loadDatabase();
+    const matchedProfile = findMatchedProfileForExtension(db, email, uid);
+    const resolvedUid = matchedProfile?.uid || uid;
+    const extensionToken = email ? signExtensionToken({ uid: resolvedUid, email }) : '';
+
     return res.json({
       success: true,
+      extensionToken,
+      matchedProfile,
       user: {
-        uid,
-        displayName: googleUser.name || googleUser.given_name || 'کاربر گوگل',
+        uid: resolvedUid,
+        displayName: matchedProfile?.displayName || googleUser.name || googleUser.given_name || 'کاربر گوگل',
         email,
-        photoURL: safePhoto
+        photoURL: matchedProfile?.photoURL || safePhoto,
+        ...(matchedProfile?.username ? { username: matchedProfile.username } : {}),
+        ...(matchedProfile?.hasCompletedRegistration ? { hasCompletedRegistration: true } : {})
       }
     });
   } catch (err: any) {
@@ -12154,6 +12164,420 @@ async function syncPlatformCoverImages() {
     console.error('Error in syncPlatformCoverImages:', err.message);
   }
 }
+
+// --- Chrome Extension Auth, Direct Submit & ZIP Download ---
+function getExtensionSigningSecret(): string {
+  const fromEnv = (process.env.EXTENSION_AUTH_SECRET || process.env.ADMIN_SECRET_KEY || '').trim();
+  if (fromEnv) return fromEnv;
+  const db = loadDatabase();
+  if (!db.settings) db.settings = {};
+  if (!db.settings._extensionSecret) {
+    db.settings._extensionSecret = crypto.randomBytes(32).toString('hex');
+    saveDatabase(db);
+  }
+  return String(db.settings._extensionSecret);
+}
+
+function signExtensionToken(payload: { uid: string; email: string }): string {
+  const now = Date.now();
+  const body = Buffer.from(
+    JSON.stringify({
+      uid: payload.uid,
+      email: payload.email.toLowerCase(),
+      iat: now,
+      exp: now + 90 * 24 * 60 * 60 * 1000
+    }),
+    'utf-8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', getExtensionSigningSecret()).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+function verifyExtensionToken(token: string): { uid: string; email: string } | null {
+  try {
+    if (!token || !token.includes('.')) return null;
+    const [body, sig] = token.split('.');
+    if (!body || !sig) return null;
+    const expectedSig = crypto.createHmac('sha256', getExtensionSigningSecret()).update(body).digest('base64url');
+    if (!safeEqual(sig, expectedSig)) return null;
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf-8'));
+    if (!parsed || !parsed.email || !parsed.exp || Date.now() > Number(parsed.exp)) return null;
+    return { uid: String(parsed.uid || ''), email: String(parsed.email).toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+function findMatchedProfileForExtension(db: DatabaseSchema, email: string, uid?: string) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  const normalizedUid = String(uid || '').trim();
+  const profiles = Object.values(db.profiles || {}) as any[];
+  const found = profiles.find((p) => {
+    if (!p) return false;
+    const pEmail = String(p.email || '').trim().toLowerCase();
+    if (normalizedEmail && pEmail && pEmail === normalizedEmail) return true;
+    if (normalizedUid && p.uid && String(p.uid) === normalizedUid) return true;
+    return false;
+  });
+
+  if (found) {
+    return {
+      uid: String(found.uid || normalizedUid || `usr-${Date.now()}`),
+      email: String(found.email || normalizedEmail).toLowerCase(),
+      displayName: String(found.displayName || found.name || 'کاربر گیک کلاب'),
+      username: String(found.username || ''),
+      photoURL: String(found.photoURL || ''),
+      isAdmin: Boolean(found.isAdmin || normalizedEmail === SUPER_ADMIN_EMAIL.toLowerCase()),
+      autoApproveContent: Boolean(found.autoApproveContent || found.isAdmin || normalizedEmail === SUPER_ADMIN_EMAIL.toLowerCase()),
+      hasCompletedRegistration: Boolean(found.hasCompletedRegistration || found.username),
+      isArchived: Boolean(found.isArchived)
+    };
+  }
+
+  if (normalizedEmail && normalizedEmail === SUPER_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      uid: normalizedUid || 'super-admin-geekclub',
+      email: normalizedEmail,
+      displayName: 'مدیریت کل گیک کلاب',
+      username: 'admin',
+      photoURL: '',
+      isAdmin: true,
+      autoApproveContent: true,
+      hasCompletedRegistration: true,
+      isArchived: false
+    };
+  }
+
+  return null;
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Buffer(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZipBuffer(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+
+  const now = new Date();
+  const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf-8');
+    const rawBuf = entry.data;
+    const compressed = zlib.deflateRawSync(rawBuf);
+    const useDeflate = compressed.length < rawBuf.length;
+    const method = useDeflate ? 8 : 0;
+    const payload = useDeflate ? compressed : rawBuf;
+    const crc = crc32Buffer(rawBuf);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(rawBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    localParts.push(localHeader, nameBuf, payload);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(20, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(crc, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(rawBuf.length, 24);
+    centralHeader.writeUInt16LE(nameBuf.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE(0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    centralParts.push(centralHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + payload.length;
+  }
+
+  const centralDirBuf = Buffer.concat(centralParts);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(0, 4);
+  endRecord.writeUInt16LE(0, 6);
+  endRecord.writeUInt16LE(entries.length, 8);
+  endRecord.writeUInt16LE(entries.length, 10);
+  endRecord.writeUInt32LE(centralDirBuf.length, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  endRecord.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDirBuf, endRecord]);
+}
+
+function setExtensionCorsHeaders(res: Response) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+}
+
+app.options('/api/extension/*', (_req: Request, res: Response) => {
+  setExtensionCorsHeaders(res);
+  return res.status(204).end();
+});
+
+app.post('/api/extension/auth/match', rateLimit('ext-auth', 30, 60_000), async (req: Request, res: Response) => {
+  setExtensionCorsHeaders(res);
+  const { accessToken, idToken, extensionToken } = req.body || {};
+
+  try {
+    let verifiedEmail = '';
+    let verifiedUid = '';
+
+    if (extensionToken) {
+      const parsed = verifyExtensionToken(String(extensionToken));
+      if (parsed) {
+        verifiedEmail = parsed.email;
+        verifiedUid = parsed.uid;
+      }
+    } else if (accessToken) {
+      const userInfoRes = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        timeout: 8000
+      });
+      verifiedEmail = String(userInfoRes.data?.email || '').toLowerCase();
+      verifiedUid = String(userInfoRes.data?.sub || '');
+    } else if (idToken) {
+      const tokenInfoRes = await axios.get(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, {
+        timeout: 8000
+      });
+      verifiedEmail = String(tokenInfoRes.data?.email || '').toLowerCase();
+      verifiedUid = String(tokenInfoRes.data?.sub || '');
+    }
+
+    if (!verifiedEmail) {
+      return res.status(401).json({ success: false, error: 'توکن گوگل معتبر نیست.' });
+    }
+
+    const db = loadDatabase();
+    const profile = findMatchedProfileForExtension(db, verifiedEmail, verifiedUid);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        error: 'این ایمیل گوگل هنوز در سایت گیک کلاب ثبت‌نام نشده است.'
+      });
+    }
+    if (profile.isArchived) {
+      return res.status(403).json({ success: false, error: 'این حساب کاربری غیرفعال شده است.' });
+    }
+
+    const nextToken = signExtensionToken({ uid: profile.uid, email: profile.email });
+    return res.json({
+      success: true,
+      extensionToken: nextToken,
+      user: profile
+    });
+  } catch (err: any) {
+    console.error('[Extension Auth Match Error]:', err?.message);
+    return res.status(400).json({ success: false, error: 'خطا در تایید اکانت گوگل.' });
+  }
+});
+
+app.post('/api/extension/submit', rateLimit('ext-submit', 40, 60_000), async (req: Request, res: Response) => {
+  setExtensionCorsHeaders(res);
+  try {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = verifyExtensionToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, error: 'نشست افزونه نامعتبر یا منقضی شده است.' });
+    }
+
+    const db = loadDatabase();
+    const profile = findMatchedProfileForExtension(db, verified.email, verified.uid);
+    if (!profile) {
+      return res.status(401).json({ success: false, error: 'حساب کاربری متناظر در گیک کلاب یافت نشد.' });
+    }
+    if (profile.isArchived) {
+      return res.status(403).json({ success: false, error: 'حساب کاربری شما غیرفعال شده است.' });
+    }
+
+    const rawUrl = String(req.body?.url || '').trim();
+    const urlCheck = isSafeUrl(rawUrl);
+    if (!urlCheck.safe || !urlCheck.parsedUrl) {
+      return res.status(400).json({ success: false, error: urlCheck.reason || 'لینک نامعتبر است.' });
+    }
+
+    const cleanUrl = urlCheck.parsedUrl.toString();
+    const platform = detectPlatformFromUrl(cleanUrl);
+    const sourceDomain = urlCheck.parsedUrl.hostname.replace(/^www\./, '');
+
+    let embedUrl = cleanUrl;
+    let initialThumbnail = String(req.body?.thumbnail || '').trim();
+    if (platform === 'youtube') {
+      const ytMatch = cleanUrl.match(/(?:v=|youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{11})/i);
+      if (ytMatch?.[1]) {
+        embedUrl = `https://www.youtube.com/embed/${ytMatch[1]}`;
+        if (!initialThumbnail) {
+          initialThumbnail = `https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+        }
+      }
+    }
+
+    const rawTitle = String(req.body?.title || '').trim();
+    const rawDesc = String(req.body?.description || '').trim();
+    const fallbackTitle =
+      platform === 'youtube'
+        ? 'ویدیوی یوتیوب'
+        : platform === 'aparat'
+        ? 'ویدیوی آپارات'
+        : platform === 'instagram'
+        ? ''
+        : platform === 'telegram'
+        ? 'پست تلگرام'
+        : 'مقاله وب';
+
+    const contentId = `ext-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const prevDeletedNotice = findDeletedSourceMatch(db, cleanUrl);
+    const defaultAvatar =
+      profile.photoURL ||
+      'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" rx="100" fill="%231e293b"/><circle cx="100" cy="75" r="38" fill="%233b82f6"/><path d="M 35 175 C 35 130, 165 130, 165 175 Z" fill="%233b82f6"/></svg>';
+
+    const newItem: any = {
+      id: contentId,
+      title: platform === 'instagram' ? rawTitle : (rawTitle || fallbackTitle),
+      description: rawDesc,
+      url: cleanUrl,
+      platform,
+      embedUrl,
+      thumbnail:
+        initialThumbnail ||
+        'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450" viewBox="0 0 800 450"><rect width="800" height="450" fill="%230f172a"/><text x="400" y="235" font-family="Tahoma,sans-serif" font-size="22" fill="%23f8fafc" text-anchor="middle">GeekClub Media</text></svg>',
+      author: {
+        name: profile.displayName,
+        avatar: defaultAvatar,
+        handle: `@${profile.username || profile.email.split('@')[0] || 'geek'}`,
+        isVerified: Boolean(profile.isAdmin)
+      },
+      category: 'tech',
+      tags: ['افزونه_کروم', 'گیک_کلاب'],
+      publishedAt: 'لحظاتی پیش',
+      readingOrWatchTime: platform === 'article' ? '۵ دقیقه' : 'ویدیو',
+      likesCount: 1,
+      dislikesCount: 0,
+      commentsCount: 0,
+      approvalStatus: 'approved',
+      authorUid: profile.uid,
+      sharedBy: {
+        name: profile.displayName,
+        username: profile.username || profile.email.split('@')[0],
+        avatar: defaultAvatar,
+        uid: profile.uid
+      },
+      articleContent: rawDesc,
+      sourceDomain,
+      needsEnrichment: true,
+      videoUrl: '',
+      mediaType: 'image',
+      images: [],
+      slides: [],
+      apifyFetched: false,
+      hasCustomTitle: Boolean(rawTitle),
+      hasCustomDescription: Boolean(rawDesc),
+      ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {})
+    };
+
+    db.contents.unshift(newItem);
+    saveDatabase(db);
+
+    setImmediate(async () => {
+      try {
+        await enrichDatabaseContent(newItem.id, newItem.url);
+      } catch (err: any) {
+        console.warn(`[Extension Enrich] Failed for ${newItem.id}:`, err?.message);
+      }
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: newItem,
+      previouslyDeleted: Boolean(prevDeletedNotice),
+      ...(prevDeletedNotice ? { reminderMessage: prevDeletedNotice.message } : {})
+    });
+  } catch (err: any) {
+    console.error('[Extension Submit Error]:', err?.message);
+    return res.status(500).json({ success: false, error: 'خطای داخلی سرور هنگام ثبت لینک.' });
+  }
+});
+
+app.get('/api/extension/download', (req: Request, res: Response) => {
+  try {
+    const extDir = path.resolve(__dirname, 'chrome-extension');
+    if (!fs.existsSync(extDir)) {
+      return res.status(404).json({ success: false, error: 'پوشه افزونه کروم یافت نشد.' });
+    }
+
+    const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+    const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
+    const liveOrigin = fwdHost ? `${fwdProto}://${fwdHost}` : 'https://geekclub.ir';
+
+    const entries: Array<{ name: string; data: Buffer }> = [];
+    const walkDir = (dir: string, relBase: string) => {
+      const items = fs.readdirSync(dir, { withFileTypes: true });
+      for (const item of items) {
+        const full = path.join(dir, item.name);
+        const rel = relBase ? `${relBase}/${item.name}` : item.name;
+        if (item.isDirectory()) {
+          walkDir(full, rel);
+        } else if (item.isFile()) {
+          let buf = fs.readFileSync(full);
+          if (rel === 'config.js') {
+            const customConfig = `// Default server configuration (auto-configured for this GeekClub instance)\nconst GEEKCLUB_DEFAULT_CONFIG = {\n  serverUrl: ${JSON.stringify(liveOrigin)}\n};\n`;
+            buf = Buffer.from(customConfig, 'utf-8');
+          }
+          entries.push({ name: `geekclub-chrome-extension/${rel}`, data: buf });
+        }
+      }
+    };
+
+    walkDir(extDir, '');
+    const zipBuffer = buildZipBuffer(entries);
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="geekclub-chrome-extension.zip"');
+    res.setHeader('Content-Length', String(zipBuffer.length));
+    return res.status(200).send(zipBuffer);
+  } catch (err: any) {
+    console.error('[Extension ZIP Download Error]:', err?.message);
+    return res.status(500).json({ success: false, error: 'خطا در ساخت فایل ZIP افزونه.' });
+  }
+});
 
 // --- Development & Production Middleware ---
 async function startServer() {

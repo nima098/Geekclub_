@@ -4,7 +4,8 @@ import {
   MessageSquarePlus,
   Sun,
   Moon,
-  User
+  User,
+  Puzzle
 } from 'lucide-react';
 import { UserProfile } from '../../types/content';
 import { PWAInstallButton } from '../common/PWAInstallButton';
@@ -19,6 +20,7 @@ interface NavbarProps {
   onOpenFeedbackModal: () => void;
   onOpenAdminModal: () => void;
   onOpenRSSModal?: () => void;
+  onOpenExtensionModal?: () => void;
   onLogout: () => void;
   savedCount: number;
   unreadInboxCount: number;
@@ -38,6 +40,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenProfileModal,
   onOpenFeedbackModal,
   onOpenAdminModal,
+  onOpenExtensionModal,
   onLogout,
   savedCount,
   unreadInboxCount,
@@ -127,6 +130,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               <Moon className="w-4 h-4 text-slate-300 transition-transform duration-300 group-hover:-rotate-12" />
             )}
           </button>
+
+          {/* Chrome Extension ZIP Download & Sync Button */}
+          {onOpenExtensionModal && (
+            <button
+              onClick={onOpenExtensionModal}
+              className="gc-navbar-action-btn p-2 sm:px-3 sm:py-2 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-sky-300 border border-slate-700/60 font-medium text-xs flex items-center gap-1.5 transition cursor-pointer shrink-0"
+              title="دانلود افزونه گوگل کروم گیک کلاب"
+            >
+              <Puzzle className="w-4 h-4 text-[#0077d9]" />
+              <span className="hidden xl:inline whitespace-nowrap">افزونه کروم</span>
+            </button>
+          )}
 
           {/* Feedback & Suggestions Button */}
           {user && (
@@ -227,6 +242,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
                     {/* 8. PWA Install Button inside menu */}
                     <PWAInstallButton />
+
+                    {/* 9. Chrome Extension Download & Sync */}
+                    {onOpenExtensionModal && (
+                      <button
+                        onClick={() => {
+                          setShowProfileMenu(false);
+                          onOpenExtensionModal();
+                        }}
+                        className="gc-user-menu-item gc-user-menu-item-secondary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
+                      >
+                        <span>افزونه گوگل کروم (دانلود ZIP)</span>
+                        <Puzzle className="w-3.5 h-3.5 text-[#0077d9]" />
+                      </button>
+                    )}
 
                     {/* 10. Admin Panel (Admin Only) */}
                     {Boolean(user.isAdmin || user.email?.toLowerCase() === '3dsaz1990@gmail.com') && (

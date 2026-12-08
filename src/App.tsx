@@ -18,6 +18,7 @@ import {
   AdminPanelModal, 
   AdminPortalLoginModal, 
   RSSModal, 
+  ChromeExtensionModal,
   Toast, 
   ToastMessage 
 } from './components';
@@ -429,6 +430,7 @@ export default function App() {
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [isAdminPortalModalOpen, setIsAdminPortalModalOpen] = useState(false);
   const [isRSSModalOpen, setIsRSSModalOpen] = useState(false);
+  const [isExtensionModalOpen, setIsExtensionModalOpen] = useState(false);
   const [singlePostId, setSinglePostId] = useState<string | null>(null);
 
   // Check URL query parameters (?p=id, ?post=id, ?id=id, ?admin=true), path (/category/post-123) and hash (#admin, #id)
@@ -1260,6 +1262,30 @@ export default function App() {
       return [resolvedUser, ...prev];
     });
 
+    try {
+      const extToken = localStorage.getItem('geekclub_extension_token');
+      if (extToken && resolvedUser.email) {
+        window.postMessage(
+          {
+            type: 'GEEKCLUB_EXTENSION_AUTH_READY',
+            payload: {
+              extensionToken: extToken,
+              serverUrl: window.location.origin,
+              user: {
+                uid: resolvedUser.uid,
+                email: resolvedUser.email,
+                displayName: resolvedUser.displayName,
+                username: resolvedUser.username || '',
+                photoURL: resolvedUser.photoURL || '',
+                isAdmin: Boolean(resolvedUser.isAdmin)
+              }
+            }
+          },
+          window.location.origin
+        );
+      }
+    } catch {}
+
     if (isSuperAdmin) {
       addToast('success', '👑 خوش آمدید مدیریت ارشد! پنل مدیریت با تمام اختیارات برای شما فعال گردید.');
     } else {
@@ -1269,6 +1295,9 @@ export default function App() {
 
   const handleLogout = () => {
     logoutGoogle().catch(() => {});
+    try {
+      localStorage.removeItem('geekclub_extension_token');
+    } catch {}
     setUser(null);
     addToast('info', 'از حساب کاربری خود خارج شدید.');
   };
@@ -1344,6 +1373,106 @@ export default function App() {
       setIsUsernameModalOpen(true);
     }
   };
+
+  // --- Chrome Extension Google Auth Bridge ---
+  const syncExtensionWithGoogle = async (): Promise<boolean> => {
+    try {
+      const storedToken = localStorage.getItem('geekclub_extension_token') || '';
+      if (user && storedToken) {
+        const res = await fetch('/api/extension/auth/match', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ extensionToken: storedToken })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success && data.extensionToken && data.user) {
+          localStorage.setItem('geekclub_extension_token', String(data.extensionToken));
+          window.postMessage(
+            {
+              type: 'GEEKCLUB_EXTENSION_AUTH_READY',
+              payload: {
+                extensionToken: String(data.extensionToken),
+                serverUrl: window.location.origin,
+                user: data.user
+              }
+            },
+            window.location.origin
+          );
+          addToast('success', 'اکانت گوگل شما با افزونه کروم گیک کلاب همگام شد.');
+          return true;
+        }
+      }
+      await handleDirectGoogleLogin();
+      return Boolean(localStorage.getItem('geekclub_extension_token'));
+    } catch {
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleExtensionRequest = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type !== 'GEEKCLUB_REQUEST_EXTENSION_SYNC') return;
+      const storedToken = localStorage.getItem('geekclub_extension_token') || '';
+      if (user && user.email && storedToken) {
+        window.postMessage(
+          {
+            type: 'GEEKCLUB_EXTENSION_AUTH_READY',
+            payload: {
+              extensionToken: storedToken,
+              serverUrl: window.location.origin,
+              user: {
+                uid: user.uid,
+                email: user.email,
+                displayName: user.displayName,
+                username: user.username || '',
+                photoURL: user.photoURL || '',
+                isAdmin: Boolean(user.isAdmin)
+              }
+            }
+          },
+          window.location.origin
+        );
+      }
+    };
+
+    window.addEventListener('message', handleExtensionRequest);
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('extension_auth') === '1') {
+      const storedToken = localStorage.getItem('geekclub_extension_token') || '';
+      if (user && user.email && storedToken) {
+        window.postMessage(
+          {
+            type: 'GEEKCLUB_EXTENSION_AUTH_READY',
+            payload: {
+              extensionToken: storedToken,
+              serverUrl: window.location.origin,
+              user: {
+                uid: user.uid,
+                email: user.email,
+                displayName: user.displayName,
+                username: user.username || '',
+                photoURL: user.photoURL || '',
+                isAdmin: Boolean(user.isAdmin)
+              }
+            }
+          },
+          window.location.origin
+        );
+        addToast('success', 'اکانت گوگل شما با افزونه کروم همگام‌سازی شد.');
+      } else {
+        setIsExtensionModalOpen(true);
+      }
+      params.delete('extension_auth');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
+    }
+
+    return () => window.removeEventListener('message', handleExtensionRequest);
+  }, [user]);
 
   // --- Profile, Inbox & Guestbook Handlers ---
   const handleUpdateUser = (updatedUser: UserProfile) => {
@@ -1871,6 +2000,7 @@ export default function App() {
         }}
         onOpenFeedbackModal={() => setIsFeedbackModalOpen(true)}
         onOpenRSSModal={isAdmin ? () => setIsRSSModalOpen(true) : undefined}
+        onOpenExtensionModal={() => setIsExtensionModalOpen(true)}
         onOpenAdminModal={() => {
           if (isAdmin) {
             setIsAdminModalOpen(true);
@@ -2312,6 +2442,15 @@ export default function App() {
       <RSSModal
         isOpen={isRSSModalOpen}
         onClose={() => setIsRSSModalOpen(false)}
+      />
+
+      {/* Chrome Extension ZIP Download & Sync Modal */}
+      <ChromeExtensionModal
+        isOpen={isExtensionModalOpen}
+        onClose={() => setIsExtensionModalOpen(false)}
+        user={user}
+        onStartGoogleLogin={handleDirectGoogleLogin}
+        onSyncExtension={syncExtensionWithGoogle}
       />
 
       {/* Toast Notifications */}

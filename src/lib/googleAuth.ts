@@ -51,6 +51,7 @@ export async function loginWithDirectGoogleOAuth(clientId?: string): Promise<{
   displayName: string;
   email: string;
   photoURL: string;
+  extensionToken?: string;
 }> {
   await loadGoogleGsiScript();
 
@@ -76,7 +77,15 @@ export async function loginWithDirectGoogleOAuth(clientId?: string): Promise<{
                 if (verifyRes.ok) {
                   const verifiedData = await verifyRes.json();
                   if (verifiedData.success && verifiedData.user) {
-                    resolve(verifiedData.user);
+                    if (verifiedData.extensionToken) {
+                      try {
+                        localStorage.setItem('geekclub_extension_token', String(verifiedData.extensionToken));
+                      } catch {}
+                    }
+                    resolve({
+                      ...verifiedData.user,
+                      ...(verifiedData.extensionToken ? { extensionToken: String(verifiedData.extensionToken) } : {})
+                    });
                     return;
                   }
                 }
