@@ -1010,7 +1010,18 @@ export default function App() {
       (async () => {
         try {
           // Ensure the initial content record is persisted on the server before calling /enrich to avoid race conditions
-          await api.addContent(newItem);
+          const savedItem = await api.addContent(newItem);
+          if (savedItem?.previouslyDeletedNotice) {
+            newItem.previouslyDeletedNotice = savedItem.previouslyDeletedNotice;
+            setContents((prev) =>
+              prev.map((c) =>
+                c.id === newItem.id
+                  ? { ...c, previouslyDeletedNotice: savedItem.previouslyDeletedNotice }
+                  : c
+              )
+            );
+            addToast('info', savedItem.previouslyDeletedNotice.message);
+          }
 
           let enriched: any = null;
 
@@ -1197,7 +1208,18 @@ export default function App() {
         }
       })();
     } else {
-      void api.addContent(newItem);
+      void api.addContent(newItem).then((savedItem) => {
+        if (savedItem?.previouslyDeletedNotice) {
+          setContents((prev) =>
+            prev.map((c) =>
+              c.id === newItem.id
+                ? { ...c, previouslyDeletedNotice: savedItem.previouslyDeletedNotice }
+                : c
+            )
+          );
+          addToast('info', savedItem.previouslyDeletedNotice.message);
+        }
+      });
     }
 
     if (isAutoApproved) {

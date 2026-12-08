@@ -613,7 +613,7 @@ $QUEUE_STALE_SEC    = 75;  // Stale waiter ticket cleanup threshold
 
 // 1. CORS Headers
 header("Access-Control-Allow-Origin: *");
-header("Access-Control-Allow-Methods: GET, POST, OPTIONS");
+header("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS");
 header("Access-Control-Allow-Headers: Content-Type, Authorization, X-Requested-With, X-Api-Token");
 header("Access-Control-Expose-Headers: Retry-After");
 header("Content-Type: application/json; charset=UTF-8");
@@ -645,6 +645,15 @@ foreach ($headers as $k => $v) {
     $lowerHeaders[strtolower($k)] = $v;
 }
 
+$rawRequestBody = @file_get_contents('php://input');
+$jsonBody = null;
+if (is_string($rawRequestBody) && trim($rawRequestBody) !== '') {
+    $decodedBody = @json_decode($rawRequestBody, true);
+    if (is_array($decodedBody)) {
+        $jsonBody = $decodedBody;
+    }
+}
+
 $providedToken = '';
 if (!empty($lowerHeaders['authorization'])) {
     $providedToken = trim(str_ireplace('Bearer ', '', $lowerHeaders['authorization']));
@@ -656,6 +665,8 @@ if (!empty($lowerHeaders['authorization'])) {
     $providedToken = trim($_SERVER['HTTP_X_API_TOKEN']);
 } elseif (!empty($_POST['api_token'])) {
     $providedToken = trim($_POST['api_token']);
+} elseif (is_array($jsonBody) && !empty($jsonBody['api_token'])) {
+    $providedToken = trim((string)$jsonBody['api_token']);
 }
 
 $matchedSiteKey = null;
@@ -839,6 +850,197 @@ function gc_try_acquire_slot($queueDir, $maxSlots, $siteKey, $siteLabel) {
 
 $queueDir = gc_get_queue_dir();
 gc_cleanup_stale_waiters($queueDir, $QUEUE_STALE_SEC);
+
+// 2.5 Authenticated Safe Media Deletion Endpoint (POST/DELETE action=delete)
+$requestedAction = $_GET['action'] ?? $_POST['action'] ?? (is_array($jsonBody) ? ($jsonBody['action'] ?? '') : '');
+if ($_SERVER['REQUEST_METHOD'] === 'DELETE' || $requestedAction === 'delete') {
+    $candidateUrls = [];
+    if (is_array($jsonBody)) {
+        if (!empty($jsonBody['urls']) && is_array($jsonBody['urls'])) {
+            foreach ($jsonBody['urls'] as $u) {
+                if (is_string($u) && trim($u) !== '') $candidateUrls[] = trim($u);
+            }
+        }
+        if (!empty($jsonBody['url']) && is_string($jsonBody['url'])) {
+            $candidateUrls[] = trim($jsonBody['url']);
+        }
+    }
+    if (!empty($_POST['urls']) && is_array($_POST['urls'])) {
+        foreach ($_POST['urls'] as $u) {
+            if (is_string($u) && trim($u) !== '') $candidateUrls[] = trim($u);
+        }
+    }
+    if (!empty($_POST['url']) && is_string($_POST['url'])) {
+        $candidateUrls[] = trim($_POST['url']);
+    }
+    if (!empty($_GET['url']) && is_string($_GET['url'])) {
+        $candidateUrls[] = trim($_GET['url']);
+    }
+
+    $candidateUrls = array_values(array_unique($candidateUrls));
+    if (count($candidateUrls) === 0) {
+        http_response_code(400);
+        echo json_encode([
+            "status" => false,
+            "action" => "delete",
+            "message" => "هیچ آدرس فایلی برای حذف ارسال نشده است"
+        ]);
+        exit;
+    }
+    if (count($candidateUrls) > 100) {
+        $candidateUrls = array_slice($candidateUrls, 0, 100);
+    }
+
+    $allowedDeleteExts = ['webp', 'jpg', 'jpeg', 'png', 'gif', 'mp4', 'webm', 'mov'];
+    $otherSiteSubdirs = [];
+    foreach ($SITE_TOKENS as $sKey => $sCfg) {
+        $sub = trim((string)($sCfg['baseSubdir'] ?? ''), '/');
+        if ($sKey !== $matchedSiteKey && $sub !== '') {
+            $otherSiteSubdirs[] = $sub;
+        }
+    }
+
+    $rootDirReal = realpath(__DIR__);
+    $siteRootRaw = ($matchedBaseSubdir !== '') ? (__DIR__ . '/' . $matchedBaseSubdir) : __DIR__;
+    $siteRootReal = realpath($siteRootRaw);
+    $scriptPath = $_SERVER['SCRIPT_NAME'] ?? '/upload.php';
+    $scriptDir = trim(str_replace(DIRECTORY_SEPARATOR, '/', dirname($scriptPath)), '/');
+    $currentHost = strtolower((string)($_SERVER['HTTP_HOST'] ?? 'upc.geekclub.ir'));
+    $currentHost = preg_replace('/:\\d+$/', '', $currentHost);
+
+    $deleted = [];
+    $notFound = [];
+    $errors = [];
+
+    foreach ($candidateUrls as $rawTarget) {
+        if (strpos($rawTarget, "\\0") !== false) {
+            $errors[] = ["url" => $rawTarget, "reason" => "invalid_path"];
+            continue;
+        }
+
+        $relPath = $rawTarget;
+        if (preg_match('#^https?://#i', $rawTarget)) {
+            $parsed = @parse_url($rawTarget);
+            if (!is_array($parsed) || empty($parsed['path'])) {
+                $errors[] = ["url" => $rawTarget, "reason" => "invalid_url"];
+                continue;
+            }
+            $urlHost = strtolower((string)($parsed['host'] ?? ''));
+            if ($urlHost !== '' && $urlHost !== $currentHost && $urlHost !== 'upc.geekclub.ir') {
+                $errors[] = ["url" => $rawTarget, "reason" => "host_mismatch"];
+                continue;
+            }
+            $relPath = (string)$parsed['path'];
+        }
+
+        $relPath = rawurldecode($relPath);
+        $relPath = str_replace('\\\\', '/', $relPath);
+        $relPath = ltrim($relPath, '/');
+        if ($scriptDir !== '' && strpos($relPath, $scriptDir . '/') === 0) {
+            $relPath = substr($relPath, strlen($scriptDir) + 1);
+        }
+        $relPath = ltrim($relPath, '/');
+
+        if ($relPath === '' || strpos($relPath, '..') !== false) {
+            $errors[] = ["url" => $rawTarget, "reason" => "path_traversal_blocked"];
+            continue;
+        }
+
+        $segments = array_values(array_filter(explode('/', $relPath), function ($s) {
+            return $s !== '';
+        }));
+        $hasUnsafeSegment = false;
+        foreach ($segments as $seg) {
+            if ($seg === '.' || $seg === '..' || strpos($seg, '.') === 0) {
+                $hasUnsafeSegment = true;
+                break;
+            }
+        }
+        if ($hasUnsafeSegment || count($segments) < 2) {
+            $errors[] = ["url" => $rawTarget, "reason" => "unsafe_segment"];
+            continue;
+        }
+
+        if ($matchedBaseSubdir !== '') {
+            if (strpos($relPath, $matchedBaseSubdir . '/') !== 0) {
+                $errors[] = ["url" => $rawTarget, "reason" => "site_scope_mismatch"];
+                continue;
+            }
+        } else {
+            $crossSiteBlocked = false;
+            foreach ($otherSiteSubdirs as $otherSub) {
+                if (strpos($relPath, $otherSub . '/') === 0) {
+                    $crossSiteBlocked = true;
+                    break;
+                }
+            }
+            if ($crossSiteBlocked) {
+                $errors[] = ["url" => $rawTarget, "reason" => "site_scope_mismatch"];
+                continue;
+            }
+        }
+
+        $ext = strtolower(pathinfo($relPath, PATHINFO_EXTENSION));
+        if (!in_array($ext, $allowedDeleteExts, true)) {
+            $errors[] = ["url" => $rawTarget, "reason" => "disallowed_extension"];
+            continue;
+        }
+
+        if ($rootDirReal === false || $siteRootReal === false) {
+            $notFound[] = $rawTarget;
+            continue;
+        }
+
+        $candidateFile = $rootDirReal . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relPath);
+        if (!file_exists($candidateFile)) {
+            $notFound[] = $rawTarget;
+            continue;
+        }
+        if (is_link($candidateFile) || !is_file($candidateFile)) {
+            $errors[] = ["url" => $rawTarget, "reason" => "not_regular_file"];
+            continue;
+        }
+
+        $realFile = realpath($candidateFile);
+        $normalizedRoot = rtrim($siteRootReal, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if ($realFile === false || strpos($realFile, $normalizedRoot) !== 0) {
+            $errors[] = ["url" => $rawTarget, "reason" => "realpath_outside_root"];
+            continue;
+        }
+
+        if (@unlink($realFile)) {
+            $deleted[] = $rawTarget;
+            // Prune empty subdirectories up to siteRootReal
+            $parentDir = dirname($realFile);
+            while ($parentDir && $parentDir !== $siteRootReal && strpos($parentDir, $normalizedRoot) === 0) {
+                $entries = @scandir($parentDir);
+                if (is_array($entries) && count($entries) <= 2) {
+                    @rmdir($parentDir);
+                    $parentDir = dirname($parentDir);
+                } else {
+                    break;
+                }
+            }
+        } else {
+            $errors[] = ["url" => $rawTarget, "reason" => "unlink_failed"];
+        }
+    }
+
+    http_response_code(200);
+    echo json_encode([
+        "status" => true,
+        "action" => "delete",
+        "site" => $matchedSiteKey,
+        "deleted" => $deleted,
+        "notFound" => $notFound,
+        "errors" => $errors,
+        "deletedCount" => count($deleted),
+        "notFoundCount" => count($notFound),
+        "errorCount" => count($errors),
+        "timestamp" => date('Y-m-d H:i:s')
+    ]);
+    exit;
+}
 
 // Ping / Health Check / Queue Status Telemetry Endpoint
 if ($_SERVER['REQUEST_METHOD'] === 'GET' || isset($_GET['ping']) || isset($_POST['ping']) || isset($_GET['queue_status'])) {

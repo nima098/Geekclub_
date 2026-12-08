@@ -1,5 +1,5 @@
 import { auth } from '../lib/firebase';
-import { ContentItem, CommentItem, Platform, Category, SortOption, FailedDownloadReport } from '../types/content';
+import { ContentItem, CommentItem, Platform, Category, SortOption, FailedDownloadReport, AutoFeedSource, AutoFeedSourceType, AutoFeedQueueStatus } from '../types/content';
 import { FALLBACK_IMAGES, getAuthorAvatar } from '../utils/imageHelper';
 import { INITIAL_CONTENT, INITIAL_COMMENTS } from '../data/initialData';
 
@@ -286,11 +286,18 @@ export const api = {
 
     // Primary: Express REST API endpoint
     try {
-      await fetch('/api/contents', {
+      const res = await fetch('/api/contents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newItem)
       });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        const notice = json?.data?.previouslyDeletedNotice || json?.previouslyDeletedNotice;
+        if (notice) {
+          newItem.previouslyDeletedNotice = notice;
+        }
+      }
     } catch {}
 
     return newItem;
@@ -972,6 +979,7 @@ export const api = {
     success: boolean;
     addedCount?: number;
     skippedCount?: number;
+    previouslyDeletedCount?: number;
     data?: ContentItem[];
     message?: string;
   }> {
@@ -1073,6 +1081,136 @@ export const api = {
       return await safeReadJsonResponse(res, 'خطا در پاکسازی گزارش‌ها');
     } catch (err: any) {
       return { success: false, message: err?.message || 'خطا در پاکسازی گزارش‌ها' };
+    }
+  },
+
+  // 39. Auto-Feed Reader APIs (24h Sequential Queue + Pending Approval Import)
+  async getAutoFeedSources(): Promise<{
+    success: boolean;
+    sources: AutoFeedSource[];
+    queueStatus: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/auto-feeds?_t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: await getAdminHeaders()
+      });
+      const json = await safeReadJsonResponse(res, 'خطا در دریافت لیست منابع فیدخوان خودکار');
+      if (res.ok && json?.success) {
+        return {
+          success: true,
+          sources: Array.isArray(json.sources) ? json.sources : [],
+          queueStatus: json.queueStatus || {
+            isRunning: false,
+            activeSourceId: null,
+            queuedSourceIds: [],
+            intervalHours: 24
+          }
+        };
+      }
+      return {
+        success: false,
+        sources: [],
+        queueStatus: { isRunning: false, activeSourceId: null, queuedSourceIds: [], intervalHours: 24 },
+        message: json?.message
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        sources: [],
+        queueStatus: { isRunning: false, activeSourceId: null, queuedSourceIds: [], intervalHours: 24 },
+        message: err?.message
+      };
+    }
+  },
+
+  async addAutoFeedSource(params: {
+    url: string;
+    sourceType?: AutoFeedSourceType;
+  }): Promise<{
+    success: boolean;
+    source?: AutoFeedSource;
+    baselineCount?: number;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/auto-feeds', {
+        method: 'POST',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify(params)
+      });
+      return await safeReadJsonResponse(res, 'خطا در ثبت منبع فیدخوان خودکار');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در ثبت منبع فیدخوان خودکار' };
+    }
+  },
+
+  async toggleAutoFeedSource(id: string, enabled: boolean): Promise<{
+    success: boolean;
+    source?: AutoFeedSource;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/auto-feeds/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: await getAdminHeaders(),
+        body: JSON.stringify({ enabled })
+      });
+      return await safeReadJsonResponse(res, 'خطا در تغییر وضعیت منبع');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در تغییر وضعیت منبع' };
+    }
+  },
+
+  async deleteAutoFeedSource(id: string): Promise<{
+    success: boolean;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/auto-feeds/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در حذف منبع فیدخوان');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در حذف منبع فیدخوان' };
+    }
+  },
+
+  async checkAutoFeedSourceNow(id: string): Promise<{
+    success: boolean;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch(`/api/admin/auto-feeds/${encodeURIComponent(id)}/check`, {
+        method: 'POST',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در افزودن منبع به صف بررسی');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در افزودن منبع به صف بررسی' };
+    }
+  },
+
+  async runAllAutoFeedSources(): Promise<{
+    success: boolean;
+    enqueuedCount?: number;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    try {
+      const res = await fetch('/api/admin/auto-feeds/run-all', {
+        method: 'POST',
+        headers: await getAdminHeaders()
+      });
+      return await safeReadJsonResponse(res, 'خطا در شروع اجرای صف نوبتی');
+    } catch (err: any) {
+      return { success: false, message: err?.message || 'خطا در شروع اجرای صف نوبتی' };
     }
   }
 };

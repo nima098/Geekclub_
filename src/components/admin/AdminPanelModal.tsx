@@ -110,6 +110,8 @@ import { InstagramPipelineDebugger } from './InstagramPipelineDebugger';
 import { ImageCDNUpload } from '../common/ImageCDNUpload';
 import { AdminTypographyTab } from './AdminTypographyTab';
 
+const LazyAutoFeedSection = React.lazy(() => import('./AutoFeedSection'));
+
 interface AdminPanelModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -771,8 +773,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [isSavingAdminEdit, setIsSavingAdminEdit] = useState(false);
   const [adminEditError, setAdminEditError] = useState<string | null>(null);
 
-  // Admin Batch Source Importer State (10 items/page + Bulk Mixed URLs)
-  const [batchImportMode, setBatchImportMode] = useState<'source' | 'bulk_urls'>('source');
+  // Admin Batch Source Importer State (10 items/page + Bulk Mixed URLs + Auto-Feed Reader)
+  const [batchImportMode, setBatchImportMode] = useState<'source' | 'bulk_urls' | 'auto_feed'>('source');
   const [batchSourceUrl, setBatchSourceUrl] = useState('');
   const [batchSourceType, setBatchSourceType] = useState<'auto' | 'website' | 'instagram' | 'youtube' | 'aparat' | 'telegram'>('auto');
   const [bulkUrlsText, setBulkUrlsText] = useState('');
@@ -791,6 +793,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [isImportingBatch, setIsImportingBatch] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const [batchSuccessMsg, setBatchSuccessMsg] = useState<string | null>(null);
+  const [batchPreviouslyDeletedCount, setBatchPreviouslyDeletedCount] = useState<number>(0);
   const [batchOwnerUid, setBatchOwnerUid] = useState<string>('');
   const [batchCategoryOverride, setBatchCategoryOverride] = useState<Category | 'auto'>('auto');
   const [expandedBatchCaptions, setExpandedBatchCaptions] = useState<Set<string>>(new Set());
@@ -1107,6 +1110,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setIsImportingBatch(true);
     setBatchError(null);
     setBatchSuccessMsg(null);
+    setBatchPreviouslyDeletedCount(0);
     try {
       const res = await api.batchImportContents({
         items: selectedItems,
@@ -1134,6 +1138,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
         prev.map((it) => (importedUrlSet.has(it.url) ? { ...it, alreadyExists: true } : it))
       );
       setBatchSelectedUrls(new Set());
+      setBatchPreviouslyDeletedCount(Number(res.previouslyDeletedCount || 0));
       setBatchSuccessMsg(
         res.message ||
           `تعداد ${res.addedCount ?? addedItems.length} محتوا با موفقیت به سایت اضافه شد.`
@@ -3000,6 +3005,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               <span>دسته‌بندی: <strong className="gc-admin-badge-accent px-1.5 py-0.5 rounded">{item.category}</strong></span>
                               <span>{item.publishedAt}</span>
                             </div>
+                            {item.previouslyDeletedNotice && (
+                              <div className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5 pt-0.5">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {item.previouslyDeletedNotice.message}
+                                  {item.previouslyDeletedNotice.deletedAt && !Number.isNaN(Date.parse(item.previouslyDeletedNotice.deletedAt))
+                                    ? ` (${new Date(item.previouslyDeletedNotice.deletedAt).toLocaleDateString('fa-IR')})`
+                                    : ''}
+                                </span>
+                              </div>
+                            )}
                           </div>
                         </div>
 
@@ -3102,12 +3118,14 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         <p className="text-xs gc-admin-muted mt-0.5">
                           {batchImportMode === 'source'
                             ? 'وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.'
-                            : 'چند لینک از منابع و پلتفرم‌های مختلف (یوتیوب، اینستاگرام، آپارات، تلگرام، وب‌سایت) را همزمان وارد کنید و به‌صورت گروهی به سایت اضافه نمایید.'}
+                            : batchImportMode === 'bulk_urls'
+                              ? 'چند لینک از منابع و پلتفرم‌های مختلف (یوتیوب، اینستاگرام، آپارات، تلگرام، وب‌سایت) را همزمان وارد کنید و به‌صورت گروهی به سایت اضافه نمایید.'
+                              : 'منابع دلخواه از هر پلتفرمی را ثبت کنید تا هر ۲۴ ساعت به‌صورت نوبتی بررسی شوند و پست‌های جدید آینده با وضعیت تاییدنشده (در انتظار بررسی مدیر) و رسانه کامل CDN ثبت گردند.'}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
                       <button
                         type="button"
                         id="btn-batch-mode-source"
@@ -3121,7 +3139,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             setBatchSuccessMsg(null);
                           }
                         }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                        className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
                           batchImportMode === 'source' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
                         }`}
                       >
@@ -3140,12 +3158,30 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             setBatchSuccessMsg(null);
                           }
                         }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 ${
+                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
                           batchImportMode === 'bulk_urls' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
                         }`}
                       >
                         <Link2 className="w-3.5 h-3.5" />
                         <span>درون‌ریزی چند لینک (Bulk)</span>
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-batch-mode-auto-feed"
+                        disabled={isFetchingBatch || isImportingBatch}
+                        onClick={() => {
+                          if (batchImportMode !== 'auto_feed') {
+                            setBatchImportMode('auto_feed');
+                            setBatchError(null);
+                            setBatchSuccessMsg(null);
+                          }
+                        }}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
+                          batchImportMode === 'auto_feed' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                        }`}
+                      >
+                        <Rss className="w-3.5 h-3.5" />
+                        <span>فیدخوان خودکار</span>
                       </button>
                     </div>
                   </div>
@@ -3200,7 +3236,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </button>
                       </div>
                     </div>
-                  ) : (
+                  ) : batchImportMode === 'bulk_urls' ? (
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <label className="block text-[11px] font-bold gc-admin-muted">
@@ -3289,25 +3325,57 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </button>
                       </div>
                     </div>
+                  ) : (
+                    <p className="text-[11px] gc-admin-muted">
+                      مدیریت منابع پایش ۲۴ ساعته در کادر فیدخوان خودکار در پایین فعال است.
+                    </p>
                   )}
 
-                  {batchError && (
+                  {batchImportMode !== 'auto_feed' && batchError && (
                     <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
                       <span>{batchError}</span>
                     </div>
                   )}
 
-                  {batchSuccessMsg && (
+                  {batchImportMode !== 'auto_feed' && batchSuccessMsg && (
                     <div className="gc-admin-notice-accent p-3 rounded-xl text-xs font-bold flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
                       <span>{batchSuccessMsg}</span>
                     </div>
                   )}
+
+                  {batchImportMode !== 'auto_feed' && batchPreviouslyDeletedCount > 0 && (
+                    <div className="p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        یادآوری: {batchPreviouslyDeletedCount} مورد از پست‌های واردشده قبلاً در سایت وجود داشته و حذف شده بود.
+                      </span>
+                    </div>
+                  )}
                 </div>
 
+                {batchImportMode === 'auto_feed' && (
+                  <React.Suspense
+                    fallback={
+                      <div className="gc-admin-card p-5 rounded-2xl text-xs gc-admin-muted">
+                        در حال بارگذاری بخش فیدخوان خودکار...
+                      </div>
+                    }
+                  >
+                    <LazyAutoFeedSection
+                      pendingCount={pendingCount}
+                      onOpenPendingQueue={() => {
+                        setActiveTab('contents');
+                        setContentFilter('pending');
+                      }}
+                      onRefreshContents={fetchPanelContents}
+                    />
+                  </React.Suspense>
+                )}
+
                 {/* Batch Results Toolbar & List */}
-                {batchItems.length > 0 && (
+                {batchImportMode !== 'auto_feed' && batchItems.length > 0 && (
                   <div className="gc-admin-card p-5 rounded-2xl space-y-4">
                     {/* Meta & Target Owner / Category Toolbar */}
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b gc-admin-divider">

@@ -8,7 +8,13 @@ import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import dns from 'dns';
 import net from 'net';
+import os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import { createRequire } from 'module';
 import { Composio } from 'composio-core';
+
+const execFileAsync = promisify(execFile);
 
 if (!process.env.COMPOSIO_LOGGING_LEVEL) {
   process.env.COMPOSIO_LOGGING_LEVEL = 'silent';
@@ -391,13 +397,52 @@ export interface FailedDownloadEntry {
   lastTriedAt: string;
 }
 
+interface AutoFeedSourceEntry {
+  id: string;
+  url: string;
+  normalizedUrl: string;
+  platform: 'youtube' | 'aparat' | 'instagram' | 'telegram' | 'article';
+  sourceType: 'auto' | 'website' | 'instagram' | 'youtube' | 'aparat' | 'telegram';
+  sourceName: string;
+  sourceHandle: string;
+  enabled: boolean;
+  createdAt: string;
+  lastCheckedAt?: string;
+  nextCheckAt?: string;
+  lastStatus: 'idle' | 'queued' | 'running' | 'success' | 'error';
+  lastMessage?: string;
+  importedCount: number;
+  lastNewCount: number;
+  seenUrls: string[];
+}
+
+export interface PreviouslyDeletedNotice {
+  message: string;
+  deletedAt: string;
+  deleteKind: 'soft' | 'permanent';
+  previousTitle?: string;
+}
+
+interface DeletedSourceHistoryEntry {
+  dedupKey: string;
+  canonicalId?: string;
+  url: string;
+  title?: string;
+  platform?: string;
+  deletedAt: string;
+  deleteKind: 'soft' | 'permanent';
+  previousContentId?: string;
+}
+
 interface DatabaseSchema {
   contents: any[];
   comments: Record<string, any[]>;
   deletedIds?: string[];
+  deletedSourceHistory?: DeletedSourceHistoryEntry[];
   settings?: Record<string, any>;
   profiles?: Record<string, any>;
   failedDownloads?: FailedDownloadEntry[];
+  autoFeedSources?: AutoFeedSourceEntry[];
 }
 
 const PERSISTENT_VAULT_KEYS = [
@@ -506,6 +551,131 @@ function writeSettingsToVault(settings: Record<string, any> | undefined, updated
   }
 }
 
+function extractCanonicalSourceKey(rawUrl: string): string {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const igMatch = raw.match(/(?:instagram\.com|instagr\.am)\/(?:[^/\s]+\/)*(?:p|reel|reels|tv|share\/p|share\/reel|share)\/([a-zA-Z0-9_-]+)/i);
+    if (igMatch?.[1]) return `ig:${igMatch[1].toLowerCase()}`;
+    const u = new URL(raw.startsWith('http') ? raw : `https://${raw}`);
+    if (u.hostname.includes('youtube.com') || u.hostname.includes('youtu.be')) {
+      const m = u.toString().match(/(?:v=|youtu\.be\/|shorts\/)([a-zA-Z0-9_-]{11})/i);
+      if (m?.[1]) return `yt:${m[1]}`;
+    }
+    if (u.hostname.includes('aparat.com')) {
+      const ap = u.pathname.match(/\/v\/([a-zA-Z0-9]+)/i);
+      if (ap?.[1]) return `ap:${ap[1].toLowerCase()}`;
+    }
+    if (u.hostname === 't.me' || u.hostname === 'telegram.me') {
+      const tg = u.pathname.match(/\/(?:s\/)?([a-zA-Z0-9_]+)\/(\d+)/i);
+      if (tg?.[1] && tg?.[2]) return `tg:${tg[1].toLowerCase()}/${tg[2]}`;
+    }
+  } catch {}
+  return '';
+}
+
+function recordDeletedSourceHistory(
+  db: DatabaseSchema,
+  item: any,
+  deleteKind: 'soft' | 'permanent'
+): void {
+  if (!item || !item.url) return;
+  const rawUrl = String(item.url || '').trim();
+  if (!rawUrl) return;
+  if (!Array.isArray(db.deletedSourceHistory)) {
+    db.deletedSourceHistory = [];
+  }
+  const dedupKey = normalizeFeedUrlForDedup(rawUrl);
+  const canonicalId = extractCanonicalSourceKey(rawUrl) || undefined;
+  const deletedAt = item.deletedAt || item.archivedAt || new Date().toISOString();
+
+  const existingIdx = db.deletedSourceHistory.findIndex((entry) =>
+    (dedupKey && entry.dedupKey === dedupKey) ||
+    (canonicalId && entry.canonicalId && entry.canonicalId === canonicalId)
+  );
+
+  if (existingIdx !== -1) {
+    const prev = db.deletedSourceHistory[existingIdx];
+    const resolvedKind: 'soft' | 'permanent' = prev.deleteKind === 'permanent' || deleteKind === 'permanent'
+      ? 'permanent'
+      : 'soft';
+    db.deletedSourceHistory[existingIdx] = {
+      ...prev,
+      url: rawUrl,
+      title: item.title || prev.title,
+      platform: item.platform || prev.platform,
+      deletedAt: deleteKind === 'permanent' ? new Date().toISOString() : (prev.deletedAt || deletedAt),
+      deleteKind: resolvedKind,
+      previousContentId: item.id || prev.previousContentId
+    };
+  } else {
+    db.deletedSourceHistory.unshift({
+      dedupKey,
+      ...(canonicalId ? { canonicalId } : {}),
+      url: rawUrl,
+      title: item.title || '',
+      platform: item.platform || '',
+      deletedAt,
+      deleteKind,
+      previousContentId: item.id || ''
+    });
+    if (db.deletedSourceHistory.length > 5000) {
+      db.deletedSourceHistory.length = 5000;
+    }
+  }
+}
+
+function clearSoftDeletedSourceHistory(db: DatabaseSchema, item: any): void {
+  if (!item || !item.url || !Array.isArray(db.deletedSourceHistory)) return;
+  const dedupKey = normalizeFeedUrlForDedup(String(item.url));
+  const canonicalId = extractCanonicalSourceKey(String(item.url));
+  db.deletedSourceHistory = db.deletedSourceHistory.filter((entry) => {
+    const matched = (dedupKey && entry.dedupKey === dedupKey) || (canonicalId && entry.canonicalId === canonicalId);
+    if (!matched) return true;
+    return entry.deleteKind === 'permanent';
+  });
+}
+
+function findDeletedSourceMatch(db: DatabaseSchema, rawUrl: string): PreviouslyDeletedNotice | null {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return null;
+  const dedupKey = normalizeFeedUrlForDedup(clean);
+  const canonicalId = extractCanonicalSourceKey(clean);
+
+  // 1. Check deletedSourceHistory first (permanent takes priority)
+  const historyList = Array.isArray(db.deletedSourceHistory) ? db.deletedSourceHistory : [];
+  const historyMatch = historyList.find((entry) =>
+    (dedupKey && entry.dedupKey === dedupKey) ||
+    (canonicalId && entry.canonicalId && entry.canonicalId === canonicalId)
+  );
+  if (historyMatch) {
+    return {
+      message: 'یادآوری: این پست قبلاً در سایت وجود داشته و حذف شده است.',
+      deletedAt: historyMatch.deletedAt,
+      deleteKind: historyMatch.deleteKind,
+      ...(historyMatch.title ? { previousTitle: historyMatch.title } : {})
+    };
+  }
+
+  // 2. Also check currently soft-deleted items in db.contents
+  const softItem = (db.contents || []).find((c: any) => {
+    if (!c || !(c.isDeleted || c.isArchived) || !c.url) return false;
+    const cDedup = normalizeFeedUrlForDedup(String(c.url));
+    const cCanon = extractCanonicalSourceKey(String(c.url));
+    return (dedupKey && cDedup === dedupKey) || (canonicalId && cCanon && cCanon === canonicalId);
+  });
+  if (softItem) {
+    return {
+      message: 'یادآوری: این پست قبلاً در سایت وجود داشته و حذف شده است.',
+      deletedAt: softItem.deletedAt || softItem.archivedAt || new Date().toISOString(),
+      deleteKind: 'soft',
+      ...(softItem.title ? { previousTitle: softItem.title } : {})
+    };
+  }
+
+  return null;
+}
+
 let cachedDb: DatabaseSchema | null = null;
 
 function loadDatabase(): DatabaseSchema {
@@ -530,6 +700,14 @@ function loadDatabase(): DatabaseSchema {
 
   if (!Array.isArray(dbData.failedDownloads)) {
     dbData.failedDownloads = [];
+  }
+
+  if (!Array.isArray(dbData.autoFeedSources)) {
+    dbData.autoFeedSources = [];
+  }
+
+  if (!Array.isArray(dbData.deletedSourceHistory)) {
+    dbData.deletedSourceHistory = [];
   }
 
   if (!dbData.profiles || typeof dbData.profiles !== 'object') {
@@ -572,6 +750,13 @@ function loadDatabase(): DatabaseSchema {
 
   // Keep dbData.deletedIds synchronized with all deleted IDs
   dbData.deletedIds = Array.from(deletedSet);
+
+  // Backfill deletedSourceHistory for any already soft-deleted items still in dbData.contents
+  for (const existingItem of dbData.contents || []) {
+    if (existingItem && (existingItem.isDeleted || existingItem.isArchived) && existingItem.url) {
+      recordDeletedSourceHistory(dbData, existingItem, 'soft');
+    }
+  }
 
   // Fallback to INITIAL_CONTENT if database file did not exist, contents was null/undefined, or contents array is empty
   if (!dbData.contents || !Array.isArray(dbData.contents) || dbData.contents.length === 0) {
@@ -1537,6 +1722,189 @@ async function uploadBufferToCdnWithQueue(params: {
   );
 }
 
+const PROTECTED_FALLBACK_MEDIA_URLS = new Set<string>([
+  'https://upc.geekclub.ir/s1/contents/2026/10/gc_20261020_230335_da3d8448.jpg'
+]);
+
+function normalizeMediaReferenceKey(rawUrl: string): string {
+  const s = String(rawUrl || '').trim();
+  if (!s || s.startsWith('data:')) return '';
+  if (s.startsWith('/uploads/')) return s.split('?')[0].split('#')[0];
+  try {
+    const u = new URL(s);
+    return `${u.hostname.toLowerCase()}${u.pathname}`;
+  } catch {
+    return s.split('?')[0].split('#')[0];
+  }
+}
+
+function isManagedMediaUrl(rawUrl: string): { kind: 'remote_cdn' | 'local_upload' | 'ignore'; cleanUrl: string } {
+  const clean = String(rawUrl || '').trim().split('#')[0];
+  if (!clean || clean.startsWith('data:') || clean.startsWith('/api/proxy-image')) {
+    return { kind: 'ignore', cleanUrl: clean };
+  }
+  if (clean.includes('upc.geekclub.ir/uploads/')) {
+    return { kind: 'local_upload', cleanUrl: clean.substring(clean.indexOf('/uploads/')).split('?')[0] };
+  }
+  if (clean.startsWith('/uploads/')) {
+    return { kind: 'local_upload', cleanUrl: clean.split('?')[0] };
+  }
+  try {
+    const cdnHost = new URL(getCdnEndpoint()).hostname.toLowerCase();
+    const parsed = new URL(clean);
+    const h = parsed.hostname.toLowerCase();
+    if (h === 'upc.geekclub.ir' || (cdnHost && h === cdnHost)) {
+      if (PROTECTED_FALLBACK_MEDIA_URLS.has(`${parsed.origin}${parsed.pathname}`)) {
+        return { kind: 'ignore', cleanUrl: clean };
+      }
+      return { kind: 'remote_cdn', cleanUrl: `${parsed.origin}${parsed.pathname}` };
+    }
+  } catch {}
+  return { kind: 'ignore', cleanUrl: clean };
+}
+
+function collectContentMediaUrls(item: any): string[] {
+  if (!item || typeof item !== 'object') return [];
+  const collected: string[] = [];
+  const pushVal = (v: any) => {
+    if (typeof v !== 'string') return;
+    const managed = isManagedMediaUrl(v);
+    if (managed.kind !== 'ignore' && managed.cleanUrl && !collected.includes(managed.cleanUrl)) {
+      collected.push(managed.cleanUrl);
+    }
+  };
+  pushVal(item.thumbnail);
+  pushVal(item.image);
+  pushVal(item.videoUrl);
+  if (Array.isArray(item.images)) {
+    for (const img of item.images) pushVal(img);
+  }
+  if (Array.isArray(item.slides)) {
+    for (const slide of item.slides) {
+      if (!slide) continue;
+      pushVal(slide.url);
+      pushVal(slide.thumbnail);
+    }
+  }
+  if (item.data && typeof item.data === 'object') {
+    pushVal(item.data.videoUrl);
+  }
+  return collected;
+}
+
+async function cleanupOrphanMediaFromCdnAndDisk(
+  orphanUrls: string[],
+  contentId: string
+): Promise<{ deletedRemote: number; notFoundRemote: number; deletedLocal: number; errors: string[]; skippedNoSecret?: boolean }> {
+  const remoteUrls: string[] = [];
+  const localPaths: string[] = [];
+
+  for (const u of orphanUrls) {
+    const managed = isManagedMediaUrl(u);
+    if (managed.kind === 'remote_cdn') {
+      if (!remoteUrls.includes(managed.cleanUrl)) remoteUrls.push(managed.cleanUrl);
+    } else if (managed.kind === 'local_upload') {
+      if (!localPaths.includes(managed.cleanUrl)) localPaths.push(managed.cleanUrl);
+    }
+  }
+
+  let deletedLocal = 0;
+  let deletedRemote = 0;
+  let notFoundRemote = 0;
+  const errors: string[] = [];
+
+  // 1. Delete local /uploads/* files cleanly inside UPLOADS_DIR
+  const uploadsRootReal = path.resolve(UPLOADS_DIR);
+  for (const rel of localPaths) {
+    try {
+      const stripped = rel.replace(/^\/uploads\/?/, '');
+      if (!stripped || stripped.includes('..')) continue;
+      const absTarget = path.resolve(uploadsRootReal, stripped);
+      if (!absTarget.startsWith(uploadsRootReal + path.sep)) continue;
+      if (fs.existsSync(absTarget) && fs.statSync(absTarget).isFile()) {
+        fs.unlinkSync(absTarget);
+        deletedLocal++;
+      }
+    } catch (err: any) {
+      errors.push(`local(${rel}): ${err?.message || 'unlink_failed'}`);
+    }
+  }
+
+  // 2. Delete remote CDN files on upc.geekclub.ir/upload.php?action=delete
+  let skippedNoSecret = false;
+  if (remoteUrls.length > 0) {
+    const activeCdnSecret = getCdnSecret();
+    if (!activeCdnSecret) {
+      skippedNoSecret = true;
+      errors.push('CDN secret is not configured; skipped remote CDN deletion');
+    } else {
+      try {
+        const endpoint = getCdnEndpoint();
+        const deleteUrl = `${endpoint}${endpoint.includes('?') ? '&' : '?'}action=delete`;
+        const resp = await fetch(deleteUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${activeCdnSecret}`,
+            'X-Api-Token': activeCdnSecret
+          },
+          body: JSON.stringify({
+            action: 'delete',
+            urls: remoteUrls
+          }),
+          signal: AbortSignal.timeout(8000)
+        });
+
+        const rawText = await resp.text();
+        let parsed: any = null;
+        try { parsed = JSON.parse(rawText); } catch {}
+
+        if (resp.ok && parsed && parsed.action === 'delete') {
+          deletedRemote = Number(parsed.deletedCount ?? (Array.isArray(parsed.deleted) ? parsed.deleted.length : 0));
+          notFoundRemote = Number(parsed.notFoundCount ?? (Array.isArray(parsed.notFound) ? parsed.notFound.length : 0));
+          if (Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+            for (const e of parsed.errors) {
+              errors.push(`remote(${e?.url || '?'}): ${e?.reason || 'error'}`);
+            }
+          }
+        } else if (resp.ok && parsed && parsed.message && /هیچ فایلی/i.test(String(parsed.message))) {
+          // Old upload.php that does not support ?action=delete yet
+          errors.push('upload.php on CDN host has not been updated to support action=delete yet');
+        } else {
+          errors.push(`CDN HTTP ${resp.status}${parsed?.message ? `: ${parsed.message}` : ''}`);
+        }
+      } catch (err: any) {
+        errors.push(`CDN delete request failed: ${err?.message || String(err)}`);
+      }
+    }
+  }
+
+  if (remoteUrls.length > 0 || localPaths.length > 0) {
+    const level: 'info' | 'warn' = errors.length > 0 ? 'warn' : 'info';
+    const summaryMsg = `پاکسازی CDN برای پست ${contentId}: ${deletedRemote} فایل ریموت حذف شد، ${notFoundRemote} یافت نشد، ${deletedLocal} فایل لوکال حذف شد${errors.length > 0 ? ` (${errors.length} هشدار)` : ''}`;
+    console.log(`[CDN Cleanup] ${summaryMsg}`);
+    try {
+      addSystemLog({
+        level,
+        category: 'cdn',
+        message: summaryMsg,
+        details: {
+          contentId,
+          requestedRemote: remoteUrls.length,
+          requestedLocal: localPaths.length,
+          deletedRemote,
+          notFoundRemote,
+          deletedLocal,
+          skippedNoSecret,
+          errors
+        }
+      });
+    } catch {}
+  }
+
+  return { deletedRemote, notFoundRemote, deletedLocal, errors, ...(skippedNoSecret ? { skippedNoSecret: true } : {}) };
+}
+
 // Helper to download real cover image from external platform, optimize with Sharp, and cache locally & on CDN with structured subfolders
 async function downloadAndCacheImage(
   imageUrl: string,
@@ -1738,6 +2106,919 @@ async function downloadAndCacheVideo(
     console.warn(`Failed to download video file:`, err.message);
     return videoUrl;
   }
+}
+
+// ============================================================================
+// 5-Step Instagram Audio Guard & Recovery Pipeline
+// ============================================================================
+
+export type InstagramAudioStatus =
+  | 'native_audio'
+  | 'progressive_fallback'
+  | 'dash_muxed'
+  | 'recovered_embed_graphql'
+  | 'yt_dlp_merged'
+  | 'source_silent'
+  | 'unverified_muted';
+
+const resolvedBinaryCache = new Map<string, string | null>();
+
+function resolveMediaBinary(binName: 'ffmpeg' | 'ffprobe' | 'yt-dlp'): string | null {
+  if (resolvedBinaryCache.has(binName)) {
+    return resolvedBinaryCache.get(binName) || null;
+  }
+
+  const candidates: string[] = [];
+  if (binName === 'ffmpeg' && process.env.FFMPEG_PATH) candidates.push(process.env.FFMPEG_PATH);
+  if (binName === 'ffprobe' && process.env.FFPROBE_PATH) candidates.push(process.env.FFPROBE_PATH);
+  if (binName === 'yt-dlp' && process.env.YTDLP_PATH) candidates.push(process.env.YTDLP_PATH);
+
+  // Optional package checks (ffmpeg-static / @ffmpeg-installer/ffmpeg)
+  if (binName === 'ffmpeg') {
+    try {
+      const req = createRequire(import.meta.url);
+      try {
+        const ffmpegStaticPath = req('ffmpeg-static');
+        if (typeof ffmpegStaticPath === 'string' && ffmpegStaticPath) candidates.push(ffmpegStaticPath);
+      } catch {}
+      try {
+        const installer = req('@ffmpeg-installer/ffmpeg');
+        if (typeof installer?.path === 'string' && installer.path) candidates.push(installer.path);
+      } catch {}
+    } catch {}
+  }
+
+  candidates.push(
+    `/usr/bin/${binName}`,
+    `/usr/local/bin/${binName}`,
+    `/bin/${binName}`,
+    `/snap/bin/${binName}`
+  );
+
+  for (const candidate of candidates) {
+    try {
+      if (!candidate || !fs.existsSync(candidate)) continue;
+      const stat = fs.statSync(candidate);
+      if (!stat.isFile()) continue;
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+      } catch (accessErr: any) {
+        if (accessErr?.code === 'EACCES') {
+          try {
+            fs.chmodSync(candidate, 0o755);
+            fs.accessSync(candidate, fs.constants.X_OK);
+            console.log(`[Media Binary] Fixed EACCES permissions (0755) on ${candidate}`);
+          } catch {
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+      resolvedBinaryCache.set(binName, candidate);
+      return candidate;
+    } catch {}
+  }
+
+  resolvedBinaryCache.set(binName, null);
+  return null;
+}
+
+// Step 1: Pure Node ISO-BMFF MP4 box inspector (detects real 'soun' track + audio codecs)
+function inspectMp4Tracks(buffer: Buffer): {
+  validMp4: boolean;
+  hasVideo: boolean;
+  hasAudio: boolean;
+  hasMoov: boolean;
+  audioCodecs: string[];
+} {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 16) {
+    return { validMp4: false, hasVideo: false, hasAudio: false, hasMoov: false, audioCodecs: [] };
+  }
+
+  let hasFtyp = false;
+  let hasMoov = false;
+  let hasVideo = false;
+  let hasAudio = false;
+  const audioCodecs: string[] = [];
+
+  const AUDIO_CODEC_TAGS = new Set(['mp4a', 'ac-3', 'ec-3', 'opus', 'alac', 'mp3 ', '.mp3', 'samr', 'sawb']);
+
+  const readBoxHeader = (start: number, end: number): { type: string; headerSize: number; boxEnd: number } | null => {
+    if (start + 8 > end) return null;
+    const size32 = buffer.readUInt32BE(start);
+    const type = buffer.toString('ascii', start + 4, start + 8);
+    let headerSize = 8;
+    let totalSize = size32;
+    if (size32 === 1) {
+      if (start + 16 > end) return null;
+      const hi = buffer.readUInt32BE(start + 8);
+      const lo = buffer.readUInt32BE(start + 12);
+      totalSize = hi * 0x100000000 + lo;
+      headerSize = 16;
+    } else if (size32 === 0) {
+      totalSize = end - start;
+    }
+    if (!Number.isFinite(totalSize) || totalSize < headerSize) return null;
+    const boxEnd = Math.min(end, start + totalSize);
+    return { type, headerSize, boxEnd };
+  };
+
+  const scanContainer = (start: number, end: number, depth: number) => {
+    if (depth > 8) return;
+    let offset = start;
+    while (offset + 8 <= end) {
+      const box = readBoxHeader(offset, end);
+      if (!box) break;
+      const payloadStart = offset + box.headerSize;
+
+      if (box.type === 'ftyp') hasFtyp = true;
+      if (box.type === 'moov') hasMoov = true;
+
+      if (box.type === 'hdlr' && payloadStart + 12 <= box.boxEnd) {
+        const handlerType = buffer.toString('ascii', payloadStart + 8, payloadStart + 12);
+        if (handlerType === 'vide') hasVideo = true;
+        if (handlerType === 'soun') hasAudio = true;
+      } else if (box.type === 'stsd' && payloadStart + 8 <= box.boxEnd) {
+        let entryPos = payloadStart + 8;
+        const entryCount = Math.min(buffer.readUInt32BE(payloadStart + 4), 16);
+        for (let i = 0; i < entryCount && entryPos + 8 <= box.boxEnd; i++) {
+          const entryBox = readBoxHeader(entryPos, box.boxEnd);
+          if (!entryBox) break;
+          if (AUDIO_CODEC_TAGS.has(entryBox.type)) {
+            hasAudio = true;
+            if (!audioCodecs.includes(entryBox.type.trim())) audioCodecs.push(entryBox.type.trim());
+          }
+          entryPos = entryBox.boxEnd;
+        }
+      } else if (['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts'].includes(box.type)) {
+        scanContainer(payloadStart, box.boxEnd, depth + 1);
+      }
+
+      if (box.boxEnd <= offset) break;
+      offset = box.boxEnd;
+    }
+  };
+
+  scanContainer(0, buffer.length, 0);
+  return {
+    validMp4: hasFtyp || hasMoov,
+    hasVideo,
+    hasAudio,
+    hasMoov,
+    audioCodecs
+  };
+}
+
+async function probeAudioWithFfprobe(buffer: Buffer): Promise<{ hasAudio: boolean; hasVideo: boolean } | null> {
+  const ffprobePath = resolveMediaBinary('ffprobe');
+  if (!ffprobePath || !Buffer.isBuffer(buffer) || buffer.length < 256) return null;
+  const tmpFile = path.join(os.tmpdir(), `gc_probe_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`);
+  try {
+    fs.writeFileSync(tmpFile, buffer);
+    const { stdout } = await execFileAsync(
+      ffprobePath,
+      ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name', '-of', 'json', tmpFile],
+      { timeout: 12000, maxBuffer: 1024 * 1024 }
+    );
+    const parsed = JSON.parse(String(stdout || '{}'));
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const hasAudio = streams.some((s: any) => s?.codec_type === 'audio');
+    const hasVideo = streams.some((s: any) => s?.codec_type === 'video');
+    return { hasAudio, hasVideo };
+  } catch {
+    return null;
+  } finally {
+    try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+  }
+}
+
+async function verifyBufferHasAudioTrack(buffer: Buffer): Promise<{ hasAudio: boolean; hasVideo: boolean; method: string }> {
+  const mp4Info = inspectMp4Tracks(buffer);
+  if (mp4Info.hasAudio) {
+    return { hasAudio: true, hasVideo: mp4Info.hasVideo, method: 'mp4_binary' };
+  }
+  // If MP4 box check found no audio (e.g. fragmented fMP4 or WebM/MOV), confirm with ffprobe if installed
+  const probeRes = await probeAudioWithFfprobe(buffer);
+  if (probeRes) {
+    return { hasAudio: probeRes.hasAudio, hasVideo: probeRes.hasVideo || mp4Info.hasVideo, method: 'ffprobe' };
+  }
+  return { hasAudio: false, hasVideo: mp4Info.hasVideo, method: 'mp4_binary_only' };
+}
+
+// Step 2: Decode Instagram efg Base64 metadata & rank video candidates (Progressive first!)
+function decodeInstagramEfg(urlStr: string): Record<string, any> | null {
+  try {
+    const u = new URL(urlStr);
+    const efg = u.searchParams.get('efg');
+    if (!efg) return null;
+    const normalized = efg.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const decoded = Buffer.from(padded, 'base64').toString('utf8');
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function classifyInstagramStreamRole(urlStr: string, typeCode?: number): {
+  isAudioOnly: boolean;
+  isProgressive: boolean;
+  isDashVideoOnly: boolean;
+  vencodeTag: string;
+} {
+  const efg = decodeInstagramEfg(urlStr);
+  const vencodeTag = String(efg?.vencode_tag || efg?.xpv_vencode_tag || '').toLowerCase();
+  const lowerUrl = String(urlStr || '').toLowerCase();
+
+  const isAudioOnly =
+    vencodeTag.includes('audio') ||
+    /\/m\/[^/]*audio|mime_type=audio|contenttype=audio|dash_.*audio/i.test(lowerUrl);
+
+  const hasProgressiveSignal =
+    typeCode === 101 ||
+    typeCode === 102 ||
+    typeCode === 103 ||
+    vencodeTag.includes('progressive') ||
+    lowerUrl.includes('progressive');
+
+  const isDashVideoOnly =
+    !hasProgressiveSignal &&
+    (
+      vencodeTag.includes('dash') ||
+      vencodeTag.includes('video_only') ||
+      vencodeTag.includes('hevc') ||
+      vencodeTag.includes('vp9') ||
+      vencodeTag.includes('av1') ||
+      lowerUrl.includes('bytestart=') ||
+      lowerUrl.includes('video_only')
+    );
+
+  return {
+    isAudioOnly,
+    isProgressive: hasProgressiveSignal || !isDashVideoOnly,
+    isDashVideoOnly,
+    vencodeTag
+  };
+}
+
+function scoreInstagramVideoCandidate(urlStr: string, meta?: { type?: number; width?: number; height?: number }): number {
+  const role = classifyInstagramStreamRole(urlStr, meta?.type);
+  if (role.isAudioOnly) return -10000;
+  let score = 0;
+  if (meta?.type === 101 || meta?.type === 102 || meta?.type === 103) score += 1200;
+  if (role.vencodeTag.includes('progressive')) score += 1000;
+  if (role.isProgressive && !role.isDashVideoOnly) score += 600;
+  if (role.isDashVideoOnly) score -= 500;
+  if (Number.isFinite(meta?.width) && (meta!.width || 0) > 0) {
+    score += Math.min(Number(meta!.width), 2160) / 10;
+  }
+  return score;
+}
+
+function decodeInstagramEscapedUrl(raw: string): string {
+  return raw
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\\//g, '/')
+    .replace(/&amp;/g, '&')
+    .trim();
+}
+
+function collectAndRankInstagramVideoCandidates(
+  node: any,
+  extraVideoUrls: string[] = []
+): { videoCandidates: string[]; audioCandidates: string[] } {
+  const scored = new Map<string, { url: string; score: number }>();
+  const audioList: string[] = [];
+
+  const register = (rawUrl: any, meta?: { type?: number; width?: number; height?: number }, priorityBoost = 0) => {
+    if (typeof rawUrl !== 'string') return;
+    const clean = decodeInstagramEscapedUrl(rawUrl).trim();
+    if (!clean || !clean.startsWith('http')) return;
+    const role = classifyInstagramStreamRole(clean, meta?.type);
+    if (role.isAudioOnly) {
+      if (!audioList.includes(clean)) audioList.push(clean);
+      return;
+    }
+    const sc = scoreInstagramVideoCandidate(clean, meta) + priorityBoost;
+    const dedupeKey = clean.split('#')[0];
+    const prev = scored.get(dedupeKey);
+    if (!prev || sc > prev.score) {
+      scored.set(dedupeKey, { url: clean, score: sc });
+    }
+  };
+
+  if (node && typeof node === 'object') {
+    const versionArrays = [
+      node.video_versions,
+      node.videoVersions,
+      node.video_candidates,
+      node.clips_metadata?.video_versions
+    ];
+    for (const arr of versionArrays) {
+      if (!Array.isArray(arr)) continue;
+      for (const v of arr) {
+        if (typeof v === 'string') register(v);
+        else if (v && typeof v === 'object') {
+          register(v.url || v.src, {
+            type: typeof v.type === 'number' ? v.type : undefined,
+            width: typeof v.width === 'number' ? v.width : undefined,
+            height: typeof v.height === 'number' ? v.height : undefined
+          });
+        }
+      }
+    }
+    register(node.playable_url_quality_hd, { type: 101 }, 150);
+    register(node.playable_url, { type: 102 }, 100);
+    register(node.videoUrl);
+    register(node.video_url);
+    register(node.video_play_url);
+    if (Array.isArray(node.videos)) {
+      for (const v of node.videos) register(typeof v === 'string' ? v : v?.url || v?.src);
+    }
+  }
+
+  for (const extra of extraVideoUrls) {
+    register(extra);
+  }
+
+  const videoCandidates = Array.from(scored.values())
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.url);
+
+  return { videoCandidates, audioCandidates: audioList };
+}
+
+function detectInstagramNativeSilentFlag(node: any): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (node.has_audio === false || node.hasAudio === false) return true;
+  if (node.is_audio_unavailable === true) return true;
+  if (node.clips_metadata?.has_audio === false) return true;
+  return false;
+}
+
+// Step 3: DASH manifest XML parser + ffmpeg audio muxer
+function unescapeXmlEntities(str: string): string {
+  return String(str || '')
+    .replace(/\\u003[cC]/g, '<')
+    .replace(/\\u003[eE]/g, '>')
+    .replace(/\\u0026/g, '&')
+    .replace(/\\\//g, '/')
+    .replace(/\\"/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+}
+
+function extractDashMediaFromManifest(rawManifest: string): {
+  audioUrls: string[];
+  videoUrls: string[];
+  hasAudioAdaptationSet: boolean;
+  hasVideoAdaptationSet: boolean;
+} {
+  const xml = unescapeXmlEntities(rawManifest);
+  if (!xml || !/<AdaptationSet/i.test(xml)) {
+    return { audioUrls: [], videoUrls: [], hasAudioAdaptationSet: false, hasVideoAdaptationSet: false };
+  }
+
+  const audioScored: Array<{ url: string; bandwidth: number }> = [];
+  const videoScored: Array<{ url: string; bandwidth: number }> = [];
+  let hasAudioAdaptationSet = false;
+  let hasVideoAdaptationSet = false;
+
+  const adaptMatches = xml.matchAll(/<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi);
+  for (const am of adaptMatches) {
+    const attrs = String(am[1] || '');
+    const body = String(am[2] || '');
+    const isAudio = /contentType\s*=\s*["']audio["']/i.test(attrs) || /mimeType\s*=\s*["']audio\//i.test(attrs);
+    const isVideo = /contentType\s*=\s*["']video["']/i.test(attrs) || /mimeType\s*=\s*["']video\//i.test(attrs);
+
+    if (isAudio) hasAudioAdaptationSet = true;
+    if (isVideo) hasVideoAdaptationSet = true;
+
+    const repMatches = body.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi);
+    let foundRep = false;
+    for (const rm of repMatches) {
+      foundRep = true;
+      const repAttrs = String(rm[1] || '');
+      const repBody = String(rm[2] || '');
+      const repMimeAudio = /mimeType\s*=\s*["']audio\//i.test(repAttrs);
+      const repMimeVideo = /mimeType\s*=\s*["']video\//i.test(repAttrs);
+      const bwMatch = repAttrs.match(/bandwidth\s*=\s*["'](\d+)["']/i);
+      const bandwidth = bwMatch ? Number(bwMatch[1]) : 0;
+
+      const baseMatch = repBody.match(/<BaseURL[^>]*>([\s\S]*?)<\/BaseURL>/i);
+      if (baseMatch?.[1]) {
+        const cleanBase = decodeInstagramEscapedUrl(unescapeXmlEntities(baseMatch[1])).trim();
+        if (cleanBase.startsWith('http')) {
+          if (isAudio || repMimeAudio) {
+            hasAudioAdaptationSet = true;
+            audioScored.push({ url: cleanBase, bandwidth });
+          } else if (isVideo || repMimeVideo) {
+            hasVideoAdaptationSet = true;
+            videoScored.push({ url: cleanBase, bandwidth });
+          }
+        }
+      }
+    }
+
+    if (!foundRep) {
+      for (const bm of body.matchAll(/<BaseURL[^>]*>([\s\S]*?)<\/BaseURL>/gi)) {
+        const cleanBase = decodeInstagramEscapedUrl(unescapeXmlEntities(bm[1])).trim();
+        if (cleanBase.startsWith('http')) {
+          if (isAudio) audioScored.push({ url: cleanBase, bandwidth: 0 });
+          else if (isVideo) videoScored.push({ url: cleanBase, bandwidth: 0 });
+        }
+      }
+    }
+  }
+
+  audioScored.sort((a, b) => b.bandwidth - a.bandwidth);
+  videoScored.sort((a, b) => b.bandwidth - a.bandwidth);
+
+  const dedup = (arr: Array<{ url: string }>) => {
+    const out: string[] = [];
+    for (const x of arr) {
+      if (!out.includes(x.url)) out.push(x.url);
+    }
+    return out;
+  };
+
+  return {
+    audioUrls: dedup(audioScored),
+    videoUrls: dedup(videoScored),
+    hasAudioAdaptationSet,
+    hasVideoAdaptationSet
+  };
+}
+
+function collectDashManifestStrings(node: any): string[] {
+  const out: string[] = [];
+  if (!node || typeof node !== 'object') return out;
+  const candidates = [
+    node.video_dash_manifest,
+    node.videoDashManifest,
+    node.dash_manifest,
+    node.dashInfo?.video_dash_manifest,
+    node.dash_info?.video_dash_manifest,
+    node.clips_metadata?.video_dash_manifest
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim() && !out.includes(c.trim())) {
+      out.push(c.trim());
+    }
+  }
+  return out;
+}
+
+async function muxVideoAndAudioWithFfmpeg(videoBuffer: Buffer, audioBuffer: Buffer): Promise<Buffer | null> {
+  const ffmpegPath = resolveMediaBinary('ffmpeg');
+  if (!ffmpegPath) {
+    console.warn('[Instagram Audio Mux] ffmpeg binary not found on system');
+    return null;
+  }
+
+  const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const vPath = path.join(os.tmpdir(), `gc_ig_v_${uid}.mp4`);
+  const aPath = path.join(os.tmpdir(), `gc_ig_a_${uid}.m4a`);
+  const outPath = path.join(os.tmpdir(), `gc_ig_out_${uid}.mp4`);
+
+  try {
+    fs.writeFileSync(vPath, videoBuffer);
+    fs.writeFileSync(aPath, audioBuffer);
+
+    // Attempt 1: Fast lossless copy with faststart
+    try {
+      await execFileAsync(
+        ffmpegPath,
+        ['-y', '-i', vPath, '-i', aPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'copy', '-movflags', '+faststart', '-shortest', outPath],
+        { timeout: 35000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1024) {
+        const merged = fs.readFileSync(outPath);
+        const check = await verifyBufferHasAudioTrack(merged);
+        if (check.hasAudio) {
+          console.log(`[Instagram Audio Mux SUCCESS] Merged DASH video+audio via copy (${Math.round(merged.length / 1024)} KB)`);
+          return merged;
+        }
+      }
+    } catch (copyErr: any) {
+      console.warn(`[Instagram Audio Mux Notice] Stream copy mux failed, falling back to AAC 128k:`, copyErr?.message || copyErr);
+    }
+
+    // Attempt 2: Transcode audio to AAC 128k + faststart
+    try {
+      if (fs.existsSync(outPath)) fs.unlinkSync(outPath);
+      await execFileAsync(
+        ffmpegPath,
+        ['-y', '-i', vPath, '-i', aPath, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-shortest', outPath],
+        { timeout: 45000, maxBuffer: 2 * 1024 * 1024 }
+      );
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 1024) {
+        const merged = fs.readFileSync(outPath);
+        const check = await verifyBufferHasAudioTrack(merged);
+        if (check.hasAudio) {
+          console.log(`[Instagram Audio Mux SUCCESS] Merged DASH video+audio via AAC 128k (${Math.round(merged.length / 1024)} KB)`);
+          return merged;
+        }
+      }
+    } catch (aacErr: any) {
+      console.warn(`[Instagram Audio Mux Warning] AAC transcode mux failed:`, aacErr?.message || aacErr);
+    }
+
+    return null;
+  } finally {
+    for (const p of [vPath, aPath, outPath]) {
+      try { if (fs.existsSync(p)) fs.unlinkSync(p); } catch {}
+    }
+  }
+}
+
+// Step 4: Multi-stage recovery from Instagram Embed / Guest GraphQL / HTML (+ optional yt-dlp if present)
+async function fetchInstagramAudioRecoveryData(instagramUrlOrShortcode: string): Promise<{
+  videoCandidates: string[];
+  audioCandidates: string[];
+  dashManifests: string[];
+  isNativeSilent: boolean;
+}> {
+  const shortcode = extractInstagramShortcode(instagramUrlOrShortcode) || (
+    /^[a-zA-Z0-9_-]{5,}$/.test(instagramUrlOrShortcode.trim()) ? instagramUrlOrShortcode.trim() : ''
+  );
+  if (!shortcode) {
+    return { videoCandidates: [], audioCandidates: [], dashManifests: [], isNativeSilent: false };
+  }
+
+  const rawVideos: string[] = [];
+  const rawAudio: string[] = [];
+  const dashManifests: string[] = [];
+  let isNativeSilent = false;
+
+  const parseMediaPayload = (payload: string) => {
+    if (!payload) return;
+    if (/"has_audio"\s*:\s*false/i.test(payload)) {
+      isNativeSilent = true;
+    }
+    for (const m of payload.matchAll(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/gi)) {
+      if (m[1]) rawVideos.push(decodeInstagramEscapedUrl(m[1]));
+    }
+    for (const m of payload.matchAll(/"playable_url"\s*:\s*"([^"]+)"/gi)) {
+      if (m[1]) rawVideos.push(decodeInstagramEscapedUrl(m[1]));
+    }
+    for (const m of payload.matchAll(/"video_url"\s*:\s*"([^"]+)"/gi)) {
+      if (m[1]) rawVideos.push(decodeInstagramEscapedUrl(m[1]));
+    }
+    for (const m of payload.matchAll(/"video_versions"\s*:\s*(\[[\s\S]*?\])/gi)) {
+      try {
+        const arr = JSON.parse(m[1]);
+        if (Array.isArray(arr)) {
+          for (const v of arr) {
+            if (v?.url) rawVideos.push(decodeInstagramEscapedUrl(String(v.url)));
+          }
+        }
+      } catch {}
+    }
+    for (const m of payload.matchAll(/"video_dash_manifest"\s*:\s*"((?:[^"\\]|\\.)*)"/gi)) {
+      if (m[1]) {
+        const xml = unescapeXmlEntities(m[1]);
+        if (xml.includes('<AdaptationSet') && !dashManifests.includes(xml)) {
+          dashManifests.push(xml);
+        }
+      }
+    }
+  };
+
+  const endpoints = [
+    {
+      url: `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    },
+    {
+      url: `https://www.instagram.com/p/${shortcode}/embed/`,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    },
+    {
+      url: `https://www.instagram.com/graphql/query/?query_hash=b3055c01b4b222b8a47dc12b090e4e64&variables=${encodeURIComponent(JSON.stringify({ shortcode }))}`,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'X-IG-App-ID': '936619743392459',
+        'Referer': `https://www.instagram.com/p/${shortcode}/`,
+        'Accept': 'application/json,text/plain,*/*'
+      }
+    },
+    {
+      url: `https://www.instagram.com/p/${shortcode}/`,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml'
+      }
+    }
+  ];
+
+  for (const ep of endpoints) {
+    try {
+      const resp = await axios.get(ep.url, { timeout: 7000, validateStatus: () => true, headers: ep.headers });
+      if (resp.status >= 200 && resp.status < 400 && resp.data) {
+        const text = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
+        parseMediaPayload(text);
+        if (isNativeSilent || (rawVideos.length > 0 && dashManifests.length > 0)) break;
+      }
+    } catch {}
+  }
+
+  for (const manifest of dashManifests) {
+    const parsed = extractDashMediaFromManifest(manifest);
+    for (const a of parsed.audioUrls) {
+      if (!rawAudio.includes(a)) rawAudio.push(a);
+    }
+    for (const v of parsed.videoUrls) {
+      if (!rawVideos.includes(v)) rawVideos.push(v);
+    }
+  }
+
+  const ranked = collectAndRankInstagramVideoCandidates(null, rawVideos);
+  for (const a of ranked.audioCandidates) {
+    if (!rawAudio.includes(a)) rawAudio.push(a);
+  }
+
+  return {
+    videoCandidates: ranked.videoCandidates,
+    audioCandidates: rawAudio,
+    dashManifests,
+    isNativeSilent
+  };
+}
+
+async function downloadVideoWithYtDlpFallback(instagramUrl: string): Promise<Buffer | null> {
+  const ytDlpPath = resolveMediaBinary('yt-dlp');
+  if (!ytDlpPath || !instagramUrl) return null;
+  const validation = isSafeUrl(instagramUrl);
+  if (!validation.safe || !validation.parsedUrl) return null;
+
+  const outPath = path.join(os.tmpdir(), `gc_ytdlp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`);
+  try {
+    const ffmpegPath = resolveMediaBinary('ffmpeg');
+    const args = [
+      '--no-playlist',
+      '--no-warnings',
+      '-f', 'bv*+ba/b',
+      '--merge-output-format', 'mp4',
+      ...(ffmpegPath ? ['--ffmpeg-location', ffmpegPath] : []),
+      '-o', outPath,
+      validation.parsedUrl.toString()
+    ];
+    await execFileAsync(ytDlpPath, args, { timeout: 45000, maxBuffer: 4 * 1024 * 1024 });
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 2048) {
+      const buf = fs.readFileSync(outPath);
+      const check = await verifyBufferHasAudioTrack(buf);
+      if (check.hasAudio) {
+        console.log(`[Instagram yt-dlp SUCCESS] Downloaded & merged audio video (${Math.round(buf.length / 1024)} KB)`);
+        return buf;
+      }
+    }
+    return null;
+  } catch (err: any) {
+    console.warn(`[Instagram yt-dlp Notice] Fallback failed:`, err?.message || err);
+    return null;
+  } finally {
+    try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+  }
+}
+
+async function downloadMediaBufferSafe(rawUrl: string, maxBytes: number = 80 * 1024 * 1024): Promise<Buffer | null> {
+  if (!rawUrl) return null;
+  const cleanUrl = rawUrl.trim().startsWith('http') ? rawUrl.trim() : `https://${rawUrl.trim()}`;
+  const validation = isSafeUrl(cleanUrl);
+  if (!validation.safe || !validation.parsedUrl) return null;
+  try {
+    const resp = await safeAxiosGet(validation.parsedUrl.toString(), {
+      responseType: 'arraybuffer',
+      timeout: 40000,
+      maxContentLength: maxBytes,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': 'video/mp4,audio/mp4,video/*,audio/*,*/*',
+        'Referer': 'https://www.instagram.com/'
+      }
+    });
+    const buf = Buffer.from(resp.data);
+    return buf.length > 512 ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+async function uploadVideoBufferToStorageAndCdn(
+  buffer: Buffer,
+  filenamePrefix: string,
+  platform: string = 'instagram',
+  sourceName: string = 'general',
+  fallbackUrl: string = ''
+): Promise<string> {
+  const cleanPlatform = (platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
+  const cleanSource = (sourceName || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+  const targetFolderRelative = `uploads/${cleanPlatform}/${cleanSource}`;
+  const targetFolderDisk = path.join(UPLOADS_DIR, cleanPlatform, cleanSource);
+
+  if (!fs.existsSync(targetFolderDisk)) {
+    fs.mkdirSync(targetFolderDisk, { recursive: true });
+  }
+
+  const filename = `${filenamePrefix}.mp4`;
+  const localFilePath = path.join(targetFolderDisk, filename);
+  let localUrl = `/${targetFolderRelative}/${filename}`;
+  try {
+    fs.writeFileSync(localFilePath, buffer);
+  } catch (fsErr: any) {
+    console.warn(`[Video Pipeline Warning] Could not write video file to disk:`, fsErr.message);
+    localUrl = fallbackUrl || localUrl;
+  }
+
+  const activeCdnSecret = getCdnSecret();
+  if (activeCdnSecret) {
+    const uploadRes = await uploadBufferToCdnWithQueue({
+      buffer,
+      mimeType: 'video/mp4',
+      filename,
+      folder: `${cleanPlatform}/${cleanSource}`,
+      kind: 'video',
+      secret: activeCdnSecret
+    });
+    if (uploadRes.ok) {
+      console.log(`[Video Pipeline SUCCESS] Video transferred to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+      if (fs.existsSync(localFilePath)) {
+        try { fs.unlinkSync(localFilePath); } catch {}
+      }
+      return uploadRes.url;
+    } else {
+      console.warn(`[CDN Video Transfer Warning] CDN upload failed for ${filenamePrefix}, serving via local server:`, uploadRes.error);
+    }
+  }
+  return localUrl;
+}
+
+async function downloadAndCacheInstagramVideoWithAudioGuard(options: {
+  postUrl?: string;
+  shortcode?: string;
+  node?: any;
+  primaryVideoUrl?: string;
+  extraVideoUrls?: string[];
+  extraDashManifests?: string[];
+  nativeSilentHint?: boolean;
+  filenamePrefix: string;
+  sourceName?: string;
+}): Promise<{ url: string; audioStatus: InstagramAudioStatus; sourceSilent: boolean }> {
+  const {
+    postUrl = '',
+    shortcode = '',
+    node = null,
+    primaryVideoUrl = '',
+    extraVideoUrls = [],
+    extraDashManifests = [],
+    nativeSilentHint = false,
+    filenamePrefix,
+    sourceName = 'general'
+  } = options;
+
+  const fallbackDirect = primaryVideoUrl || extraVideoUrls[0] || '';
+  if (fallbackDirect && (fallbackDirect.startsWith('/uploads/') || (fallbackDirect.includes('upc.geekclub.ir') && !fallbackDirect.includes('/uploads/')))) {
+    return { url: fallbackDirect, audioStatus: 'native_audio', sourceSilent: false };
+  }
+
+  const isNativeSilentInitial = Boolean(nativeSilentHint || detectInstagramNativeSilentFlag(node));
+  const initialRanked = collectAndRankInstagramVideoCandidates(node, [
+    ...(primaryVideoUrl ? [primaryVideoUrl] : []),
+    ...extraVideoUrls
+  ]);
+
+  const manifests = [
+    ...collectDashManifestStrings(node),
+    ...extraDashManifests
+  ];
+  const initialDashAudioUrls: string[] = [...initialRanked.audioCandidates];
+  let manifestSaysNoAudio = false;
+  for (const mXml of manifests) {
+    const parsed = extractDashMediaFromManifest(mXml);
+    if (parsed.hasVideoAdaptationSet && !parsed.hasAudioAdaptationSet) {
+      manifestSaysNoAudio = true;
+    }
+    for (const aUrl of parsed.audioUrls) {
+      if (!initialDashAudioUrls.includes(aUrl)) initialDashAudioUrls.push(aUrl);
+    }
+  }
+
+  // Step 5 fast path: if Instagram explicitly reports has_audio === false, upload without retry waste
+  if (isNativeSilentInitial) {
+    for (const candUrl of initialRanked.videoCandidates) {
+      const buf = await downloadMediaBufferSafe(candUrl);
+      if (buf) {
+        const finalUrl = await uploadVideoBufferToStorageAndCdn(buf, filenamePrefix, 'instagram', sourceName, candUrl);
+        console.log(`[Instagram Audio Guard] Uploaded natively silent clip (has_audio=false -> source_silent): ${filenamePrefix}`);
+        return { url: finalUrl, audioStatus: 'source_silent', sourceSilent: true };
+      }
+    }
+    return { url: fallbackDirect, audioStatus: 'source_silent', sourceSilent: true };
+  }
+
+  // Step 1 + 2: Try ranked candidates (Progressive prioritized via efg & video_versions type 101/102/103)
+  let firstDownloadedVideoBuf: Buffer | null = null;
+  let firstDownloadedVideoUrl = '';
+
+  for (let idx = 0; idx < initialRanked.videoCandidates.length; idx++) {
+    const candUrl = initialRanked.videoCandidates[idx];
+    const buf = await downloadMediaBufferSafe(candUrl);
+    if (!buf) continue;
+    if (!firstDownloadedVideoBuf) {
+      firstDownloadedVideoBuf = buf;
+      firstDownloadedVideoUrl = candUrl;
+    }
+
+    const trackCheck = await verifyBufferHasAudioTrack(buf);
+    if (trackCheck.hasAudio) {
+      const audioStatus: InstagramAudioStatus = idx === 0 && candUrl === primaryVideoUrl ? 'native_audio' : 'progressive_fallback';
+      console.log(`[Instagram Audio Guard PASS] Audio verified (${trackCheck.method}, candidate #${idx + 1}/${initialRanked.videoCandidates.length}) for ${filenamePrefix}`);
+      const finalUrl = await uploadVideoBufferToStorageAndCdn(buf, filenamePrefix, 'instagram', sourceName, candUrl);
+      return { url: finalUrl, audioStatus, sourceSilent: false };
+    }
+    console.log(`[Instagram Audio Guard] Candidate #${idx + 1} has no audio track; trying next ranked candidate...`);
+  }
+
+  // Step 3: If all candidates lacked audio, try muxing first video buffer with DASH audio stream via ffmpeg
+  if (firstDownloadedVideoBuf && initialDashAudioUrls.length > 0) {
+    for (const aUrl of initialDashAudioUrls) {
+      const aBuf = await downloadMediaBufferSafe(aUrl, 25 * 1024 * 1024);
+      if (!aBuf) continue;
+      const muxed = await muxVideoAndAudioWithFfmpeg(firstDownloadedVideoBuf, aBuf);
+      if (muxed) {
+        const finalUrl = await uploadVideoBufferToStorageAndCdn(muxed, filenamePrefix, 'instagram', sourceName, firstDownloadedVideoUrl);
+        return { url: finalUrl, audioStatus: 'dash_muxed', sourceSilent: false };
+      }
+    }
+  }
+
+  // Step 4: Multi-stage recovery chain (Embed / Guest GraphQL + optional yt-dlp)
+  const targetLookup = postUrl || (shortcode ? `https://www.instagram.com/p/${shortcode}/` : '');
+  if (targetLookup && !manifestSaysNoAudio) {
+    const recovery = await fetchInstagramAudioRecoveryData(targetLookup);
+    if (recovery.isNativeSilent) {
+      if (firstDownloadedVideoBuf) {
+        const finalUrl = await uploadVideoBufferToStorageAndCdn(firstDownloadedVideoBuf, filenamePrefix, 'instagram', sourceName, firstDownloadedVideoUrl);
+        return { url: finalUrl, audioStatus: 'source_silent', sourceSilent: true };
+      }
+    }
+
+    for (const recVidUrl of recovery.videoCandidates) {
+      if (initialRanked.videoCandidates.includes(recVidUrl)) continue;
+      const recBuf = await downloadMediaBufferSafe(recVidUrl);
+      if (!recBuf) continue;
+      if (!firstDownloadedVideoBuf) {
+        firstDownloadedVideoBuf = recBuf;
+        firstDownloadedVideoUrl = recVidUrl;
+      }
+      const check = await verifyBufferHasAudioTrack(recBuf);
+      if (check.hasAudio) {
+        console.log(`[Instagram Audio Guard RECOVERED] Found audio stream via Embed/GraphQL for ${filenamePrefix}`);
+        const finalUrl = await uploadVideoBufferToStorageAndCdn(recBuf, filenamePrefix, 'instagram', sourceName, recVidUrl);
+        return { url: finalUrl, audioStatus: 'recovered_embed_graphql', sourceSilent: false };
+      }
+    }
+
+    if (firstDownloadedVideoBuf && recovery.audioCandidates.length > 0) {
+      for (const recAudioUrl of recovery.audioCandidates) {
+        const aBuf = await downloadMediaBufferSafe(recAudioUrl, 25 * 1024 * 1024);
+        if (!aBuf) continue;
+        const muxed = await muxVideoAndAudioWithFfmpeg(firstDownloadedVideoBuf, aBuf);
+        if (muxed) {
+          const finalUrl = await uploadVideoBufferToStorageAndCdn(muxed, filenamePrefix, 'instagram', sourceName, firstDownloadedVideoUrl);
+          return { url: finalUrl, audioStatus: 'dash_muxed', sourceSilent: false };
+        }
+      }
+    }
+
+    const ytDlpBuf = await downloadVideoWithYtDlpFallback(targetLookup);
+    if (ytDlpBuf) {
+      const finalUrl = await uploadVideoBufferToStorageAndCdn(ytDlpBuf, filenamePrefix, 'instagram', sourceName, fallbackDirect);
+      return { url: finalUrl, audioStatus: 'yt_dlp_merged', sourceSilent: false };
+    }
+  }
+
+  // Final upload if video is muted or manifest had no audio
+  if (firstDownloadedVideoBuf) {
+    const finalStatus: InstagramAudioStatus = manifestSaysNoAudio ? 'source_silent' : 'unverified_muted';
+    console.warn(`[Instagram Audio Guard] Uploading video with status=${finalStatus} for ${filenamePrefix}`);
+    const finalUrl = await uploadVideoBufferToStorageAndCdn(firstDownloadedVideoBuf, filenamePrefix, 'instagram', sourceName, firstDownloadedVideoUrl);
+    return { url: finalUrl, audioStatus: finalStatus, sourceSilent: manifestSaysNoAudio };
+  }
+
+  return { url: fallbackDirect, audioStatus: 'unverified_muted', sourceSilent: false };
 }
 
 // 0.1. POST /api/transfer-to-cdn - Server-side external image downloader & CDN uploader
@@ -3239,7 +4520,7 @@ async function buildInstagramMetaFromApifyItems(
   const cleanUsername = ownerUsername.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() || 'general';
   const ownerFullName = item.ownerFullName || item.owner_fullname || item.owner?.full_name || `@${ownerUsername}`;
 
-  const rawSlidesInput: Array<{ type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }> = [];
+  const rawSlidesInput: Array<{ type: 'video' | 'image'; videoUrl?: string; imageUrl?: string; node?: any }> = [];
   const seenSlideKeys = new Set<string>();
 
   const mediaDedupeKey = (urlStr?: string): string => {
@@ -3252,7 +4533,7 @@ async function buildInstagramMetaFromApifyItems(
     }
   };
 
-  const pushRawSlide = (type: 'video' | 'image', vidUrl?: string, imgUrl?: string) => {
+  const pushRawSlide = (type: 'video' | 'image', vidUrl?: string, imgUrl?: string, nodeObj?: any) => {
     const cleanVid = vidUrl ? vidUrl.trim() : '';
     const cleanImg = imgUrl ? imgUrl.trim() : '';
     if (!cleanVid && !cleanImg) return;
@@ -3264,9 +4545,9 @@ async function buildInstagramMetaFromApifyItems(
       seenSlideKeys.add(mediaDedupeKey(cleanImg));
     }
     if (type === 'video' && cleanVid) {
-      rawSlidesInput.push({ type: 'video', videoUrl: cleanVid, imageUrl: cleanImg || undefined });
+      rawSlidesInput.push({ type: 'video', videoUrl: cleanVid, imageUrl: cleanImg || undefined, node: nodeObj });
     } else if (cleanImg) {
-      rawSlidesInput.push({ type: 'image', imageUrl: cleanImg });
+      rawSlidesInput.push({ type: 'image', imageUrl: cleanImg, node: nodeObj });
     }
   };
 
@@ -3304,9 +4585,9 @@ async function buildInstagramMetaFromApifyItems(
         )
       );
       if (isVid && vidUrl) {
-        pushRawSlide('video', vidUrl, imgUrl);
+        pushRawSlide('video', vidUrl, imgUrl, child);
       } else if (imgUrl) {
-        pushRawSlide('image', undefined, imgUrl);
+        pushRawSlide('image', undefined, imgUrl, child);
       }
     }
   }
@@ -3319,8 +4600,8 @@ async function buildInstagramMetaFromApifyItems(
       if (baseShortCode && extraSc && extraSc !== baseShortCode) continue;
       const extraVid = pickVidFromNode(extraItem);
       const extraImg = pickImgFromNode(extraItem);
-      if (extraVid) pushRawSlide('video', extraVid, extraImg);
-      else if (extraImg) pushRawSlide('image', undefined, extraImg);
+      if (extraVid) pushRawSlide('video', extraVid, extraImg, extraItem);
+      else if (extraImg) pushRawSlide('image', undefined, extraImg, extraItem);
       if (Array.isArray(extraItem.images)) {
         for (const u of extraItem.images) {
           const s = typeof u === 'string' ? u.trim() : pickImgFromNode(u);
@@ -3331,10 +4612,10 @@ async function buildInstagramMetaFromApifyItems(
   }
 
   if (rawVideoUrl) {
-    pushRawSlide('video', rawVideoUrl, rawDisplayUrl);
+    pushRawSlide('video', rawVideoUrl, rawDisplayUrl, item);
   }
   for (const vid of rawVideos) {
-    pushRawSlide('video', vid, rawDisplayUrl);
+    pushRawSlide('video', vid, rawDisplayUrl, item);
   }
   for (const imgUrl of rawImages) {
     pushRawSlide('image', undefined, imgUrl);
@@ -3347,17 +4628,29 @@ async function buildInstagramMetaFromApifyItems(
   const cdnImages: string[] = [];
   let cdnPrimaryVideo = rawVideoUrl;
   let cdnPrimaryThumb = '';
+  let primaryAudioStatus: InstagramAudioStatus | undefined;
+  let primarySourceSilent = detectInstagramNativeSilentFlag(item);
 
   const nowPfx = Date.now();
   const targetSlides = rawSlidesInput.slice(0, 16);
-  const slideResults: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string; thumbOnly: string } | null>> = [];
+  const slideResults: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string; thumbOnly: string; audioStatus?: InstagramAudioStatus; sourceSilent?: boolean } | null>> = [];
 
-  const cacheSingleSlide = async (slide: { type: 'video' | 'image'; videoUrl?: string; imageUrl?: string }, i: number) => {
+  const cacheSingleSlide = async (slide: { type: 'video' | 'image'; videoUrl?: string; imageUrl?: string; node?: any }, i: number) => {
     if (slide.type === 'video' && slide.videoUrl) {
-      const [cachedVideo, cachedThumb] = await Promise.all([
+      const [videoGuardRes, cachedThumb] = await Promise.all([
         Promise.race([
-          downloadAndCacheVideo(slide.videoUrl, `ig_vid_slide_${nowPfx}_${i}`, 'instagram', cleanUsername),
-          new Promise<string>((resolve) => setTimeout(() => resolve(slide.videoUrl || ''), 24000))
+          downloadAndCacheInstagramVideoWithAudioGuard({
+            postUrl: cleanDirectUrl || instagramUrl,
+            shortcode,
+            node: slide.node || item,
+            primaryVideoUrl: slide.videoUrl,
+            extraVideoUrls: rawVideos,
+            filenamePrefix: `ig_vid_slide_${nowPfx}_${i}`,
+            sourceName: cleanUsername
+          }),
+          new Promise<{ url: string; audioStatus: InstagramAudioStatus; sourceSilent: boolean }>((resolve) =>
+            setTimeout(() => resolve({ url: slide.videoUrl || '', audioStatus: 'unverified_muted', sourceSilent: false }), 55000)
+          )
         ]),
         slide.imageUrl
           ? Promise.race([
@@ -3369,9 +4662,11 @@ async function buildInstagramMetaFromApifyItems(
       const resolvedThumb = cachedThumb || (slide.imageUrl ? `/api/proxy-image?url=${encodeURIComponent(slide.imageUrl)}` : '');
       return {
         type: 'video' as const,
-        url: cachedVideo || slide.videoUrl,
-        thumbnail: resolvedThumb || cachedVideo || slide.videoUrl,
-        thumbOnly: resolvedThumb
+        url: videoGuardRes.url || slide.videoUrl,
+        thumbnail: resolvedThumb || videoGuardRes.url || slide.videoUrl,
+        thumbOnly: resolvedThumb,
+        audioStatus: videoGuardRes.audioStatus,
+        sourceSilent: videoGuardRes.sourceSilent
       };
     } else if (slide.imageUrl) {
       const cachedImg = await Promise.race([
@@ -3403,7 +4698,11 @@ async function buildInstagramMetaFromApifyItems(
       const val = res.value;
       cdnSlides.push({ type: val.type, url: val.url, thumbnail: val.thumbnail });
       if (val.type === 'video') {
-        if (!cdnPrimaryVideo || cdnPrimaryVideo === rawVideoUrl) cdnPrimaryVideo = val.url;
+        if (!cdnPrimaryVideo || cdnPrimaryVideo === rawVideoUrl) {
+          cdnPrimaryVideo = val.url;
+          primaryAudioStatus = val.audioStatus;
+          if (val.sourceSilent) primarySourceSilent = true;
+        }
         if (!cdnPrimaryThumb && val.thumbOnly) cdnPrimaryThumb = val.thumbOnly;
       } else {
         cdnImages.push(val.url);
@@ -3433,10 +4732,14 @@ async function buildInstagramMetaFromApifyItems(
     return null;
   }
 
-  const providerMetadata = buildProviderMetadataFromApify(
-    items.length === 1 ? item : items,
-    typeof extraData?.actorId === 'string' ? extraData.actorId : undefined
-  );
+  const providerMetadata = {
+    ...buildProviderMetadataFromApify(
+      items.length === 1 ? item : items,
+      typeof extraData?.actorId === 'string' ? extraData.actorId : undefined
+    ),
+    ...(primaryAudioStatus ? { audioStatus: primaryAudioStatus } : {}),
+    ...(primarySourceSilent ? { sourceSilent: true } : {})
+  };
 
   return {
     success: true,
@@ -3464,6 +4767,8 @@ async function buildInstagramMetaFromApifyItems(
       commentsCount: item.commentsCount,
       videoUrl: cdnPrimaryVideo,
       slidesCount: cdnSlides.length,
+      ...(primaryAudioStatus ? { audioStatus: primaryAudioStatus } : {}),
+      ...(primarySourceSilent ? { sourceSilent: true } : {}),
       ...extraData
     }
   };
@@ -3642,7 +4947,10 @@ async function extractViaAgeRestrictedAltApiDetailed(
           const hasDuration = Number(contentObj.duration_seconds || post.duration_seconds || 0) > 0;
 
           const limitedMediaList = rawMediaList.slice(0, 16);
-          const scSlideSettled: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string }>> = [];
+          const scSlideSettled: Array<PromiseSettledResult<{ type: 'video' | 'image'; url: string; thumbnail: string; audioStatus?: InstagramAudioStatus; sourceSilent?: boolean }>> = [];
+          const scNativeSilent = detectInstagramNativeSilentFlag(post) || detectInstagramNativeSilentFlag(extObj) || detectInstagramNativeSilentFlag(contentObj);
+          const scExtraVidUrls = limitedMediaList.filter((u) => /\.(?:mp4|mov|webm|m3u8)(?:\?|$)/i.test(u) || /video_url|mime_type=video/i.test(u));
+
           for (let start = 0; start < limitedMediaList.length; start += 4) {
             const chunk = limitedMediaList.slice(start, start + 4);
             const settled = await Promise.allSettled(
@@ -3658,6 +4966,29 @@ async function extractViaAgeRestrictedAltApiDetailed(
                 );
 
                 if (looksLikeVideo) {
+                  if (platform === 'instagram') {
+                    const igGuard = await Promise.race([
+                      downloadAndCacheInstagramVideoWithAudioGuard({
+                        postUrl: targetUrl,
+                        node: extObj && Object.keys(extObj).length > 0 ? extObj : post,
+                        primaryVideoUrl: mediaUrl,
+                        extraVideoUrls: scExtraVidUrls,
+                        nativeSilentHint: scNativeSilent,
+                        filenamePrefix: `sc18_vid_${nowPfx}_${i}`,
+                        sourceName: safeUserKey
+                      }),
+                      new Promise<{ url: string; audioStatus: InstagramAudioStatus; sourceSilent: boolean }>((resolve) =>
+                        setTimeout(() => resolve({ url: mediaUrl, audioStatus: 'unverified_muted', sourceSilent: false }), 45000)
+                      )
+                    ]);
+                    return {
+                      type: 'video' as const,
+                      url: igGuard.url || mediaUrl,
+                      thumbnail: cdnPrimaryThumb || '',
+                      audioStatus: igGuard.audioStatus,
+                      sourceSilent: igGuard.sourceSilent
+                    };
+                  }
                   const cachedVid = await Promise.race([
                     downloadAndCacheVideo(mediaUrl, `sc18_vid_${nowPfx}_${i}`, platform, safeUserKey),
                     new Promise<string>((resolve) => setTimeout(() => resolve(mediaUrl), 18000))
@@ -3685,11 +5016,17 @@ async function extractViaAgeRestrictedAltApiDetailed(
             scSlideSettled.push(...settled);
           }
 
+          let scPrimaryAudioStatus: InstagramAudioStatus | undefined;
+          let scPrimarySourceSilent = scNativeSilent;
           for (const item of scSlideSettled) {
             if (item.status === 'fulfilled' && item.value) {
               const val = item.value;
               if (val.type === 'video') {
-                if (!cdnPrimaryVideo) cdnPrimaryVideo = val.url;
+                if (!cdnPrimaryVideo) {
+                  cdnPrimaryVideo = val.url;
+                  scPrimaryAudioStatus = val.audioStatus;
+                  if (val.sourceSilent) scPrimarySourceSilent = true;
+                }
                 cdnSlides.push({ type: 'video', url: val.url, thumbnail: cdnPrimaryThumb || val.thumbnail || '' });
               } else {
                 cdnImages.push(val.url);
@@ -3738,7 +5075,11 @@ async function extractViaAgeRestrictedAltApiDetailed(
 
           console.log(`[18+ Alt API SocialCrawl SUCCESS via ${candidate.name}] Extracted ${targetUrl} | Slides: ${cdnSlides.length} | Video: ${!!cdnPrimaryVideo} | Credits remaining: ${remCredits ?? 'n/a'}`);
 
-          const providerMetadata = buildProviderMetadataFromSocialCrawl(envelope, requestUrl);
+          const providerMetadata = {
+            ...buildProviderMetadataFromSocialCrawl(envelope, requestUrl),
+            ...(scPrimaryAudioStatus ? { audioStatus: scPrimaryAudioStatus } : {}),
+            ...(scPrimarySourceSilent ? { sourceSilent: true } : {})
+          };
 
           return {
             apiLabel: `SocialCrawl.dev (${candidate.name})`,
@@ -3772,7 +5113,9 @@ async function extractViaAgeRestrictedAltApiDetailed(
                 creditsUsed: envelope?.credits_used,
                 creditsRemaining: remCredits,
                 videoUrl: cdnPrimaryVideo || undefined,
-                slidesCount: cdnSlides.length
+                slidesCount: cdnSlides.length,
+                ...(scPrimaryAudioStatus ? { audioStatus: scPrimaryAudioStatus } : {}),
+                ...(scPrimarySourceSilent ? { sourceSilent: true } : {})
               }
             }
           };
@@ -4406,14 +5749,6 @@ async function fetchInstagramViaApifyDetailed(instagramUrl: string): Promise<Ins
   }
 }
 
-function decodeInstagramEscapedUrl(raw: string): string {
-  return raw
-    .replace(/\\u0026/gi, '&')
-    .replace(/\\\//g, '/')
-    .replace(/&amp;/g, '&')
-    .trim();
-}
-
 // Helper to fetch Instagram via public embed frames & OG meta (VPS-friendly, zero third-party dead DNS)
 async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<ExtractedMetaResult | null> {
   const shortcode = extractInstagramShortcode(instagramUrl);
@@ -4427,12 +5762,18 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
   let rawThumb = '';
   let rawVideo = '';
   const collectedRawSlides: Array<{ type: 'video' | 'image'; url: string; thumbnail?: string }> = [];
+  const collectedBridgeExtraVideos: string[] = [];
+  const collectedBridgeDashManifests: string[] = [];
+  let bridgeNativeSilent = false;
   const seenSlideKeys = new Set<string>();
   const isReel = /\/(?:reel|reels)\//i.test(instagramUrl);
 
   const pushUniqueSlide = (type: 'video' | 'image', url: string, thumbnail?: string) => {
     const clean = decodeInstagramEscapedUrl(url);
     if (!clean || clean.includes('rsrc.php') || clean.includes('s150x150') || clean.includes('s320x320')) return;
+    if (type === 'video' && !collectedBridgeExtraVideos.includes(clean)) {
+      collectedBridgeExtraVideos.push(clean);
+    }
     const key = (() => {
       try {
         return new URL(clean).pathname;
@@ -4447,6 +5788,31 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
 
   const parseEmbedHtml = (html: string) => {
     if (!html) return;
+
+    if (/"has_audio"\s*:\s*false/i.test(html)) {
+      bridgeNativeSilent = true;
+    }
+
+    for (const m of html.matchAll(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/gi)) {
+      if (m[1]) {
+        const u = decodeInstagramEscapedUrl(m[1]);
+        if (u && !collectedBridgeExtraVideos.includes(u)) collectedBridgeExtraVideos.push(u);
+      }
+    }
+    for (const m of html.matchAll(/"playable_url"\s*:\s*"([^"]+)"/gi)) {
+      if (m[1]) {
+        const u = decodeInstagramEscapedUrl(m[1]);
+        if (u && !collectedBridgeExtraVideos.includes(u)) collectedBridgeExtraVideos.push(u);
+      }
+    }
+    for (const m of html.matchAll(/"video_dash_manifest"\s*:\s*"((?:[^"\\]|\\.)*)"/gi)) {
+      if (m[1]) {
+        const xml = unescapeXmlEntities(m[1]);
+        if (xml.includes('<AdaptationSet') && !collectedBridgeDashManifests.includes(xml)) {
+          collectedBridgeDashManifests.push(xml);
+        }
+      }
+    }
 
     // Collect all carousel slides from inline JSON / media tags
     for (const m of html.matchAll(/"video_url"\s*:\s*"([^"]+)"/gi)) {
@@ -4475,6 +5841,8 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
     if (!rawVideo) {
       const vidMatch =
         html.match(/<video[^>]+src=["']([^"']+)["']/i) ||
+        html.match(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/i) ||
+        html.match(/"playable_url"\s*:\s*"([^"]+)"/i) ||
         html.match(/"video_url"\s*:\s*"([^"]+)"/i);
       if (vidMatch && vidMatch[1]) {
         rawVideo = decodeInstagramEscapedUrl(vidMatch[1]);
@@ -4653,8 +6021,22 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
   }
 
   let cdnVideo = '';
+  let bridgeAudioStatus: InstagramAudioStatus | undefined;
+  let bridgeSourceSilent = bridgeNativeSilent;
   if (rawVideo) {
-    cdnVideo = await downloadAndCacheVideo(rawVideo, `ig_bridge_vid_${shortcode}`, 'instagram', cleanUser);
+    const bridgeVidRes = await downloadAndCacheInstagramVideoWithAudioGuard({
+      postUrl: instagramUrl,
+      shortcode,
+      primaryVideoUrl: rawVideo,
+      extraVideoUrls: collectedBridgeExtraVideos,
+      extraDashManifests: collectedBridgeDashManifests,
+      nativeSilentHint: bridgeNativeSilent,
+      filenamePrefix: `ig_bridge_vid_${shortcode}`,
+      sourceName: cleanUser
+    });
+    cdnVideo = bridgeVidRes.url;
+    bridgeAudioStatus = bridgeVidRes.audioStatus;
+    if (bridgeVidRes.sourceSilent) bridgeSourceSilent = true;
   }
 
   const cdnSlides: MediaSlide[] = [];
@@ -4668,8 +6050,17 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
         chunk.map(async (s, offset) => {
           const idx = start + offset;
           if (s.type === 'video') {
-            const vid = await downloadAndCacheVideo(s.url, `ig_bridge_slide_vid_${shortcode}_${idx}`, 'instagram', cleanUser);
-            return { type: 'video' as const, url: vid || s.url, thumbnail: cdnThumb || s.thumbnail };
+            const vidRes = await downloadAndCacheInstagramVideoWithAudioGuard({
+              postUrl: instagramUrl,
+              shortcode,
+              primaryVideoUrl: s.url,
+              extraVideoUrls: collectedBridgeExtraVideos,
+              extraDashManifests: collectedBridgeDashManifests,
+              nativeSilentHint: bridgeNativeSilent,
+              filenamePrefix: `ig_bridge_slide_vid_${shortcode}_${idx}`,
+              sourceName: cleanUser
+            });
+            return { type: 'video' as const, url: vidRes.url || s.url, thumbnail: cdnThumb || s.thumbnail };
           }
           const img = await downloadAndCacheImage(s.url, `ig_bridge_slide_img_${shortcode}_${idx}`, 'instagram', cleanUser);
           const finalImg = img || `/api/proxy-image?url=${encodeURIComponent(s.url)}`;
@@ -4712,7 +6103,9 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
         bridge: true,
         shortcode,
         videoUrl: cdnVideo,
-        slidesCount: cdnSlides.length
+        slidesCount: cdnSlides.length,
+        ...(bridgeAudioStatus ? { audioStatus: bridgeAudioStatus } : {}),
+        ...(bridgeSourceSilent ? { sourceSilent: true } : {})
       }
     };
   }
@@ -5805,6 +7198,7 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
   if (isTombstoned(db, contentId)) {
     return res.status(410).json({ success: false, error: 'This content id was permanently deleted' });
   }
+  const prevDeletedNotice = findDeletedSourceMatch(db, url);
   const existingIdx = db.contents.findIndex((c: any) => c.id === contentId);
   const newItem = {
     id: contentId,
@@ -5845,15 +7239,25 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
     ...(req.body.providerMetadata && typeof req.body.providerMetadata === 'object' ? { providerMetadata: req.body.providerMetadata } : {}),
     ...(req.body.data && typeof req.body.data === 'object' ? { data: req.body.data } : {}),
     hasCustomTitle: Boolean(req.body.hasCustomTitle && typeof title === 'string' && title.trim()),
-    hasCustomDescription: Boolean(req.body.hasCustomDescription && typeof description === 'string' && description.trim())
+    hasCustomDescription: Boolean(req.body.hasCustomDescription && typeof description === 'string' && description.trim()),
+    ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {})
   };
 
   if (existingIdx >= 0) {
     const existingItem = db.contents[existingIdx];
+    const preservedNotice = prevDeletedNotice || existingItem?.previouslyDeletedNotice;
     if (existingItem && existingItem.needsEnrichment === false && newItem.needsEnrichment === true) {
-      db.contents[existingIdx] = { ...newItem, ...existingItem };
+      db.contents[existingIdx] = {
+        ...newItem,
+        ...existingItem,
+        ...(preservedNotice ? { previouslyDeletedNotice: preservedNotice } : {})
+      };
     } else {
-      db.contents[existingIdx] = { ...existingItem, ...newItem };
+      db.contents[existingIdx] = {
+        ...existingItem,
+        ...newItem,
+        ...(preservedNotice ? { previouslyDeletedNotice: preservedNotice } : {})
+      };
     }
   } else {
     db.contents.unshift(newItem);
@@ -5892,7 +7296,12 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
     });
   }
 
-  res.status(201).json({ success: true, data: newItem });
+  res.status(201).json({
+    success: true,
+    data: newItem,
+    previouslyDeleted: Boolean(prevDeletedNotice),
+    ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice, reminderMessage: prevDeletedNotice.message } : {})
+  });
 });
 
 // 2.1 POST /api/contents/:id/enrich & GET /api/contents/:id/enrich - Synchronize/enrich content metadata & CDN cover
@@ -6014,8 +7423,14 @@ const handleContentUpdate = async (req: Request, res: Response) => {
   }
   delete updates.id; // the id can never be changed through an update
 
-  if (explicitRestore && db.deletedIds) {
-    db.deletedIds = db.deletedIds.filter((dId) => dId !== id && dId !== cleanId);
+  if (explicitRestore) {
+    if (db.deletedIds) {
+      db.deletedIds = db.deletedIds.filter((dId) => dId !== id && dId !== cleanId);
+    }
+    clearSoftDeletedSourceHistory(db, db.contents[index]);
+    if (db.contents[index]?.previouslyDeletedNotice?.deleteKind === 'soft') {
+      delete db.contents[index].previouslyDeletedNotice;
+    }
   }
 
   db.contents[index] = { ...db.contents[index], ...updates };
@@ -6052,6 +7467,7 @@ app.post('/api/contents/:id/soft-delete', requireAdminAuth, (req: Request, res: 
   if (!(db as any).softDeletedIds.includes(id)) (db as any).softDeletedIds.push(id);
   if (!(db as any).softDeletedIds.includes(cleanId)) (db as any).softDeletedIds.push(cleanId);
 
+  recordDeletedSourceHistory(db, target, 'soft');
   saveDatabase(db);
   res.json({ success: true, data: target, message: 'Content soft-deleted to trash bin' });
 });
@@ -6069,6 +7485,10 @@ app.post('/api/contents/:id/restore', requireAdminAuth, (req: Request, res: Resp
     target.isArchived = false;
     delete target.deletedAt;
     delete target.archivedAt;
+    clearSoftDeletedSourceHistory(db, target);
+    if (target.previouslyDeletedNotice?.deleteKind === 'soft') {
+      delete target.previouslyDeletedNotice;
+    }
   }
 
   if (db.deletedIds) {
@@ -6083,10 +7503,19 @@ app.post('/api/contents/:id/restore', requireAdminAuth, (req: Request, res: Resp
 });
 
 // Dedicated POST & DELETE for permanent deletion
-const handlePermanentDelete = (req: Request, res: Response) => {
+const handlePermanentDelete = async (req: Request, res: Response) => {
   const { id } = req.params;
   const db = loadDatabase();
   const cleanId = id.replace(/^(post|content)-/, '');
+
+  const targets = (db.contents || []).filter((c) => matchesContentId(c, id));
+  const candidateMediaUrls: string[] = [];
+  for (const target of targets) {
+    recordDeletedSourceHistory(db, target, 'permanent');
+    for (const mediaUrl of collectContentMediaUrls(target)) {
+      if (!candidateMediaUrls.includes(mediaUrl)) candidateMediaUrls.push(mediaUrl);
+    }
+  }
 
   db.contents = db.contents.filter((c) => !matchesContentId(c, id));
   if (!db.deletedIds) db.deletedIds = [];
@@ -6105,7 +7534,29 @@ const handlePermanentDelete = (req: Request, res: Response) => {
     }
   }
   saveDatabase(db);
-  res.json({ success: true, message: 'Content deleted permanently' });
+
+  let cdnCleanup: any = null;
+  if (candidateMediaUrls.length > 0) {
+    const survivingKeys = new Set<string>();
+    for (const item of db.contents || []) {
+      for (const u of collectContentMediaUrls(item)) {
+        survivingKeys.add(normalizeMediaReferenceKey(u));
+      }
+    }
+    const orphanUrls = candidateMediaUrls.filter((u) => !survivingKeys.has(normalizeMediaReferenceKey(u)));
+    if (orphanUrls.length > 0) {
+      cdnCleanup = await Promise.race([
+        cleanupOrphanMediaFromCdnAndDisk(orphanUrls, id),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+      ]);
+    }
+  }
+
+  res.json({
+    success: true,
+    message: 'Content deleted permanently',
+    ...(cdnCleanup ? { cdnCleanup } : {})
+  });
 };
 
 app.delete('/api/contents/:id', requireAdminAuth, handlePermanentDelete);
@@ -7362,43 +8813,64 @@ function resolveBatchInputSource(rawInput: string, requestedType: string): {
   };
 }
 
-app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, res: Response) => {
+interface SourceFeedFetchResult {
+  success: boolean;
+  statusCode?: number;
+  platform?: BatchSourceFeedItem['platform'];
+  normalizedUrl?: string;
+  sourceName?: string;
+  sourceHandle?: string;
+  page?: number;
+  pageSize?: number;
+  totalCount?: number | null;
+  hasMore?: boolean;
+  items?: BatchSourceFeedItem[];
+  message?: string;
+}
+
+async function fetchSourceFeedPageInternal(params: {
+  url: string;
+  sourceType?: string;
+  page?: number;
+  bypassCache?: boolean;
+}): Promise<SourceFeedFetchResult> {
+  const { url, sourceType = 'auto', page = 1, bypassCache = false } = params;
+  const pageNum = Math.max(1, Number(page) || 1);
+  const PAGE_SIZE = 10;
+
+  if (!url || !String(url).trim()) {
+    return { success: false, statusCode: 400, message: 'آدرس منبع یا شناسه کانال/صفحه را وارد کنید.' };
+  }
+
+  const resolved = resolveBatchInputSource(String(url), String(sourceType));
+  const cacheKey = `${resolved.platform}:${resolved.normalizedUrl.toLowerCase()}`;
+  const db = loadDatabase();
+
+  const buildPageResult = (
+    items: BatchSourceFeedItem[],
+    sourceName: string,
+    sourceHandle: string,
+    hasMore: boolean,
+    totalCount?: number,
+    message?: string
+  ): SourceFeedFetchResult => ({
+    success: true,
+    platform: resolved.platform,
+    normalizedUrl: resolved.normalizedUrl,
+    sourceName,
+    sourceHandle,
+    page: pageNum,
+    pageSize: PAGE_SIZE,
+    totalCount: totalCount ?? null,
+    hasMore,
+    items,
+    message
+  });
+
+  if (bypassCache) {
+    sourceFeedCache.delete(cacheKey);
+  }
   try {
-    const { url, sourceType = 'auto', page = 1 } = req.body || {};
-    const pageNum = Math.max(1, Number(page) || 1);
-    const PAGE_SIZE = 10;
-
-    if (!url || !String(url).trim()) {
-      return res.status(400).json({ success: false, message: 'آدرس منبع یا شناسه کانال/صفحه را وارد کنید.' });
-    }
-
-    const resolved = resolveBatchInputSource(String(url), String(sourceType));
-    const cacheKey = `${resolved.platform}:${resolved.normalizedUrl.toLowerCase()}`;
-    const db = loadDatabase();
-    const existingSet = new Set(
-      (db.contents || [])
-        .filter((c: any) => !c.isDeleted && c.url)
-        .map((c: any) => normalizeFeedUrlForDedup(c.url))
-    );
-
-    const annotatePage = (items: BatchSourceFeedItem[], sourceName: string, sourceHandle: string, hasMore: boolean, totalCount?: number, message?: string) => {
-      const annotated = items.map((it) => ({
-        ...it,
-        alreadyExists: existingSet.has(normalizeFeedUrlForDedup(it.url))
-      }));
-      return res.json({
-        success: true,
-        platform: resolved.platform,
-        sourceName,
-        sourceHandle,
-        page: pageNum,
-        pageSize: PAGE_SIZE,
-        totalCount: totalCount ?? null,
-        hasMore,
-        items: annotated,
-        message
-      });
-    };
     // 1. APARAT CHANNEL FEED (Native 10-per-page API)
     if (resolved.platform === 'aparat') {
       const uname = resolved.handle;
@@ -7433,7 +8905,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
         tags: ['آپارات', 'ویدیو', uname]
       }));
 
-      return annotatePage(items, channelName, `@${uname}`, hasMore);
+      return buildPageResult(items, channelName, `@${uname}`, hasMore);
     }
 
     // 2. TELEGRAM CHANNEL FEED (Cumulative page cache with ?before= cursor for exact 10-per-page slices)
@@ -7551,7 +9023,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
       const start = (pageNum - 1) * PAGE_SIZE;
       const slice = cached.items.slice(start, start + PAGE_SIZE);
       const hasMore = cached.items.length > start + PAGE_SIZE || (!exhausted && Boolean(lowestId && lowestId > 1));
-      return annotatePage(slice, cached.sourceName, cached.sourceHandle, hasMore);
+      return buildPageResult(slice, cached.sourceName, cached.sourceHandle, hasMore);
     }
 
     // 3. YOUTUBE CHANNEL FEED (ytInitialData videos tab + RSS XML fallback -> 10 per page)
@@ -7799,7 +9271,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
         if (cached.extraMeta) cached.extraMeta.descCheckedIds = descCheckedIds;
       }
 
-      return annotatePage(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
+      return buildPageResult(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
     }
 
     // 4. INSTAGRAM PAGE FEED (Apify Scraper -> 10 per page)
@@ -7862,10 +9334,11 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
             });
           }
         } else {
-          return res.status(400).json({
+          return {
             success: false,
+            statusCode: 400,
             message: 'برای دریافت فهرست پست‌های یک پیج اینستاگرام، توکن Apify در تنظیمات سایت لازم است.'
-          });
+          };
         }
 
         cached = { fetchedAt: Date.now(), platform: 'instagram', sourceName, sourceHandle: `@${uname}`, items };
@@ -7874,17 +9347,18 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
 
       const start = (pageNum - 1) * PAGE_SIZE;
       const slice = cached.items.slice(start, start + PAGE_SIZE);
-      return annotatePage(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
+      return buildPageResult(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
     }
 
     // 5. WEBSITE / BLOG FEED (WordPress REST -> RSS/Atom -> HTML Article Links, 10 per page)
     const targetWebUrl = resolved.normalizedUrl;
     const urlCheck = isSafeUrl(targetWebUrl);
     if (!urlCheck.safe || !urlCheck.parsedUrl) {
-      return res.status(400).json({
+      return {
         success: false,
+        statusCode: 400,
         message: 'آدرس وب‌سایت واردشده معتبر نیست.'
-      });
+      };
     }
     const baseOrigin = urlCheck.parsedUrl.origin;
     const siteHost = urlCheck.parsedUrl.hostname.replace(/^www\./, '');
@@ -7928,7 +9402,7 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
           };
         });
         const hasMore = totalPages ? pageNum < totalPages : items.length >= PAGE_SIZE;
-        return annotatePage(items, siteHost, `@${siteHost}`, hasMore, totalHeader);
+        return buildPageResult(items, siteHost, `@${siteHost}`, hasMore, totalHeader);
       }
     }
 
@@ -8073,14 +9547,769 @@ app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, 
 
     const start = (pageNum - 1) * PAGE_SIZE;
     const slice = cached.items.slice(start, start + PAGE_SIZE);
-    return annotatePage(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
+    return buildPageResult(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
   } catch (err: any) {
-    console.warn('[Admin Fetch Source Feed Error]:', err.message);
-    return res.status(400).json({
+    console.warn('[Fetch Source Feed Error]:', err.message);
+    return {
       success: false,
+      statusCode: 400,
       message: `خطا در خواندن محتواهای منبع: ${err.message}`
+    };
+  }
+}
+
+app.post('/api/admin/fetch-source-feed', requireAdminAuth, async (req: Request, res: Response) => {
+  const { url, sourceType = 'auto', page = 1 } = req.body || {};
+  const result = await fetchSourceFeedPageInternal({ url, sourceType, page });
+  if (!result.success) {
+    return res.status(result.statusCode || 400).json({
+      success: false,
+      message: result.message || 'خطا در خواندن محتواهای منبع'
     });
   }
+
+  const db = loadDatabase();
+  const existingSet = new Set(
+    (db.contents || [])
+      .filter((c: any) => !c.isDeleted && c.url)
+      .map((c: any) => normalizeFeedUrlForDedup(c.url))
+  );
+
+  return res.json({
+    success: true,
+    platform: result.platform,
+    sourceName: result.sourceName,
+    sourceHandle: result.sourceHandle,
+    page: result.page,
+    pageSize: result.pageSize,
+    totalCount: result.totalCount ?? null,
+    hasMore: Boolean(result.hasMore),
+    items: (result.items || []).map((it) => ({
+      ...it,
+      alreadyExists: existingSet.has(normalizeFeedUrlForDedup(it.url))
+    })),
+    message: result.message
+  });
+});
+
+// 8.1.2 Auto-Feed Reader (24-Hour Sequential Queue + Full CDN Media Upload + Pending Approval)
+const AUTO_FEED_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const AUTO_FEED_MAX_SEEN_URLS = 350;
+
+function inferAutoFeedCategory(
+  platform: BatchSourceFeedItem['platform'],
+  title: string,
+  description: string,
+  tags: string[] = []
+): 'tech' | 'ai' | 'programming' | 'design' | 'business' | 'science' | 'entertainment' {
+  const combined = `${title} ${description} ${tags.join(' ')}`.toLowerCase();
+  const scores: Record<'ai' | 'programming' | 'design' | 'business' | 'science' | 'entertainment' | 'tech', number> = {
+    ai: 0,
+    programming: 0,
+    design: 0,
+    business: 0,
+    science: 0,
+    entertainment: 0,
+    tech: 0
+  };
+
+  const keywordGroups: Array<{ cat: keyof typeof scores; patterns: RegExp[] }> = [
+    {
+      cat: 'ai',
+      patterns: [/\bai\b/gi, /هوش مصنوعی/gi, /\bgpt\b/gi, /\bllm\b/gi, /پرامپت/gi, /ماشین لرن/gi, /deep learning/gi, /claude/gi, /gemini/gi, /openai/gi, /midjourney/gi, /چت‌جی‌پی‌تی/gi, /ایجنت/gi]
+    },
+    {
+      cat: 'programming',
+      patterns: [/کدنویسی/gi, /برنامه‌نویسی/gi, /\breact\b/gi, /\bjavascript\b/gi, /\btypescript\b/gi, /\bpython\b/gi, /تایپ‌اسکریپت/gi, /جاوااسکریپت/gi, /فرانت‌اند/gi, /بک‌اند/gi, /\bvscode\b/gi, /\bgit\b/gi, /\bapi\b/gi, /\bdocker\b/gi, /\bnode\.?js\b/gi, /برنامه نویسی/gi]
+    },
+    {
+      cat: 'design',
+      patterns: [/\bui\b/gi, /\bux\b/gi, /دیزاین/gi, /طراحی/gi, /فیگما/gi, /\bfigma\b/gi, /رابط کاربری/gi, /تجربه کاربری/gi, /گرافیک/gi, /موشن/gi, /فتوشاپ/gi]
+    },
+    {
+      cat: 'business',
+      patterns: [/استارتاپ/gi, /کسب‌وکار/gi, /کسب و کار/gi, /کارآفرینی/gi, /مارکتینگ/gi, /\bmvp\b/gi, /سرمایه‌گذاری/gi, /بیزینس/gi, /درآمد/gi, /فروش/gi, /\bsaas\b/gi]
+    },
+    {
+      cat: 'science',
+      patterns: [/علمی/gi, /دانش/gi, /پژوهش/gi, /فیزیک/gi, /نجوم/gi, /پزشکی/gi, /فضا/gi, /ناسا/gi, /بیولوژی/gi, /کوانتوم/gi]
+    },
+    {
+      cat: 'entertainment',
+      patterns: [/سرگرمی/gi, /پادکست/gi, /گیم/gi, /بازی/gi, /فیلم/gi, /سریال/gi, /سینما/gi, /موزیک/gi, /موسیقی/gi, /ولاگ/gi, /طنز/gi]
+    },
+    {
+      cat: 'tech',
+      patterns: [/تکنولوژی/gi, /فناوری/gi, /سخت‌افزار/gi, /گجت/gi, /موبایل/gi, /دیتابیس/gi, /سرور/gi, /لینوکس/gi, /اپل/gi, /اندروید/gi, /امنیت/gi]
+    }
+  ];
+
+  for (const group of keywordGroups) {
+    for (const pat of group.patterns) {
+      const matches = combined.match(pat);
+      if (matches) scores[group.cat] += matches.length * 2;
+    }
+  }
+
+  // Platform-aware tie-breaker affinity
+  if (platform === 'youtube' || platform === 'aparat') {
+    scores.entertainment += 0.5;
+  } else if (platform === 'instagram') {
+    scores.design += 0.35;
+    scores.entertainment += 0.25;
+  } else {
+    scores.tech += 0.5;
+  }
+
+  let bestCat: keyof typeof scores = platform === 'youtube' || platform === 'aparat' ? 'entertainment' : 'tech';
+  let bestScore = -1;
+  for (const [cat, score] of Object.entries(scores) as Array<[keyof typeof scores, number]>) {
+    if (score > bestScore) {
+      bestScore = score;
+      bestCat = cat;
+    }
+  }
+  return bestCat;
+}
+
+async function ingestAutoFeedItemToPending(
+  feedItem: BatchSourceFeedItem,
+  source: AutoFeedSourceEntry,
+  itemIndex: number
+): Promise<any | null> {
+  const cleanUrl = String(feedItem.url || '').trim();
+  if (!cleanUrl) return null;
+
+  let working = { ...feedItem };
+  const needsMediaOrFullArticle =
+    working.platform === 'article' ||
+    working.platform === 'telegram' ||
+    (working.platform === 'instagram' && !working.thumbnail && !working.videoUrl && (!working.slides || working.slides.length === 0));
+
+  let extractedArticleContent = '';
+  let extractedAuthorName = '';
+  let extractedAuthorHandle = '';
+  let extractedProviderMeta = working.providerMetadata;
+
+  if (needsMediaOrFullArticle) {
+    try {
+      const meta = await Promise.race([
+        extractMetadataForUrl(cleanUrl),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 22000))
+      ]);
+      if (meta && meta.success && !meta.data?.instantFallback) {
+        if (meta.title && (!working.title || working.title.startsWith('پست #') || working.title === 'مقاله وب')) {
+          working.title = meta.title;
+        }
+        if (meta.description && (!working.description || working.description.length < meta.description.length)) {
+          working.description = meta.description;
+        }
+        if (meta.thumbnail || meta.image) {
+          working.thumbnail = meta.thumbnail || meta.image || working.thumbnail;
+        }
+        if (meta.videoUrl) {
+          working.videoUrl = meta.videoUrl;
+        }
+        if (Array.isArray(meta.slides) && meta.slides.length > 0 && (!working.slides || working.slides.length === 0)) {
+          working.slides = meta.slides;
+        }
+        if (Array.isArray(meta.images) && meta.images.length > 0 && (!working.images || working.images.length === 0)) {
+          working.images = meta.images;
+        }
+        if (meta.mediaType) {
+          working.mediaType = meta.mediaType;
+        }
+        if (Array.isArray(meta.tags) && meta.tags.length > 0) {
+          working.tags = Array.from(new Set([...(working.tags || []), ...meta.tags]));
+        }
+        if (meta.readingOrWatchTime) {
+          working.readingOrWatchTime = meta.readingOrWatchTime;
+        }
+        if (meta.data?.articleContent) {
+          extractedArticleContent = String(meta.data.articleContent);
+        }
+        if (meta.sourceName || meta.authorName || meta.author) {
+          extractedAuthorName = meta.sourceName || meta.authorName || meta.author || '';
+        }
+        if (meta.sourceHandle) {
+          extractedAuthorHandle = meta.sourceHandle;
+        }
+        if (meta.providerMetadata && !extractedProviderMeta) {
+          extractedProviderMeta = meta.providerMetadata;
+        }
+      }
+    } catch (metaErr: any) {
+      console.warn('[AutoFeed Enrich Notice]', cleanUrl, metaErr?.message);
+    }
+  }
+
+  // Immediate CDN upload of ALL images & videos through the 6-slot CDN queue
+  const folder = working.platform === 'instagram'
+    ? (source.sourceHandle || '').replace(/^@+/, '') || 'autofeed'
+    : 'autofeed';
+  const subDir = working.platform || 'article';
+  const idToken = `af_${Date.now()}_${itemIndex}`;
+  const mediaUploadCache = new Map<string, string>();
+
+  const cacheImageNow = async (rawUrl: string, suffix: string): Promise<string> => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean || !clean.startsWith('http')) return clean;
+    if (clean.includes('upc.geekclub.ir')) return clean;
+    if (mediaUploadCache.has(`img:${clean}`)) return mediaUploadCache.get(`img:${clean}`)!;
+    try {
+      const uploaded = await Promise.race([
+        downloadAndCacheImage(clean, `${idToken}_${suffix}`, subDir, folder),
+        new Promise<string>((resolve) => setTimeout(() => resolve(clean), 25000))
+      ]);
+      const finalUrl = uploaded || clean;
+      mediaUploadCache.set(`img:${clean}`, finalUrl);
+      return finalUrl;
+    } catch {
+      return clean;
+    }
+  };
+
+  let igAudioStatus: InstagramAudioStatus | undefined;
+  let igSourceSilent = false;
+
+  const cacheVideoNow = async (rawUrl: string, suffix: string): Promise<string> => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean || !clean.startsWith('http')) return clean;
+    if (clean.includes('upc.geekclub.ir')) return clean;
+    if (mediaUploadCache.has(`vid:${clean}`)) return mediaUploadCache.get(`vid:${clean}`)!;
+    try {
+      if (working.platform === 'instagram') {
+        const extraVidCandidates = Array.isArray(working.slides)
+          ? working.slides.filter((s: any) => s?.type === 'video' && s?.url).map((s: any) => String(s.url))
+          : [];
+        const guardRes = await Promise.race([
+          downloadAndCacheInstagramVideoWithAudioGuard({
+            postUrl: cleanUrl,
+            primaryVideoUrl: clean,
+            extraVideoUrls: extraVidCandidates,
+            filenamePrefix: `${idToken}_${suffix}`,
+            sourceName: folder
+          }),
+          new Promise<{ url: string; audioStatus: InstagramAudioStatus; sourceSilent: boolean }>((resolve) =>
+            setTimeout(() => resolve({ url: clean, audioStatus: 'unverified_muted', sourceSilent: false }), 60000)
+          )
+        ]);
+        const finalUrl = guardRes.url || clean;
+        igAudioStatus = guardRes.audioStatus;
+        if (guardRes.sourceSilent) igSourceSilent = true;
+        mediaUploadCache.set(`vid:${clean}`, finalUrl);
+        return finalUrl;
+      }
+      const uploaded = await Promise.race([
+        downloadAndCacheVideo(clean, `${idToken}_${suffix}`, subDir, folder),
+        new Promise<string>((resolve) => setTimeout(() => resolve(clean), 60000))
+      ]);
+      const finalUrl = uploaded || clean;
+      mediaUploadCache.set(`vid:${clean}`, finalUrl);
+      return finalUrl;
+    } catch {
+      return clean;
+    }
+  };
+
+  const finalThumbnail = working.thumbnail ? await cacheImageNow(working.thumbnail, 'cover') : '';
+  const finalVideoUrl = working.videoUrl ? await cacheVideoNow(working.videoUrl, 'video') : '';
+
+  const rawSlides = Array.isArray(working.slides) ? working.slides : [];
+  const finalSlides: MediaSlide[] = [];
+  for (let sIdx = 0; sIdx < rawSlides.length; sIdx++) {
+    const slide = rawSlides[sIdx];
+    if (!slide || !slide.url) continue;
+    if (slide.type === 'video') {
+      const cachedSlideVid = await cacheVideoNow(slide.url, `sv_${sIdx}`);
+      const cachedSlideThumb = slide.thumbnail
+        ? await cacheImageNow(slide.thumbnail, `st_${sIdx}`)
+        : finalThumbnail;
+      finalSlides.push({
+        type: 'video',
+        url: cachedSlideVid,
+        ...(cachedSlideThumb ? { thumbnail: cachedSlideThumb } : {})
+      });
+    } else {
+      const cachedSlideImg = await cacheImageNow(slide.url, `si_${sIdx}`);
+      finalSlides.push({
+        type: 'image',
+        url: cachedSlideImg,
+        thumbnail: cachedSlideImg
+      });
+    }
+  }
+
+  const rawImages = Array.isArray(working.images) ? working.images : [];
+  const finalImages: string[] = [];
+  for (let iIdx = 0; iIdx < rawImages.length; iIdx++) {
+    const imgUrl = await cacheImageNow(rawImages[iIdx], `img_${iIdx}`);
+    if (imgUrl) finalImages.push(imgUrl);
+  }
+
+  const category = inferAutoFeedCategory(
+    working.platform,
+    working.title || '',
+    working.description || '',
+    working.tags || []
+  );
+
+  const newId = `content-${Date.now()}-af-${itemIndex}-${Math.random().toString(36).slice(2, 6)}`;
+  const displaySourceName = extractedAuthorName || working.sourceName || source.sourceName || 'گیک کلاب';
+  const displayHandle = extractedAuthorHandle || working.sourceHandle || source.sourceHandle || '@geek';
+
+  const prevDeletedNotice = findDeletedSourceMatch(loadDatabase(), cleanUrl);
+  const finalProviderMeta =
+    extractedProviderMeta && typeof extractedProviderMeta === 'object'
+      ? {
+          ...extractedProviderMeta,
+          ...(igAudioStatus ? { audioStatus: igAudioStatus } : {}),
+          ...(igSourceSilent ? { sourceSilent: true } : {})
+        }
+      : igAudioStatus || igSourceSilent
+      ? {
+          provider: 'autofeed',
+          fetchedAt: new Date().toISOString(),
+          ...(igAudioStatus ? { audioStatus: igAudioStatus } : {}),
+          ...(igSourceSilent ? { sourceSilent: true } : {})
+        }
+      : undefined;
+
+  return {
+    id: newId,
+    title: working.title || 'محتوای اشتراک‌گذاری شده',
+    description: working.description || '',
+    url: cleanUrl,
+    platform: working.platform || source.platform || 'article',
+    embedUrl: working.embedUrl || cleanUrl,
+    thumbnail: finalThumbnail || finalSlides.find((s) => s.thumbnail)?.thumbnail || finalImages[0] || '',
+    videoUrl: finalVideoUrl,
+    mediaType:
+      working.mediaType ||
+      (finalSlides.length > 1 ? 'carousel' : finalVideoUrl ? 'video' : 'image'),
+    images: finalImages,
+    slides: finalSlides,
+    sourceName: displaySourceName,
+    sourceHandle: displayHandle,
+    author: {
+      name: displaySourceName,
+      avatar: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect width="200" height="200" rx="100" fill="%231e293b"/><circle cx="100" cy="75" r="38" fill="%233b82f6"/><path d="M 35 175 C 35 130, 165 130, 165 175 Z" fill="%233b82f6"/></svg>',
+      handle: displayHandle,
+      isVerified: false
+    },
+    category,
+    tags: Array.isArray(working.tags) && working.tags.length > 0 ? working.tags : ['محتوا', 'فیدخوان_خودکار'],
+    publishedAt: working.publishedAt || new Date().toLocaleDateString('fa-IR'),
+    readingOrWatchTime: working.readingOrWatchTime || '۵ دقیقه',
+    likesCount: 1,
+    dislikesCount: 0,
+    commentsCount: 0,
+    seedStatus: 'active',
+    approvalStatus: 'pending',
+    articleContent: extractedArticleContent || working.description || '',
+    sourceDomain: working.platform || source.platform || 'web',
+    isAutoFeed: true,
+    autoFeedSourceId: source.id,
+    ...(finalProviderMeta
+      ? {
+          providerMetadata: finalProviderMeta,
+          apifyFetched: finalProviderMeta.provider === 'apify'
+        }
+      : {}),
+    ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {}),
+    hasCustomTitle: true
+  };
+}
+
+class SequentialAutoFeedQueue {
+  private queue: string[] = [];
+  private activeSourceId: string | null = null;
+  private isProcessing = false;
+  public lastSchedulerTickAt: string | null = null;
+
+  public getStatus() {
+    return {
+      isRunning: this.isProcessing || this.activeSourceId !== null || this.queue.length > 0,
+      activeSourceId: this.activeSourceId,
+      queuedSourceIds: [...this.queue],
+      intervalHours: 24,
+      lastSchedulerTickAt: this.lastSchedulerTickAt
+    };
+  }
+
+  public enqueue(sourceId: string): boolean {
+    if (!sourceId) return false;
+    if (this.activeSourceId === sourceId || this.queue.includes(sourceId)) {
+      return false;
+    }
+
+    const db = loadDatabase();
+    const src = (db.autoFeedSources || []).find((s) => s.id === sourceId);
+    if (!src) return false;
+
+    src.lastStatus = 'queued';
+    src.lastMessage = 'در صف بررسی نوبتی قرار گرفت';
+    saveDatabase(db);
+
+    this.queue.push(sourceId);
+    this.kick();
+    return true;
+  }
+
+  public enqueueMany(sourceIds: string[]): number {
+    let added = 0;
+    const db = loadDatabase();
+    let changed = false;
+
+    for (const id of sourceIds) {
+      if (!id || this.activeSourceId === id || this.queue.includes(id)) continue;
+      const src = (db.autoFeedSources || []).find((s) => s.id === id);
+      if (!src) continue;
+      src.lastStatus = 'queued';
+      src.lastMessage = 'در صف بررسی نوبتی ۲۴ ساعته قرار گرفت';
+      changed = true;
+      this.queue.push(id);
+      added++;
+    }
+
+    if (changed) saveDatabase(db);
+    if (added > 0) this.kick();
+    return added;
+  }
+
+  private async kick(): Promise<void> {
+    if (this.isProcessing) return;
+    this.isProcessing = true;
+
+    try {
+      while (this.queue.length > 0) {
+        const nextId = this.queue.shift()!;
+        this.activeSourceId = nextId;
+        try {
+          await processSingleAutoFeedSource(nextId);
+        } catch (err: any) {
+          console.warn('[AutoFeed Queue Worker Error]', nextId, err?.message);
+        } finally {
+          this.activeSourceId = null;
+        }
+        if (this.queue.length > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+    } finally {
+      this.activeSourceId = null;
+      this.isProcessing = false;
+    }
+  }
+}
+
+const autoFeedQueue = new SequentialAutoFeedQueue();
+
+async function processSingleAutoFeedSource(sourceId: string): Promise<void> {
+  const dbBefore = loadDatabase();
+  const srcBefore = (dbBefore.autoFeedSources || []).find((s) => s.id === sourceId);
+  if (!srcBefore) return;
+
+  srcBefore.lastStatus = 'running';
+  srcBefore.lastMessage = 'در حال بررسی و واکشی پست‌های جدید...';
+  saveDatabase(dbBefore);
+
+  try {
+    const feedRes = await fetchSourceFeedPageInternal({
+      url: srcBefore.url,
+      sourceType: srcBefore.sourceType || 'auto',
+      page: 1,
+      bypassCache: true
+    });
+
+    const dbNow = loadDatabase();
+    const srcNow = (dbNow.autoFeedSources || []).find((s) => s.id === sourceId);
+    if (!srcNow) return;
+
+    const nowIso = new Date().toISOString();
+    const nextCheckIso = new Date(Date.now() + AUTO_FEED_INTERVAL_MS).toISOString();
+
+    if (!feedRes.success || !Array.isArray(feedRes.items)) {
+      srcNow.lastCheckedAt = nowIso;
+      srcNow.nextCheckAt = nextCheckIso;
+      srcNow.lastStatus = 'error';
+      srcNow.lastNewCount = 0;
+      srcNow.lastMessage = feedRes.message || 'خطا در واکشی منبع';
+      saveDatabase(dbNow);
+      return;
+    }
+
+    if (feedRes.sourceName) srcNow.sourceName = feedRes.sourceName;
+    if (feedRes.sourceHandle) srcNow.sourceHandle = feedRes.sourceHandle;
+    if (feedRes.platform) srcNow.platform = feedRes.platform;
+
+    const seenSet = new Set<string>(Array.isArray(srcNow.seenUrls) ? srcNow.seenUrls : []);
+    const existingContentUrls = new Set<string>(
+      (dbNow.contents || [])
+        .filter((c: any) => !c.isDeleted && c.url)
+        .map((c: any) => normalizeFeedUrlForDedup(c.url))
+    );
+
+    const fetchedItems = feedRes.items;
+    const newFeedItems = fetchedItems.filter((item) => {
+      if (!item?.url) return false;
+      const key = normalizeFeedUrlForDedup(item.url);
+      return !seenSet.has(key) && !existingContentUrls.has(key);
+    });
+
+    const orderedToIngest = [...newFeedItems].reverse();
+    const preparedItems: any[] = [];
+    for (let idx = 0; idx < orderedToIngest.length; idx++) {
+      const feedItem = orderedToIngest[idx];
+      const prepared = await ingestAutoFeedItemToPending(feedItem, srcNow, idx);
+      if (prepared) {
+        preparedItems.push(prepared);
+      }
+    }
+
+    const finalDb = loadDatabase();
+    const finalSrc = (finalDb.autoFeedSources || []).find((s) => s.id === sourceId);
+    if (!finalSrc) return;
+
+    const finalExistingUrls = new Set<string>(
+      (finalDb.contents || [])
+        .filter((c: any) => !c.isDeleted && c.url)
+        .map((c: any) => normalizeFeedUrlForDedup(c.url))
+    );
+
+    let actuallyInserted = 0;
+    let prevDeletedInsertedCount = 0;
+    for (const newItem of preparedItems) {
+      const key = normalizeFeedUrlForDedup(newItem.url);
+      if (finalExistingUrls.has(key)) continue;
+      finalExistingUrls.add(key);
+      if (newItem.previouslyDeletedNotice) prevDeletedInsertedCount++;
+      finalDb.contents.unshift(newItem);
+      actuallyInserted++;
+    }
+
+    const updatedSeen: string[] = [];
+    const mergedSet = new Set<string>();
+    for (const item of fetchedItems) {
+      if (!item?.url) continue;
+      const key = normalizeFeedUrlForDedup(item.url);
+      if (!mergedSet.has(key)) {
+        mergedSet.add(key);
+        updatedSeen.push(key);
+      }
+    }
+    for (const oldKey of Array.isArray(finalSrc.seenUrls) ? finalSrc.seenUrls : []) {
+      if (!mergedSet.has(oldKey)) {
+        mergedSet.add(oldKey);
+        updatedSeen.push(oldKey);
+      }
+      if (updatedSeen.length >= AUTO_FEED_MAX_SEEN_URLS) break;
+    }
+
+    finalSrc.seenUrls = updatedSeen.slice(0, AUTO_FEED_MAX_SEEN_URLS);
+    finalSrc.lastCheckedAt = nowIso;
+    finalSrc.nextCheckAt = nextCheckIso;
+    finalSrc.lastStatus = 'success';
+    finalSrc.lastNewCount = actuallyInserted;
+    finalSrc.importedCount = (finalSrc.importedCount || 0) + actuallyInserted;
+    finalSrc.lastMessage = actuallyInserted > 0
+      ? `${actuallyInserted} پست جدید دریافت و با وضعیت در انتظار تأیید ثبت شد${prevDeletedInsertedCount > 0 ? ` (یادآوری: ${prevDeletedInsertedCount} مورد قبلاً وجود داشته و حذف شده بود)` : ''}`
+      : 'بررسی انجام شد؛ پست جدیدی منتشر نشده است';
+
+    saveDatabase(finalDb);
+  } catch (err: any) {
+    const errDb = loadDatabase();
+    const errSrc = (errDb.autoFeedSources || []).find((s) => s.id === sourceId);
+    if (errSrc) {
+      errSrc.lastCheckedAt = new Date().toISOString();
+      errSrc.nextCheckAt = new Date(Date.now() + AUTO_FEED_INTERVAL_MS).toISOString();
+      errSrc.lastStatus = 'error';
+      errSrc.lastNewCount = 0;
+      errSrc.lastMessage = err?.message || 'خطای غیرمنتظره در بررسی منبع';
+      saveDatabase(errDb);
+    }
+  }
+}
+
+function enqueueDueAutoFeedSources(): number {
+  autoFeedQueue.lastSchedulerTickAt = new Date().toISOString();
+  const db = loadDatabase();
+  const now = Date.now();
+  const dueIds = (db.autoFeedSources || [])
+    .filter((src) => {
+      if (!src || !src.enabled) return false;
+      const lastTs = src.lastCheckedAt ? Date.parse(src.lastCheckedAt) : Date.parse(src.createdAt || '');
+      if (!lastTs || Number.isNaN(lastTs)) return true;
+      return now - lastTs >= AUTO_FEED_INTERVAL_MS;
+    })
+    .map((src) => src.id);
+
+  if (dueIds.length > 0) {
+    return autoFeedQueue.enqueueMany(dueIds);
+  }
+  return 0;
+}
+
+app.get('/api/admin/auto-feeds', requireAdminAuth, (_req: Request, res: Response) => {
+  const db = loadDatabase();
+  return res.json({
+    success: true,
+    sources: db.autoFeedSources || [],
+    queueStatus: autoFeedQueue.getStatus()
+  });
+});
+
+app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Response) => {
+  try {
+    const { url, sourceType = 'auto' } = req.body || {};
+    const rawUrl = String(url || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ success: false, message: 'آدرس منبع را وارد کنید.' });
+    }
+
+    const resolved = resolveBatchInputSource(rawUrl, String(sourceType));
+    const db = loadDatabase();
+    const duplicate = (db.autoFeedSources || []).find(
+      (s) => s.normalizedUrl.toLowerCase() === resolved.normalizedUrl.toLowerCase() && s.platform === resolved.platform
+    );
+    if (duplicate) {
+      return res.status(400).json({
+        success: false,
+        message: `این منبع (${duplicate.sourceName || duplicate.url}) قبلاً در فیدخوان خودکار ثبت شده است.`
+      });
+    }
+
+    const baselineRes = await fetchSourceFeedPageInternal({
+      url: rawUrl,
+      sourceType: String(sourceType),
+      page: 1,
+      bypassCache: true
+    });
+
+    if (!baselineRes.success) {
+      return res.status(baselineRes.statusCode || 400).json({
+        success: false,
+        message: baselineRes.message || 'امکان دسترسی و ثبت مبنای اولیه برای این منبع وجود نداشت.'
+      });
+    }
+
+    const baselineItems = Array.isArray(baselineRes.items) ? baselineRes.items : [];
+    const seenUrls = Array.from(
+      new Set(baselineItems.map((it) => normalizeFeedUrlForDedup(it.url)).filter(Boolean))
+    ).slice(0, AUTO_FEED_MAX_SEEN_URLS);
+
+    const nowIso = new Date().toISOString();
+    const nextIso = new Date(Date.now() + AUTO_FEED_INTERVAL_MS).toISOString();
+    const newSource: AutoFeedSourceEntry = {
+      id: `afsrc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      url: rawUrl,
+      normalizedUrl: resolved.normalizedUrl,
+      platform: baselineRes.platform || resolved.platform,
+      sourceType: (['auto', 'website', 'instagram', 'youtube', 'aparat', 'telegram'].includes(String(sourceType))
+        ? String(sourceType)
+        : 'auto') as AutoFeedSourceEntry['sourceType'],
+      sourceName: baselineRes.sourceName || resolved.handle || rawUrl,
+      sourceHandle: baselineRes.sourceHandle || (resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : ''),
+      enabled: true,
+      createdAt: nowIso,
+      lastCheckedAt: nowIso,
+      nextCheckAt: nextIso,
+      lastStatus: 'idle',
+      lastMessage: `${seenUrls.length} پست فعلی به‌عنوان مبنای اولیه ثبت و نادیده گرفته شد؛ تنها پست‌های آینده جذب می‌شوند`,
+      importedCount: 0,
+      lastNewCount: 0,
+      seenUrls
+    };
+
+    const freshDb = loadDatabase();
+    if (!Array.isArray(freshDb.autoFeedSources)) freshDb.autoFeedSources = [];
+    freshDb.autoFeedSources.unshift(newSource);
+    saveDatabase(freshDb);
+
+    return res.json({
+      success: true,
+      source: newSource,
+      baselineCount: seenUrls.length,
+      queueStatus: autoFeedQueue.getStatus(),
+      message: `منبع «${newSource.sourceName}» ثبت شد و ${seenUrls.length} پست فعلی آن نادیده گرفته شد.`
+    });
+  } catch (err: any) {
+    return res.status(400).json({
+      success: false,
+      message: err?.message || 'خطا در افزودن منبع به فیدخوان خودکار'
+    });
+  }
+});
+
+app.patch('/api/admin/auto-feeds/:id', requireAdminAuth, (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { enabled } = req.body || {};
+  const db = loadDatabase();
+  const src = (db.autoFeedSources || []).find((s) => s.id === id);
+  if (!src) {
+    return res.status(404).json({ success: false, message: 'منبع مورد نظر یافت نشد.' });
+  }
+  if (typeof enabled === 'boolean') {
+    src.enabled = enabled;
+    src.lastMessage = enabled ? 'پایش خودکار ۲۴ ساعته فعال شد' : 'پایش خودکار متوقف شد';
+  }
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    source: src,
+    queueStatus: autoFeedQueue.getStatus()
+  });
+});
+
+app.delete('/api/admin/auto-feeds/:id', requireAdminAuth, (req: Request, res: Response) => {
+  const { id } = req.params;
+  const db = loadDatabase();
+  const beforeLen = (db.autoFeedSources || []).length;
+  db.autoFeedSources = (db.autoFeedSources || []).filter((s) => s.id !== id);
+  if (db.autoFeedSources.length === beforeLen) {
+    return res.status(404).json({ success: false, message: 'منبع مورد نظر یافت نشد.' });
+  }
+  saveDatabase(db);
+  return res.json({
+    success: true,
+    queueStatus: autoFeedQueue.getStatus(),
+    message: 'منبع از فیدخوان خودکار حذف شد.'
+  });
+});
+
+app.post('/api/admin/auto-feeds/:id/check', requireAdminAuth, (req: Request, res: Response) => {
+  const { id } = req.params;
+  const db = loadDatabase();
+  const src = (db.autoFeedSources || []).find((s) => s.id === id);
+  if (!src) {
+    return res.status(404).json({ success: false, message: 'منبع مورد نظر یافت نشد.' });
+  }
+  const enqueued = autoFeedQueue.enqueue(id);
+  return res.json({
+    success: true,
+    enqueued,
+    queueStatus: autoFeedQueue.getStatus(),
+    message: enqueued
+      ? `منبع «${src.sourceName}» در صف بررسی نوبتی قرار گرفت.`
+      : `منبع «${src.sourceName}» هم‌اکنون در صف بررسی قرار دارد.`
+  });
+});
+
+app.post('/api/admin/auto-feeds/run-all', requireAdminAuth, (_req: Request, res: Response) => {
+  const db = loadDatabase();
+  const activeIds = (db.autoFeedSources || [])
+    .filter((s) => s.enabled)
+    .map((s) => s.id);
+  if (activeIds.length === 0) {
+    return res.status(400).json({ success: false, message: 'هیچ منبع فعالی در فیدخوان خودکار ثبت نشده است.' });
+  }
+  const enqueuedCount = autoFeedQueue.enqueueMany(activeIds);
+  return res.json({
+    success: true,
+    enqueuedCount,
+    queueStatus: autoFeedQueue.getStatus(),
+    message: `${enqueuedCount} منبع فعال وارد صف نوبتی ۲۴ ساعته شدند.`
+  });
 });
 
 // 8.1.5 Admin Bulk URLs Metadata Extractor (Multiple Mixed-Platform Links)
@@ -8293,6 +10522,7 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
 
   const addedItems: any[] = [];
   let skippedCount = 0;
+  let previouslyDeletedCount = 0;
 
   for (let i = 0; i < items.length; i++) {
     const raw = items[i];
@@ -8306,6 +10536,8 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
       continue;
     }
     existingUrls.add(dedupKey);
+    const prevDeletedNotice = findDeletedSourceMatch(db, raw.url);
+    if (prevDeletedNotice) previouslyDeletedCount++;
 
     const newId = `content-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
     let cachedThumb = String(raw.thumbnail || '').trim();
@@ -8383,6 +10615,7 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
             apifyFetched: raw.providerMetadata.provider === 'apify'
           }
         : {}),
+      ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {}),
       hasCustomTitle: true
     };
 
@@ -8398,8 +10631,9 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
     success: true,
     addedCount: addedItems.length,
     skippedCount,
+    previouslyDeletedCount,
     data: addedItems,
-    message: `${addedItems.length} محتوای جدید با موفقیت به سایت اضافه شد${skippedCount > 0 ? ` (${skippedCount} مورد تکراری رد شد)` : ''}.`
+    message: `${addedItems.length} محتوای جدید با موفقیت به سایت اضافه شد${skippedCount > 0 ? ` (${skippedCount} مورد تکراری رد شد)` : ''}${previouslyDeletedCount > 0 ? ` — یادآوری: ${previouslyDeletedCount} مورد از این پست‌ها قبلاً در سایت وجود داشته و حذف شده بود.` : '.'}`
   });
 });
 
@@ -8496,8 +10730,20 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
     }
 
     let cdnVideo = '';
+    let composioAudioStatus: InstagramAudioStatus | undefined;
+    let composioSourceSilent = false;
     if (rawVideo) {
-      cdnVideo = await downloadAndCacheVideo(rawVideo, `composio_ig_vid_${shortcode}`, `instagram/${cleanUsername}`);
+      const guardRes = await downloadAndCacheInstagramVideoWithAudioGuard({
+        postUrl: postUrl || `https://www.instagram.com/p/${shortcode}/`,
+        shortcode,
+        node: item,
+        primaryVideoUrl: rawVideo,
+        filenamePrefix: `composio_ig_vid_${shortcode}`,
+        sourceName: cleanUsername
+      });
+      cdnVideo = guardRes.url;
+      composioAudioStatus = guardRes.audioStatus;
+      composioSourceSilent = guardRes.sourceSilent;
     }
 
     const cleanLines = caption.split('\n').map((l: string) => l.trim()).filter(Boolean);
@@ -8505,11 +10751,17 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
     if (title.length > 90) title = title.substring(0, 87) + '...';
     if (!title || title.length < 3) title = `پست جدید اینستاگرام از @${cleanUsername}`;
 
+    const resolvedPostUrl = postUrl || `https://www.instagram.com/p/${shortcode}/`;
+    const prevDeletedNotice = findDeletedSourceMatch(db, resolvedPostUrl);
+    const providerMeta = buildProviderMetadataFromApify(item, usedApifyActorId || 'composio');
+    if (composioAudioStatus) providerMeta.audioStatus = composioAudioStatus;
+    if (composioSourceSilent) providerMeta.sourceSilent = true;
+
     const newItem = {
       id: itemId,
       title,
       description: caption,
-      url: postUrl || `https://www.instagram.com/p/${shortcode}/`,
+      url: resolvedPostUrl,
       platform: 'instagram',
       embedUrl: `https://www.instagram.com/p/${shortcode}/embed`,
       thumbnail: cdnImage,
@@ -8526,7 +10778,8 @@ async function syncComposioInstagramForAccount(targetUsername: string = 'esmaeel
       videoUrl: cdnVideo || undefined,
       mediaType: cdnVideo ? 'video' : (item.images && item.images.length > 1 ? 'carousel' : 'image'),
       apifyFetched: Boolean(usedApifyActorId),
-      providerMetadata: buildProviderMetadataFromApify(item, usedApifyActorId || 'composio')
+      providerMetadata: providerMeta,
+      ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {})
     };
 
     db.contents.unshift(newItem);
@@ -8627,6 +10880,7 @@ async function syncComposioDirectMessages(botAcc: string = 'geekclub.ir__', send
       if (extracted && extracted.success) {
         const itemId = `content-composio-dm-${igUrlMatch[1]}`;
         if (!existingUrls.has(igUrl) && !existingUrls.has(itemId) && !deletedSet.has(itemId)) {
+          const prevDeletedNotice = findDeletedSourceMatch(db, igUrl);
           const newItem = {
             id: itemId,
             title: extracted.title || `محتوای ارسالی دایرکت از @${cleanSender}`,
@@ -8649,7 +10903,8 @@ async function syncComposioDirectMessages(botAcc: string = 'geekclub.ir__', send
             mediaType: extracted.mediaType || 'image',
             apifyFetched: true,
             ...(extracted.providerMetadata ? { providerMetadata: extracted.providerMetadata } : {}),
-            ...(extracted.data ? { data: extracted.data } : {})
+            ...(extracted.data ? { data: extracted.data } : {}),
+            ...(prevDeletedNotice ? { previouslyDeletedNotice: prevDeletedNotice } : {})
           };
 
           db.contents.unshift(newItem);
@@ -9161,7 +11416,9 @@ app.post('/api/database/import', requireAdminAuth, (req: Request, res: Response)
     comments: typeof targetData.comments === 'object' && targetData.comments ? targetData.comments : (currentDb.comments || {}),
     deletedIds: Array.isArray(targetData.deletedIds) ? targetData.deletedIds : (currentDb.deletedIds || []),
     settings: typeof targetData.settings === 'object' && targetData.settings ? { ...currentDb.settings, ...targetData.settings } : (currentDb.settings || {}),
-    profiles: typeof targetData.profiles === 'object' && targetData.profiles ? { ...currentDb.profiles, ...targetData.profiles } : (currentDb.profiles || {})
+    profiles: typeof targetData.profiles === 'object' && targetData.profiles ? { ...currentDb.profiles, ...targetData.profiles } : (currentDb.profiles || {}),
+    autoFeedSources: Array.isArray(targetData.autoFeedSources) ? targetData.autoFeedSources : (currentDb.autoFeedSources || []),
+    deletedSourceHistory: Array.isArray(targetData.deletedSourceHistory) ? targetData.deletedSourceHistory : (currentDb.deletedSourceHistory || [])
   };
 
   saveDatabase(newDb);
@@ -9216,6 +11473,7 @@ app.post('/api/contents/:id/archive', requireAdminAuth, (req: Request, res: Resp
   }
   content.isArchived = true;
   content.archivedAt = new Date().toISOString();
+  recordDeletedSourceHistory(db, content, 'soft');
   saveDatabase(db);
   res.json({ success: true, message: 'محتوا با موفقیت منتقل به آرشیو ادمین شد.', data: content });
 });
@@ -9295,18 +11553,37 @@ app.post('/api/seeds/approve', requireAdminAuth, (req: Request, res: Response) =
 });
 
 // 8.13. POST /api/seeds/reject - Reject pending seed item (Admin Protected)
-app.post('/api/seeds/reject', requireAdminAuth, (req: Request, res: Response) => {
+app.post('/api/seeds/reject', requireAdminAuth, async (req: Request, res: Response) => {
   const { id } = req.body;
   const db = loadDatabase();
   const seed = db.contents.find((c) => c.id === id);
   if (!seed) {
     return res.status(404).json({ success: false, error: 'Seed item not found' });
   }
+  const candidateMediaUrls = collectContentMediaUrls(seed);
+  recordDeletedSourceHistory(db, seed, 'permanent');
   seed.seedStatus = 'rejected';
   db.contents = db.contents.filter((c) => c.id !== id);
   if (!db.deletedIds) db.deletedIds = [];
   if (!db.deletedIds.includes(id)) db.deletedIds.push(id);
   saveDatabase(db);
+
+  if (candidateMediaUrls.length > 0) {
+    const survivingKeys = new Set<string>();
+    for (const item of db.contents || []) {
+      for (const u of collectContentMediaUrls(item)) {
+        survivingKeys.add(normalizeMediaReferenceKey(u));
+      }
+    }
+    const orphanUrls = candidateMediaUrls.filter((u) => !survivingKeys.has(normalizeMediaReferenceKey(u)));
+    if (orphanUrls.length > 0) {
+      await Promise.race([
+        cleanupOrphanMediaFromCdnAndDisk(orphanUrls, id),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+      ]);
+    }
+  }
+
   res.json({ success: true, message: 'الگوی کدی رد و حذف گردید.' });
 });
 
@@ -10057,13 +12334,34 @@ setInterval(async () => {
   }
 }, 60 * 60 * 1000);
 
-// Run initial storage cleanup check once on server boot
+// Run initial storage cleanup & Auto-Feed 24h scheduler setup
 setTimeout(async () => {
   try {
     const { runVercel12HourStorageCleanup } = await import('./api/debug-instagram-pipeline.js');
     runVercel12HourStorageCleanup(false);
   } catch {}
+  try {
+    const bootDb = loadDatabase();
+    let cleaned = false;
+    for (const src of bootDb.autoFeedSources || []) {
+      if (src.lastStatus === 'running' || src.lastStatus === 'queued') {
+        src.lastStatus = 'idle';
+        cleaned = true;
+      }
+    }
+    if (cleaned) saveDatabase(bootDb);
+    enqueueDueAutoFeedSources();
+  } catch {}
 }, 5000);
+
+// Auto-Feed 24h Scheduler (Polls every 15 minutes and enqueues due sources sequentially)
+setInterval(() => {
+  try {
+    enqueueDueAutoFeedSources();
+  } catch (err: any) {
+    console.warn('[AutoFeed Scheduler Warning]:', err?.message);
+  }
+}, 15 * 60 * 1000);
 
 if (!process.env.VERCEL) {
   startServer();

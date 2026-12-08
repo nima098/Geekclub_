@@ -119,7 +119,16 @@ export interface ProviderMetadata {
   latestComments?: any[];
   creditsUsed?: number;
   creditsRemaining?: number;
+  audioStatus?: 'native_audio' | 'progressive_fallback' | 'dash_muxed' | 'recovered_embed_graphql' | 'yt_dlp_merged' | 'source_silent' | 'unverified_muted';
+  sourceSilent?: boolean;
   rawResponse: any;
+}
+
+export interface PreviouslyDeletedNotice {
+  message: string;
+  deletedAt: string;
+  deleteKind: 'soft' | 'permanent';
+  previousTitle?: string;
 }
 
 export interface ContentItem {
@@ -169,6 +178,38 @@ export interface ContentItem {
     avatar?: string;
     uid?: string;
   };
+  isAutoFeed?: boolean;
+  autoFeedSourceId?: string;
+  previouslyDeletedNotice?: PreviouslyDeletedNotice;
+}
+
+export type AutoFeedSourceType = 'auto' | 'website' | 'instagram' | 'youtube' | 'aparat' | 'telegram';
+
+export interface AutoFeedSource {
+  id: string;
+  url: string;
+  normalizedUrl?: string;
+  platform: Platform;
+  sourceType: AutoFeedSourceType;
+  sourceName: string;
+  sourceHandle: string;
+  enabled: boolean;
+  createdAt: string;
+  lastCheckedAt?: string;
+  nextCheckAt?: string;
+  lastStatus: 'idle' | 'queued' | 'running' | 'success' | 'error';
+  lastMessage?: string;
+  importedCount: number;
+  lastNewCount: number;
+  seenUrls: string[];
+}
+
+export interface AutoFeedQueueStatus {
+  isRunning: boolean;
+  activeSourceId: string | null;
+  queuedSourceIds: string[];
+  intervalHours: number;
+  lastSchedulerTickAt?: string | null;
 }
 
 export function isGenericContentTitle(title?: string): boolean {
