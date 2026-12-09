@@ -4,7 +4,8 @@
     SERVER_URL: 'geekclub_server_url',
     TOKEN: 'geekclub_extension_token',
     USER: 'geekclub_extension_user',
-    RECENT: 'geekclub_recent_submissions'
+    RECENT: 'geekclub_recent_submissions',
+    SHOW_SUCCESS_NOTIF: 'geekclub_show_success_notification'
   };
 
   const els = {
@@ -25,6 +26,7 @@
     recentList: document.getElementById('recentList'),
     toggleSettingsBtn: document.getElementById('toggleSettingsBtn'),
     settingsDrawer: document.getElementById('settingsDrawer'),
+    successNotifToggle: document.getElementById('successNotifToggle'),
     serverUrlInput: document.getElementById('serverUrlInput'),
     saveServerBtn: document.getElementById('saveServerBtn'),
     settingsMsg: document.getElementById('settingsMsg')
@@ -143,10 +145,14 @@
       STORAGE_KEYS.SERVER_URL,
       STORAGE_KEYS.TOKEN,
       STORAGE_KEYS.USER,
-      STORAGE_KEYS.RECENT
+      STORAGE_KEYS.RECENT,
+      STORAGE_KEYS.SHOW_SUCCESS_NOTIF
     ]);
     currentServerUrl = normalizeServerUrl(data[STORAGE_KEYS.SERVER_URL] || getDefaultServerUrl());
     els.serverUrlInput.value = currentServerUrl;
+    if (els.successNotifToggle) {
+      els.successNotifToggle.checked = data[STORAGE_KEYS.SHOW_SUCCESS_NOTIF] !== false;
+    }
     renderUser(data[STORAGE_KEYS.USER] || null, data[STORAGE_KEYS.TOKEN] || '');
     renderRecent(data[STORAGE_KEYS.RECENT] || []);
   }
@@ -224,6 +230,20 @@
   els.toggleSettingsBtn.addEventListener('click', () => {
     els.settingsDrawer.classList.toggle('hidden');
   });
+
+  if (els.successNotifToggle) {
+    els.successNotifToggle.addEventListener('change', async () => {
+      const enabled = Boolean(els.successNotifToggle.checked);
+      await chrome.storage.local.set({ [STORAGE_KEYS.SHOW_SUCCESS_NOTIF]: enabled });
+      els.settingsMsg.textContent = enabled
+        ? 'نوتیفیکیشن موفقیت‌آمیز فعال شد.'
+        : 'نوتیفیکیشن موفقیت‌آمیز غیرفعال شد.';
+      els.settingsMsg.classList.remove('hidden');
+      setTimeout(() => {
+        els.settingsMsg.classList.add('hidden');
+      }, 2500);
+    });
+  }
 
   els.saveServerBtn.addEventListener('click', async () => {
     const nextUrl = normalizeServerUrl(els.serverUrlInput.value);

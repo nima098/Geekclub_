@@ -402,24 +402,61 @@ export const ContentCard: React.FC<ContentCardProps> = ({
         })()}
 
         {item.platform === 'instagram' && (() => {
-          // Normalize slides list (merge slides[] + extra images[] without losing any slide)
+          // Normalize slides list (merge slides[] + extra images[] without duplicating cover+video)
           const slideList: MediaSlide[] = (() => {
             const merged: MediaSlide[] = [];
             const seen = new Set<string>();
-            const keyOf = (u?: string) => (u ? u.trim().split('?')[0] : '');
-            for (const s of (item.slides || [])) {
+            const keyOf = (u?: string) => {
+              if (!u) return '';
+              let clean = u.trim().split('#')[0].split('?')[0];
+              if (!clean) return '';
+              if (clean.includes('/uploads/')) {
+                clean = clean.substring(clean.indexOf('/uploads/'));
+              }
+              return clean;
+            };
+            const baseSlides = item.slides || [];
+            for (const s of baseSlides) {
               if (!s || (!s.url && !s.thumbnail)) continue;
               const k = keyOf(s.url || s.thumbnail);
               if (k && !seen.has(k)) {
                 seen.add(k);
+                if (s.thumbnail) seen.add(keyOf(s.thumbnail));
                 merged.push(s);
               }
             }
-            for (const img of (item.images || [])) {
+            const extraImages = (item.images || []).filter(Boolean);
+            if (item.videoUrl && !merged.some((s) => s.type === 'video')) {
+              const vidKey = keyOf(item.videoUrl);
+              if (vidKey) seen.add(vidKey);
+              if (item.thumbnail) seen.add(keyOf(item.thumbnail));
+              merged.unshift({ type: 'video', url: item.videoUrl, thumbnail: item.thumbnail || extraImages[0] });
+            }
+            const hasSingleBaseVideo = baseSlides.length <= 1 && merged.some((s) => s.type === 'video');
+            for (const img of extraImages) {
               const k = keyOf(img);
-              if (k && !seen.has(k)) {
+              if (!k || seen.has(k)) continue;
+              if (hasSingleBaseVideo && item.mediaType !== 'carousel' && extraImages.length <= 1) {
+                const firstVid = merged.find((s) => s.type === 'video');
+                if (firstVid && !firstVid.thumbnail) {
+                  firstVid.thumbnail = img;
+                }
                 seen.add(k);
-                merged.push({ type: 'image', url: img, thumbnail: img });
+                continue;
+              }
+              seen.add(k);
+              merged.push({ type: 'image', url: img, thumbnail: img });
+            }
+            if (merged.length === 2) {
+              const vidSlide = merged.find((s) => s.type === 'video');
+              const imgSlide = merged.find((s) => s.type === 'image');
+              if (vidSlide && imgSlide) {
+                const imgKey = keyOf(imgSlide.url || imgSlide.thumbnail);
+                const vidThumbKey = keyOf(vidSlide.thumbnail);
+                const isGenuineCarousel = item.mediaType === 'carousel' && baseSlides.length >= 2;
+                if (!isGenuineCarousel || (imgKey && vidThumbKey && imgKey === vidThumbKey)) {
+                  return [{ ...vidSlide, thumbnail: vidSlide.thumbnail || imgSlide.url || item.thumbnail }];
+                }
               }
             }
             if (merged.length > 0) return merged;

@@ -6,7 +6,8 @@ const STORAGE_KEYS = {
   SERVER_URL: 'geekclub_server_url',
   TOKEN: 'geekclub_extension_token',
   USER: 'geekclub_extension_user',
-  RECENT: 'geekclub_recent_submissions'
+  RECENT: 'geekclub_recent_submissions',
+  SHOW_SUCCESS_NOTIF: 'geekclub_show_success_notification'
 };
 
 function normalizeServerUrl(raw) {
@@ -23,13 +24,15 @@ async function getExtensionState() {
     STORAGE_KEYS.SERVER_URL,
     STORAGE_KEYS.TOKEN,
     STORAGE_KEYS.USER,
-    STORAGE_KEYS.RECENT
+    STORAGE_KEYS.RECENT,
+    STORAGE_KEYS.SHOW_SUCCESS_NOTIF
   ]);
   return {
     serverUrl: normalizeServerUrl(data[STORAGE_KEYS.SERVER_URL]),
     extensionToken: data[STORAGE_KEYS.TOKEN] || '',
     user: data[STORAGE_KEYS.USER] || null,
-    recentSubmissions: Array.isArray(data[STORAGE_KEYS.RECENT]) ? data[STORAGE_KEYS.RECENT] : []
+    recentSubmissions: Array.isArray(data[STORAGE_KEYS.RECENT]) ? data[STORAGE_KEYS.RECENT] : [],
+    showSuccessNotification: data[STORAGE_KEYS.SHOW_SUCCESS_NOTIF] !== false
   };
 }
 
@@ -255,11 +258,13 @@ async function submitUrlToGeekClub({ targetUrl, tab, isCurrentTabUrl }) {
       ? `${item.title || targetUrl}\n${data.reminderMessage}`
       : (item.title || targetUrl);
 
-    showNotification(
-      'با موفقیت در گیک کلاب منتشر شد',
-      notifMsg,
-      `${state.serverUrl}/?post=${encodeURIComponent(item.id || '')}`
-    );
+    if (state.showSuccessNotification) {
+      showNotification(
+        'با موفقیت در گیک کلاب منتشر شد',
+        notifMsg,
+        `${state.serverUrl}/?post=${encodeURIComponent(item.id || '')}`
+      );
+    }
 
     return { success: true, data: item };
   } catch {

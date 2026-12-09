@@ -8843,8 +8843,10 @@ async function fetchSourceFeedPageInternal(params: {
   sourceType?: string;
   page?: number;
   bypassCache?: boolean;
+  maxResults?: number;
+  timeoutMs?: number;
 }): Promise<SourceFeedFetchResult> {
-  const { url, sourceType = 'auto', page = 1, bypassCache = false } = params;
+  const { url, sourceType = 'auto', page = 1, bypassCache = false, maxResults, timeoutMs } = params;
   const pageNum = Math.max(1, Number(page) || 1);
   const PAGE_SIZE = 10;
 
@@ -9284,70 +9286,144 @@ async function fetchSourceFeedPageInternal(params: {
       return buildPageResult(slice, cached.sourceName, cached.sourceHandle, cached.items.length > start + PAGE_SIZE, cached.items.length);
     }
 
-    // 4. INSTAGRAM PAGE FEED (Apify Scraper -> 10 per page)
+    // 4. INSTAGRAM PAGE FEED (Apify Scraper + lightweight public profile fallback -> 10 per page)
     if (resolved.platform === 'instagram') {
       const uname = resolved.handle;
-      const needed = Math.max(30, pageNum * PAGE_SIZE);
+      const needed = maxResults ? Math.max(10, Math.min(30, maxResults)) : Math.max(20, pageNum * PAGE_SIZE);
+      const hardDeadlineMs = Math.max(12000, Math.min(35000, Number(timeoutMs) || 26000));
       let cached = sourceFeedCache.get(cacheKey);
       if (!cached || Date.now() - cached.fetchedAt > 10 * 60_000 || cached.items.length < pageNum * PAGE_SIZE) {
         const hasApifyPool = getOrderedApifyCandidates(db, { includeFallbackExhausted: true }).length > 0;
         const actorId = normalizeApifyActorId(process.env.APIFY_ACTOR_ID || db.settings?.apifyActorId || 'apify~instagram-scraper');
         const items: BatchSourceFeedItem[] = [];
         let sourceName = `@${uname}`;
+        let apifyFailureReason = '';
 
-        if (hasApifyPool) {
-          const { items: rawPosts } = await runApifyWithFailover(actorId, resolved.normalizedUrl, {
-            timeoutSec: 28,
-            resultsLimit: needed,
-            isProfileUrl: true
-          });
-
-          for (const p of rawPosts) {
-            const sc = p.shortCode || p.code || '';
-            const postUrl = p.url || (sc ? `https://www.instagram.com/p/${sc}/` : '');
-            if (!postUrl) continue;
-            if (p.ownerFullName || p.ownerUsername) {
-              sourceName = p.ownerFullName || `@${p.ownerUsername}`;
-            }
-            const caption = String(p.caption || p.alt || '').trim();
-            const firstLine = caption.split('\n').map((s: string) => s.trim()).find((s: string) => s.length > 3) || '';
-            const thumb = p.displayUrl || p.thumbnailUrl || p.images?.[0] || '';
-            const vid = p.videoUrl || '';
-            const childPosts = Array.isArray(p.childPosts) ? p.childPosts : [];
-            const slides: MediaSlide[] = [];
-            for (const cp of childPosts) {
-              if (cp.videoUrl) slides.push({ type: 'video', url: cp.videoUrl, thumbnail: cp.displayUrl || thumb });
-              else if (cp.displayUrl) slides.push({ type: 'image', url: cp.displayUrl, thumbnail: cp.displayUrl });
-            }
-            if (slides.length === 0 && (vid || thumb)) {
-              slides.push(vid ? { type: 'video', url: vid, thumbnail: thumb } : { type: 'image', url: thumb, thumbnail: thumb });
-            }
-
-            items.push({
-              tempId: `ig_${sc || items.length}`,
-              title: firstLine ? (firstLine.length > 85 ? `${firstLine.slice(0, 82)}...` : firstLine) : `پست اینستاگرام @${uname}`,
-              description: caption,
-              url: postUrl,
-              platform: 'instagram',
-              embedUrl: sc ? `https://www.instagram.com/p/${sc}/embed` : postUrl,
-              thumbnail: thumb,
-              videoUrl: vid || undefined,
-              mediaType: slides.length > 1 ? 'carousel' : (vid ? 'video' : 'image'),
-              images: slides.filter((s) => s.type === 'image').map((s) => s.url),
-              slides,
-              sourceName,
-              sourceHandle: `@${uname}`,
-              publishedAt: p.timestamp ? new Date(p.timestamp).toLocaleDateString('fa-IR') : 'اینستاگرام',
-              readingOrWatchTime: slides.length > 1 ? `${slides.length} اسلاید اینستاگرام` : (vid ? 'ریلز اینستاگرام' : 'پست اینستاگرام'),
-              tags: ['اینستاگرام', uname],
-              providerMetadata: buildProviderMetadataFromApify(p, actorId)
-            });
+        const appendParsedPost = (p: any) => {
+          const sc = p.shortCode || p.code || p.shortcode || '';
+          const postUrl = p.url || (sc ? `https://www.instagram.com/p/${sc}/` : '');
+          if (!postUrl) return;
+          if (p.ownerFullName || p.ownerUsername) {
+            sourceName = p.ownerFullName || `@${p.ownerUsername}`;
           }
-        } else {
+          const caption = String(p.caption || p.alt || '').trim();
+          const firstLine = caption.split('\n').map((s: string) => s.trim()).find((s: string) => s.length > 3) || '';
+          const thumb = p.displayUrl || p.thumbnailUrl || p.images?.[0] || '';
+          const vid = p.videoUrl || '';
+          const childPosts = Array.isArray(p.childPosts) ? p.childPosts : [];
+          const slides: MediaSlide[] = [];
+          for (const cp of childPosts) {
+            if (cp.videoUrl) slides.push({ type: 'video', url: cp.videoUrl, thumbnail: cp.displayUrl || thumb });
+            else if (cp.displayUrl) slides.push({ type: 'image', url: cp.displayUrl, thumbnail: cp.displayUrl });
+          }
+          if (slides.length === 0 && (vid || thumb)) {
+            slides.push(vid ? { type: 'video', url: vid, thumbnail: thumb } : { type: 'image', url: thumb, thumbnail: thumb });
+          }
+
+          items.push({
+            tempId: `ig_${sc || items.length}`,
+            title: firstLine ? (firstLine.length > 85 ? `${firstLine.slice(0, 82)}...` : firstLine) : `پست اینستاگرام @${uname}`,
+            description: caption,
+            url: postUrl,
+            platform: 'instagram',
+            embedUrl: sc ? `https://www.instagram.com/p/${sc}/embed` : postUrl,
+            thumbnail: thumb,
+            videoUrl: vid || undefined,
+            mediaType: slides.length > 1 ? 'carousel' : (vid ? 'video' : 'image'),
+            images: slides.filter((s) => s.type === 'image').map((s) => s.url),
+            slides,
+            sourceName,
+            sourceHandle: `@${uname}`,
+            publishedAt: p.timestamp ? new Date(p.timestamp).toLocaleDateString('fa-IR') : 'اینستاگرام',
+            readingOrWatchTime: slides.length > 1 ? `${slides.length} اسلاید اینستاگرام` : (vid ? 'ریلز اینستاگرام' : 'پست اینستاگرام'),
+            tags: ['اینستاگرام', uname],
+            providerMetadata: buildProviderMetadataFromApify(p, actorId)
+          });
+        };
+
+        // Tier A: Fast public Instagram profile JSON API (~3-7s when server IP is allowed)
+        try {
+          const webInfoRes = await safeAxiosGet(
+            `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(uname)}`,
+            {
+              timeout: 6500,
+              headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+                'x-ig-app-id': '936619743392459',
+                'Accept': 'application/json',
+                'Referer': `https://www.instagram.com/${encodeURIComponent(uname)}/`
+              }
+            }
+          );
+          const igUser = webInfoRes.data?.data?.user;
+          if (igUser) {
+            if (igUser.full_name || igUser.username) {
+              sourceName = igUser.full_name || `@${igUser.username}`;
+            }
+            const edges = Array.isArray(igUser.edge_owner_to_timeline_media?.edges)
+              ? igUser.edge_owner_to_timeline_media.edges
+              : [];
+            for (const edge of edges.slice(0, needed)) {
+              const node = edge?.node;
+              if (!node) continue;
+              const sc = node.shortcode || '';
+              const sidecarEdges = Array.isArray(node.edge_sidecar_to_children?.edges)
+                ? node.edge_sidecar_to_children.edges
+                : [];
+              const childPosts = sidecarEdges.map((se: any) => ({
+                displayUrl: se?.node?.display_url || '',
+                videoUrl: se?.node?.is_video ? (se?.node?.video_url || '') : ''
+              }));
+              const captionText = node.edge_media_to_caption?.edges?.[0]?.node?.text || '';
+              appendParsedPost({
+                shortCode: sc,
+                url: sc ? `https://www.instagram.com/p/${sc}/` : '',
+                ownerFullName: igUser.full_name,
+                ownerUsername: igUser.username || uname,
+                caption: captionText,
+                displayUrl: node.display_url || node.thumbnail_src || '',
+                videoUrl: node.is_video ? (node.video_url || '') : '',
+                childPosts,
+                timestamp: node.taken_at_timestamp ? new Date(node.taken_at_timestamp * 1000).toISOString() : undefined,
+                has_audio: node.has_audio
+              });
+            }
+          }
+        } catch {}
+
+        // Tier B: Apify pool with strict Promise.race deadline so it NEVER hangs indefinitely
+        if (items.length === 0 && hasApifyPool) {
+          try {
+            const { items: rawPosts } = await Promise.race([
+              runApifyWithFailover(actorId, resolved.normalizedUrl, {
+                timeoutSec: Math.max(10, Math.floor((hardDeadlineMs - 2000) / 1000)),
+                resultsLimit: needed,
+                isProfileUrl: true
+              }),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('زمان انتظار اسکن پیج اینستاگرام از طریق Apify به پایان رسید.')), hardDeadlineMs)
+              )
+            ]);
+
+            for (const p of rawPosts) {
+              appendParsedPost(p);
+            }
+          } catch (apifyErr: any) {
+            apifyFailureReason = apifyErr?.message || 'خطا در دریافت پست‌های پیج اینستاگرام از Apify';
+          }
+        } else if (items.length === 0 && !hasApifyPool) {
           return {
             success: false,
             statusCode: 400,
-            message: 'برای دریافت فهرست پست‌های یک پیج اینستاگرام، توکن Apify در تنظیمات سایت لازم است.'
+            message: 'برای دریافت فهرست پست‌های این پیج اینستاگرام، توکن Apify در تنظیمات سایت لازم است.'
+          };
+        }
+
+        if (items.length === 0 && apifyFailureReason) {
+          return {
+            success: false,
+            statusCode: 400,
+            message: apifyFailureReason
           };
         }
 
@@ -10014,8 +10090,16 @@ class SequentialAutoFeedQueue {
 }
 
 const autoFeedQueue = new SequentialAutoFeedQueue();
+const pendingAutoFeedBaselines = new Map<string, Promise<void>>();
 
 async function processSingleAutoFeedSource(sourceId: string): Promise<void> {
+  const inflightBaseline = pendingAutoFeedBaselines.get(sourceId);
+  if (inflightBaseline) {
+    try {
+      await inflightBaseline;
+    } catch {}
+  }
+
   const dbBefore = loadDatabase();
   const srcBefore = (dbBefore.autoFeedSources || []).find((s) => s.id === sourceId);
   if (!srcBefore) return;
@@ -10029,7 +10113,9 @@ async function processSingleAutoFeedSource(sourceId: string): Promise<void> {
       url: srcBefore.url,
       sourceType: srcBefore.sourceType || 'auto',
       page: 1,
-      bypassCache: true
+      bypassCache: true,
+      maxResults: srcBefore.platform === 'instagram' ? 12 : undefined,
+      timeoutMs: 25000
     });
 
     const dbNow = loadDatabase();
@@ -10189,46 +10275,94 @@ app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Re
       });
     }
 
-    const baselineRes = await fetchSourceFeedPageInternal({
+    const baselinePromise = fetchSourceFeedPageInternal({
       url: rawUrl,
       sourceType: String(sourceType),
       page: 1,
-      bypassCache: true
+      bypassCache: true,
+      maxResults: 12,
+      timeoutMs: 22000
     });
 
-    if (!baselineRes.success) {
-      return res.status(baselineRes.statusCode || 400).json({
-        success: false,
-        message: baselineRes.message || 'امکان دسترسی و ثبت مبنای اولیه برای این منبع وجود نداشت.'
+    const quickResult = await Promise.race([
+      baselinePromise.then((res) => ({ timedOut: false as const, res })),
+      new Promise<{ timedOut: true }>((resolve) => setTimeout(() => resolve({ timedOut: true }), 9500))
+    ]);
+
+    if (!quickResult.timedOut) {
+      const baselineRes = quickResult.res;
+      if (!baselineRes.success) {
+        return res.status(baselineRes.statusCode || 400).json({
+          success: false,
+          message: baselineRes.message || 'امکان دسترسی و ثبت مبنای اولیه برای این منبع وجود نداشت.'
+        });
+      }
+
+      const baselineItems = Array.isArray(baselineRes.items) ? baselineRes.items : [];
+      const seenUrls = Array.from(
+        new Set(baselineItems.map((it) => normalizeFeedUrlForDedup(it.url)).filter(Boolean))
+      ).slice(0, AUTO_FEED_MAX_SEEN_URLS);
+
+      const nowIso = new Date().toISOString();
+      const nextIso = new Date(Date.now() + AUTO_FEED_INTERVAL_MS).toISOString();
+      const newSource: AutoFeedSourceEntry = {
+        id: `afsrc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        url: rawUrl,
+        normalizedUrl: resolved.normalizedUrl,
+        platform: baselineRes.platform || resolved.platform,
+        sourceType: (['auto', 'website', 'instagram', 'youtube', 'aparat', 'telegram'].includes(String(sourceType))
+          ? String(sourceType)
+          : 'auto') as AutoFeedSourceEntry['sourceType'],
+        sourceName: baselineRes.sourceName || resolved.handle || rawUrl,
+        sourceHandle: baselineRes.sourceHandle || (resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : ''),
+        enabled: true,
+        createdAt: nowIso,
+        lastCheckedAt: nowIso,
+        nextCheckAt: nextIso,
+        lastStatus: 'idle',
+        lastMessage: `${seenUrls.length} پست فعلی به‌عنوان مبنای اولیه ثبت و نادیده گرفته شد؛ تنها پست‌های آینده جذب می‌شوند`,
+        importedCount: 0,
+        lastNewCount: 0,
+        seenUrls
+      };
+
+      const freshDb = loadDatabase();
+      if (!Array.isArray(freshDb.autoFeedSources)) freshDb.autoFeedSources = [];
+      freshDb.autoFeedSources.unshift(newSource);
+      saveDatabase(freshDb);
+
+      return res.json({
+        success: true,
+        source: newSource,
+        baselineCount: seenUrls.length,
+        queueStatus: autoFeedQueue.getStatus(),
+        message: `منبع «${newSource.sourceName}» ثبت شد و ${seenUrls.length} پست فعلی آن نادیده گرفته شد.`
       });
     }
 
-    const baselineItems = Array.isArray(baselineRes.items) ? baselineRes.items : [];
-    const seenUrls = Array.from(
-      new Set(baselineItems.map((it) => normalizeFeedUrlForDedup(it.url)).filter(Boolean))
-    ).slice(0, AUTO_FEED_MAX_SEEN_URLS);
-
+    // Slow source (e.g. Instagram profile via Apify): save immediately & complete baseline in background so UI never stalls
     const nowIso = new Date().toISOString();
     const nextIso = new Date(Date.now() + AUTO_FEED_INTERVAL_MS).toISOString();
+    const sourceId = `afsrc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const newSource: AutoFeedSourceEntry = {
-      id: `afsrc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: sourceId,
       url: rawUrl,
       normalizedUrl: resolved.normalizedUrl,
-      platform: baselineRes.platform || resolved.platform,
+      platform: resolved.platform,
       sourceType: (['auto', 'website', 'instagram', 'youtube', 'aparat', 'telegram'].includes(String(sourceType))
         ? String(sourceType)
         : 'auto') as AutoFeedSourceEntry['sourceType'],
-      sourceName: baselineRes.sourceName || resolved.handle || rawUrl,
-      sourceHandle: baselineRes.sourceHandle || (resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : ''),
+      sourceName: resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : rawUrl,
+      sourceHandle: resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : '',
       enabled: true,
       createdAt: nowIso,
       lastCheckedAt: nowIso,
       nextCheckAt: nextIso,
-      lastStatus: 'idle',
-      lastMessage: `${seenUrls.length} پست فعلی به‌عنوان مبنای اولیه ثبت و نادیده گرفته شد؛ تنها پست‌های آینده جذب می‌شوند`,
+      lastStatus: 'running',
+      lastMessage: 'منبع ثبت شد؛ اسکن مبنای اولیه در پس‌زمینه در حال انجام است...',
       importedCount: 0,
       lastNewCount: 0,
-      seenUrls
+      seenUrls: []
     };
 
     const freshDb = loadDatabase();
@@ -10236,12 +10370,62 @@ app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Re
     freshDb.autoFeedSources.unshift(newSource);
     saveDatabase(freshDb);
 
+    const finalizePromise = (async () => {
+      try {
+        const baselineRes = await Promise.race([
+          baselinePromise,
+          new Promise<SourceFeedFetchResult>((resolve) =>
+            setTimeout(
+              () => resolve({ success: false, statusCode: 408, message: 'مهلت دریافت مبنای اولیه منبع به پایان رسید.' }),
+              25000
+            )
+          )
+        ]);
+        const bgDb = loadDatabase();
+        const target = (bgDb.autoFeedSources || []).find((s) => s.id === sourceId);
+        if (!target) return;
+
+        if (!baselineRes.success) {
+          target.lastStatus = 'error';
+          target.lastCheckedAt = new Date().toISOString();
+          target.lastMessage = baselineRes.message || 'خطا در اسکن مبنای اولیه؛ در بررسی بعدی تلاش می‌شود.';
+          saveDatabase(bgDb);
+          return;
+        }
+
+        const bgItems = Array.isArray(baselineRes.items) ? baselineRes.items : [];
+        const bgSeen = Array.from(
+          new Set(bgItems.map((it) => normalizeFeedUrlForDedup(it.url)).filter(Boolean))
+        ).slice(0, AUTO_FEED_MAX_SEEN_URLS);
+        if (baselineRes.sourceName) target.sourceName = baselineRes.sourceName;
+        if (baselineRes.sourceHandle) target.sourceHandle = baselineRes.sourceHandle;
+        target.seenUrls = bgSeen;
+        target.lastStatus = 'idle';
+        target.lastCheckedAt = new Date().toISOString();
+        target.lastMessage = `${bgSeen.length} پست فعلی به‌عنوان مبنای اولیه ثبت و نادیده گرفته شد؛ تنها پست‌های آینده جذب می‌شوند`;
+        saveDatabase(bgDb);
+      } catch (bgErr: any) {
+        const bgDb = loadDatabase();
+        const target = (bgDb.autoFeedSources || []).find((s) => s.id === sourceId);
+        if (target) {
+          target.lastStatus = 'error';
+          target.lastMessage = bgErr?.message || 'خطا در اسکن مبنای اولیه منبع';
+          saveDatabase(bgDb);
+        }
+      } finally {
+        pendingAutoFeedBaselines.delete(sourceId);
+      }
+    })();
+
+    pendingAutoFeedBaselines.set(sourceId, finalizePromise);
+
     return res.json({
       success: true,
       source: newSource,
-      baselineCount: seenUrls.length,
+      baselineCount: 0,
+      baselineInProgress: true,
       queueStatus: autoFeedQueue.getStatus(),
-      message: `منبع «${newSource.sourceName}» ثبت شد و ${seenUrls.length} پست فعلی آن نادیده گرفته شد.`
+      message: `منبع «${newSource.sourceName}» ثبت شد و اسکن مبنای اولیه آن در پس‌زمینه ادامه دارد.`
     });
   } catch (err: any) {
     return res.status(400).json({
@@ -12536,11 +12720,17 @@ app.post('/api/extension/submit', rateLimit('ext-submit', 40, 60_000), async (re
   }
 });
 
-app.get('/api/extension/download', (req: Request, res: Response) => {
+function handleExtensionZipDownload(req: Request, res: Response, browserOverride?: 'chrome' | 'firefox') {
   try {
-    const extDir = path.resolve(__dirname, 'chrome-extension');
+    const rawBrowser = String(browserOverride || req.query.browser || 'chrome').toLowerCase();
+    const isFirefox = rawBrowser === 'firefox';
+    const folderName = isFirefox ? 'firefox-extension' : 'chrome-extension';
+    const zipRootName = isFirefox ? 'geekclub-firefox-extension' : 'geekclub-chrome-extension';
+    const zipFilename = isFirefox ? 'geekclub-firefox-extension.zip' : 'geekclub-chrome-extension.zip';
+
+    const extDir = path.resolve(__dirname, folderName);
     if (!fs.existsSync(extDir)) {
-      return res.status(404).json({ success: false, error: 'پوشه افزونه کروم یافت نشد.' });
+      return res.status(404).json({ success: false, error: 'پوشه افزونه یافت نشد.' });
     }
 
     const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
@@ -12561,7 +12751,7 @@ app.get('/api/extension/download', (req: Request, res: Response) => {
             const customConfig = `// Default server configuration (auto-configured for this GeekClub instance)\nconst GEEKCLUB_DEFAULT_CONFIG = {\n  serverUrl: ${JSON.stringify(liveOrigin)}\n};\n`;
             buf = Buffer.from(customConfig, 'utf-8');
           }
-          entries.push({ name: `geekclub-chrome-extension/${rel}`, data: buf });
+          entries.push({ name: `${zipRootName}/${rel}`, data: buf });
         }
       }
     };
@@ -12570,14 +12760,17 @@ app.get('/api/extension/download', (req: Request, res: Response) => {
     const zipBuffer = buildZipBuffer(entries);
 
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', 'attachment; filename="geekclub-chrome-extension.zip"');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipFilename}"`);
     res.setHeader('Content-Length', String(zipBuffer.length));
     return res.status(200).send(zipBuffer);
   } catch (err: any) {
     console.error('[Extension ZIP Download Error]:', err?.message);
     return res.status(500).json({ success: false, error: 'خطا در ساخت فایل ZIP افزونه.' });
   }
-});
+}
+
+app.get('/api/extension/download', (req: Request, res: Response) => handleExtensionZipDownload(req, res));
+app.get('/api/extension/download/firefox', (req: Request, res: Response) => handleExtensionZipDownload(req, res, 'firefox'));
 
 // --- Development & Production Middleware ---
 async function startServer() {

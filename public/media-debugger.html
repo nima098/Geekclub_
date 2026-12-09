@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>دیباگر تحت مرورگر ویدیو و صدا | GeekClub</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090d16;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #ec4899;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: Tahoma, Vazirmatn, system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.7;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; display: grid; gap: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px 20px;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p.sub { margin: 0; color: var(--muted); font-size: 13px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+    input[type="text"], input[type="number"], select {
+      background: #0b1220;
+      color: var(--text);
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+      outline: none;
+    }
+    input[type="text"] { flex: 1; min-width: 240px; direction: ltr; text-align: left; }
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 9px 15px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      color: #fff;
+      background: #2563eb;
+      transition: opacity .15s;
+    }
+    button:hover { opacity: .9; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.pink { background: var(--accent); }
+    button.gray { background: #334155; }
+    button.green { background: #059669; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .stat { background: #0b1220; border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; }
+    .stat .k { font-size: 11px; color: var(--muted); }
+    .stat .v { font-size: 20px; font-weight: 800; margin-top: 2px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: middle; }
+    th { color: #cbd5e1; background: #0b1220; position: sticky; top: 0; }
+    td.ltr { direction: ltr; text-align: left; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 8px; font-weight: 700; font-size: 11px; }
+    .b-ok { background: rgba(16,185,129,.15); color: #34d399; border: 1px solid rgba(16,185,129,.35); }
+    .b-warn { background: rgba(245,158,11,.15); color: #fbbf24; border: 1px solid rgba(245,158,11,.35); }
+    .b-err { background: rgba(239,68,68,.15); color: #f87171; border: 1px solid rgba(239,68,68,.35); }
+    pre {
+      margin: 0;
+      padding: 12px;
+      background: #060911;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      direction: ltr;
+      text-align: left;
+      overflow-x: auto;
+      font-size: 12px;
+      max-height: 260px;
+    }
+    .preview-box { display: none; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+    .preview-box.active { display: flex; }
+    video { width: 360px; max-width: 100%; max-height: 320px; background: #000; border-radius: 12px; border: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>دیباگر تحت مرورگر ویدیوهای بی‌صدا و غیرقابل پخش</h1>
+      <p class="sub">بررسی وضعیت HTTP/Range، وجود ترک صوتی واقعی در فایل MP4 (`soun`/`mp4a`)، جایگاه `moov` (faststart)، تست پخش واقعی مرورگر (`MediaError`) و متادیتای سرور.</p>
+      <div class="controls">
+        <button id="btnAuditSite" class="pink">اسکن خودکار ویدیوهای سایت (/api/contents)</button>
+        <label style="font-size:12px;color:#9ca3af;">تعداد:
+          <input id="limitInput" type="number" min="1" max="500" value="100" style="width:82px" />
+        </label>
+        <select id="filterSelect">
+          <option value="all">نمایش همه</option>
+          <option value="issues">فقط موارد مشکل‌دار</option>
+          <option value="muted">فقط بدون صدا</option>
+          <option value="unplayable">فقط غیرقابل پخش</option>
+        </select>
+        <button id="btnDownloadJson" class="gray" disabled>دانلود گزارش JSON</button>
+        <button id="btnCopyConsole" class="green">کپی اسکریپت کنسول (DevTools)</button>
+      </div>
+      <div class="controls">
+        <input id="customUrlInput" type="text" placeholder="لینک پست اینستاگرام/تلگرام یا لینک مستقیم MP4 را وارد کنید (https://...)" />
+        <button id="btnProbeSingle">تست همین لینک</button>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><div class="k">کل ویدیوها</div><div class="v" id="stTotal">0</div></div>
+      <div class="stat"><div class="k">سالم (پخش + صدا)</div><div class="v" id="stOk" style="color:#34d399">0</div></div>
+      <div class="stat"><div class="k">بدون ترک صدا</div><div class="v" id="stMuted" style="color:#fbbf24">0</div></div>
+      <div class="stat"><div class="k">غیرقابل پخش</div><div class="v" id="stBroken" style="color:#f87171">0</div></div>
+    </div>
+
+    <div id="previewCard" class="card preview-box">
+      <video id="livePlayer" controls playsinline></video>
+      <div style="flex:1;min-width:260px;">
+        <div id="previewTitle" style="font-weight:700;margin-bottom:8px;"></div>
+        <pre id="previewMeta"></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="statusMsg" style="font-size:13px;color:#cbd5e1;margin-bottom:10px;">آماده اجرا. روی «اسکن خودکار ویدیوهای سایت» کلیک کنید یا لینک پست/ویدیو وارد نمایید.</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>پلتفرم</th>
+              <th>عنوان / ID</th>
+              <th>وضعیت HTTP</th>
+              <th>حجم (MB)</th>
+              <th>moov</th>
+              <th>کدک تصویر</th>
+              <th>کدک صدا</th>
+              <th>ترک صدا</th>
+              <th>پخش مرورگر</th>
+              <th>تشخیص نهایی</th>
+              <th>تست</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const MEDIA_ERR = {
+      1: 'ABORTED (توقف بارگذاری)',
+      2: 'NETWORK (خطای شبکه/CORS)',
+      3: 'DECODE (خطای کدک یا فایل خراب)',
+      4: 'SRC_NOT_SUPPORTED (فرمت نامعتبر یا لینک منقضی)'
+    };
+
+    let allResults = [];
+
+    function normalizePostUrl(u) {
+      return String(u || '').trim().split('#')[0].split('?')[0].replace(/\/+$/, '').toLowerCase();
+    }
+
+    function isSocialPostPageUrl(u) {
+      return /(?:instagram\.com\/(?:p|reel|tv|reels)\/|^(?:https?:\/\/)?(?:t\.me|telegram\.me)\/[^/]+\/\d+)/i.test(String(u || '').trim());
+    }
+
+    function resolveVideoUrl(url, item) {
+      if (!url || typeof url !== 'string') return '';
+      let clean = url.trim();
+      if (clean.includes('upc.geekclub.ir/uploads/')) {
+        clean = clean.substring(clean.indexOf('/uploads/'));
+      }
+      if (/^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(clean) || clean.startsWith('/api/proxy-video')) {
+        return clean;
+      }
+      if (clean.startsWith('/uploads/') && item?.platform !== 'telegram') return clean;
+      if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('/uploads/')) {
+        const p = new URLSearchParams({ url: clean });
+        if (item?.url) p.set('postUrl', item.url);
+        if (item?.id && item.id !== 'manual') p.set('id', item.id);
+        return '/api/proxy-video?' + p.toString();
+      }
+      return clean;
+    }
+
+    function scanMp4Bytes(buf) {
+      const text = new TextDecoder('latin1').decode(new Uint8Array(buf));
+      const hasMoov = text.includes('moov');
+      const hasVideo = text.includes('vide') || /avc1|hvc1|hev1|vp09|av01/.test(text);
+      const hasAudio = text.includes('soun') || /mp4a|ac-3|ec-3|opus|Opus/.test(text);
+      const videoCodec = (text.match(/avc1|hvc1|hev1|vp09|av01/) || [])[0] || null;
+      const audioCodec = (text.match(/mp4a|ac-3|ec-3|opus|Opus/) || [])[0] || null;
+      return { hasMoov, hasVideo, hasAudio, videoCodec, audioCodec };
+    }
+
+    async function fetchRangeBytes(url, start, end) {
+      const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+      const ct = res.headers.get('content-type') || '';
+      const cr = res.headers.get('content-range') || '';
+      const cl = Number(res.headers.get('content-length') || 0);
+      const totalMatch = cr.match(/\/(\d+)$/);
+      const totalSize = totalMatch ? Number(totalMatch[1]) : cl;
+      const buf = res.ok ? await res.arrayBuffer() : new ArrayBuffer(0);
+      return { status: res.status, ct, cr, totalSize, buf };
+    }
+
+    function probeVideoElement(src) {
+      return new Promise((resolve) => {
+        const v = document.createElement('video');
+        v.preload = 'metadata';
+        v.muted = true;
+        v.playsInline = true;
+        let settled = false;
+        const done = (payload) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          v.removeAttribute('src');
+          v.load();
+          resolve(payload);
+        };
+        const timer = setTimeout(() => done({ playable: false, reason: 'TIMEOUT_METADATA' }), 9000);
+        v.onloadedmetadata = () => {
+          const hasAudioTracks = typeof v.audioTracks !== 'undefined' ? v.audioTracks.length : null;
+          const mozAudio = typeof v.mozHasAudio === 'boolean' ? v.mozHasAudio : null;
+          done({
+            playable: v.videoWidth > 0 || v.duration > 0,
+            duration: Number((v.duration || 0).toFixed(1)),
+            dimensions: `${v.videoWidth}x${v.videoHeight}`,
+            hasAudioTracks,
+            mozAudio
+          });
+        };
+        v.onerror = () => {
+          const code = v.error?.code || 0;
+          done({ playable: false, errorCode: code, reason: MEDIA_ERR[code] || 'VIDEO_ERROR' });
+        };
+        v.src = src;
+      });
+    }
+
+    async function inspectSingleItem(item) {
+      const rawUrl = item.videoUrl || item.slides?.find((s) => s?.type === 'video')?.url || '';
+      const testUrl = item._directTest ? rawUrl : resolveVideoUrl(rawUrl, item);
+      const row = {
+        id: item.id || '-',
+        platform: item.platform || '-',
+        title: (item.title || rawUrl).slice(0, 48),
+        postUrl: item.url || '-',
+        sourceSilentFlag: Boolean(item.providerMetadata?.sourceSilent),
+        serverAudioStatus: item.providerMetadata?.audioStatus || '-',
+        httpStatus: '-',
+        contentType: '-',
+        sizeMB: '-',
+        moovPos: '-',
+        videoCodec: '-',
+        audioCodec: '-',
+        hasAudioTrack: '-',
+        playable: false,
+        diagnosis: 'PENDING',
+        rawUrl,
+        testUrl
+      };
+
+      try {
+        const headChunk = await fetchRangeBytes(testUrl, 0, 65535);
+        row.httpStatus = headChunk.status;
+        row.contentType = headChunk.ct || '-';
+        row.sizeMB = headChunk.totalSize ? (headChunk.totalSize / (1024 * 1024)).toFixed(2) : '-';
+
+        if (headChunk.status >= 400) {
+          row.diagnosis = `UNPLAYABLE_HTTP_${headChunk.status}`;
+          return row;
+        }
+
+        let mp4 = scanMp4Bytes(headChunk.buf);
+        row.moovPos = mp4.hasMoov ? 'head' : 'not_in_head';
+
+        if (!mp4.hasMoov && headChunk.totalSize > 65536) {
+          const tailStart = Math.max(0, headChunk.totalSize - 131072);
+          const tailChunk = await fetchRangeBytes(testUrl, tailStart, headChunk.totalSize - 1);
+          const tailScan = scanMp4Bytes(tailChunk.buf);
+          if (tailScan.hasMoov) {
+            row.moovPos = 'tail';
+            mp4 = {
+              hasMoov: true,
+              hasVideo: mp4.hasVideo || tailScan.hasVideo,
+              hasAudio: mp4.hasAudio || tailScan.hasAudio,
+              videoCodec: mp4.videoCodec || tailScan.videoCodec,
+              audioCodec: mp4.audioCodec || tailScan.audioCodec
+            };
+          }
+        }
+
+        row.videoCodec = mp4.videoCodec || '-';
+        row.audioCodec = mp4.audioCodec || '-';
+        row.hasAudioTrack = mp4.hasMoov ? mp4.hasAudio : 'unknown';
+
+        const domProbe = await probeVideoElement(testUrl);
+        row.playable = domProbe.playable;
+        row.dimensions = domProbe.dimensions || '-';
+        row.duration = domProbe.duration || 0;
+
+        const issues = [];
+        if (!domProbe.playable) issues.push(`UNPLAYABLE(${domProbe.reason || 'ERROR'})`);
+        if (mp4.hasMoov && !mp4.hasAudio) {
+          issues.push(row.sourceSilentFlag ? 'SOURCE_SILENT' : 'NO_AUDIO_TRACK');
+        }
+        if (row.moovPos === 'tail') issues.push('MOOV_AT_TAIL');
+        if (mp4.videoCodec === 'hvc1' || mp4.videoCodec === 'hev1') issues.push('HEVC_CODEC_RISK');
+        row.diagnosis = issues.length ? issues.join(' + ') : 'OK';
+      } catch (err) {
+        row.diagnosis = `CORS_OR_NETWORK(${err?.message || 'failed'})`;
+      }
+      return row;
+    }
+
+    function render() {
+      const filter = document.getElementById('filterSelect').value;
+      const filtered = allResults.filter((r) => {
+        if (filter === 'issues') return r.diagnosis !== 'OK';
+        if (filter === 'muted') return r.diagnosis.includes('NO_AUDIO_TRACK') || r.diagnosis.includes('SOURCE_SILENT');
+        if (filter === 'unplayable') return !r.playable;
+        return true;
+      });
+
+      document.getElementById('stTotal').textContent = allResults.length;
+      document.getElementById('stOk').textContent = allResults.filter((r) => r.diagnosis === 'OK').length;
+      document.getElementById('stMuted').textContent = allResults.filter((r) => r.hasAudioTrack === false).length;
+      document.getElementById('stBroken').textContent = allResults.filter((r) => !r.playable).length;
+      document.getElementById('btnDownloadJson').disabled = allResults.length === 0;
+
+      const tbody = document.getElementById('tbody');
+      tbody.innerHTML = '';
+      filtered.forEach((r, idx) => {
+        const tr = document.createElement('tr');
+        const badgeClass = r.diagnosis === 'OK' ? 'b-ok' : (!r.playable ? 'b-err' : 'b-warn');
+        tr.innerHTML = `
+          <td>${r.platform}</td>
+          <td><div style="font-weight:700">${r.title || '-'}</div><div class="ltr" style="font-size:11px;color:#94a3b8">${r.id}</div></td>
+          <td class="ltr">${r.httpStatus}</td>
+          <td class="ltr">${r.sizeMB}</td>
+          <td class="ltr">${r.moovPos}</td>
+          <td class="ltr">${r.videoCodec}</td>
+          <td class="ltr">${r.audioCodec}</td>
+          <td>${r.hasAudioTrack === true ? 'دارد' : r.hasAudioTrack === false ? 'ندارد' : 'نامشخص'}</td>
+          <td>${r.playable ? 'بله' : 'خیر'}</td>
+          <td class="ltr"><span class="badge ${badgeClass}">${r.diagnosis}</span></td>
+          <td><button class="gray" data-idx="${idx}" style="padding:5px 10px;font-size:11px;">پخش و جزئیات</button></td>
+        `;
+        tr.querySelector('button').onclick = () => {
+          const card = document.getElementById('previewCard');
+          const player = document.getElementById('livePlayer');
+          card.classList.add('active');
+          document.getElementById('previewTitle').textContent = `${r.platform} | ${r.title}`;
+          document.getElementById('previewMeta').textContent = JSON.stringify(r, null, 2);
+          player.src = r.testUrl;
+          player.play().catch(() => {});
+        };
+        tbody.appendChild(tr);
+      });
+    }
+
+    document.getElementById('filterSelect').onchange = render;
+
+    document.getElementById('btnAuditSite').onclick = async () => {
+      const btn = document.getElementById('btnAuditSite');
+      const status = document.getElementById('statusMsg');
+      const limit = Number(document.getElementById('limitInput').value) || 100;
+      btn.disabled = true;
+      allResults = [];
+      render();
+      status.textContent = 'در حال دریافت لیست پست‌ها از /api/contents ...';
+      try {
+        const res = await fetch(`/api/contents?limit=${limit}`);
+        const json = await res.json();
+        const items = Array.isArray(json) ? json : (json.items || json.data || json.contents || []);
+        const videos = items.filter((it) => it?.videoUrl || (Array.isArray(it?.slides) && it.slides.some((s) => s?.type === 'video')));
+        status.textContent = `تعداد ${videos.length} پست ویدیویی پیدا شد. در حال اسکن بایت‌ها و تست پخش...`;
+
+        const queue = [...videos];
+        let doneCount = 0;
+        const worker = async () => {
+          while (queue.length) {
+            const item = queue.shift();
+            const row = await inspectSingleItem(item);
+            allResults.push(row);
+            doneCount++;
+            status.textContent = `بررسی‌شده: ${doneCount} از ${videos.length}`;
+            render();
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(3, Math.max(1, queue.length)) }, worker));
+        status.textContent = `اسکن کامل شد (${allResults.length} ویدیو).`;
+      } catch (e) {
+        status.textContent = `خطا در دریافت لیست: ${e?.message || e}`;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById('btnProbeSingle').onclick = async () => {
+      const btn = document.getElementById('btnProbeSingle');
+      const status = document.getElementById('statusMsg');
+      const url = document.getElementById('customUrlInput').value.trim();
+      if (!url || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        if (isSocialPostPageUrl(url)) {
+          status.textContent = 'لینک صفحه پست شناسایی شد؛ در حال جستجو در دیتابیس سایت و استخراج لینک واقعی ویدیو...';
+          const normTarget = normalizePostUrl(url);
+          let matchedItem = null;
+          try {
+            const dbRes = await fetch('/api/contents?limit=300&includeArchived=true&includeDeleted=true');
+            const dbJson = await dbRes.json();
+            const list = Array.isArray(dbJson) ? dbJson : (dbJson.items || dbJson.data || dbJson.contents || []);
+            matchedItem = list.find((it) => normalizePostUrl(it?.url) === normTarget) || null;
+          } catch {}
+
+          let extractedMeta = null;
+          if (!matchedItem || (!matchedItem.videoUrl && !(matchedItem.slides || []).some((s) => s?.type === 'video'))) {
+            try {
+              const metaRes = await fetch(`/api/extract-metadata?url=${encodeURIComponent(url)}`);
+              if (metaRes.ok) {
+                extractedMeta = await metaRes.json();
+              }
+            } catch {}
+          }
+
+          const sourceObj = matchedItem || extractedMeta;
+          const videoUrls = [];
+          if (sourceObj?.videoUrl) videoUrls.push(sourceObj.videoUrl);
+          if (Array.isArray(sourceObj?.slides)) {
+            for (const s of sourceObj.slides) {
+              if (s?.type === 'video' && s.url && !videoUrls.includes(s.url)) {
+                videoUrls.push(s.url);
+              }
+            }
+          }
+
+          if (videoUrls.length === 0) {
+            allResults = [{
+              id: matchedItem?.id || 'post-lookup',
+              platform: matchedItem?.platform || (url.includes('t.me') ? 'telegram' : 'instagram'),
+              title: sourceObj?.title || url,
+              postUrl: url,
+              sourceSilentFlag: Boolean(sourceObj?.providerMetadata?.sourceSilent),
+              serverAudioStatus: sourceObj?.providerMetadata?.audioStatus || '-',
+              httpStatus: '-',
+              contentType: '-',
+              sizeMB: '-',
+              moovPos: '-',
+              videoCodec: '-',
+              audioCodec: '-',
+              hasAudioTrack: '-',
+              playable: false,
+              diagnosis: 'NO_VIDEO_URL_EXTRACTED (پست عکسی/اسلایدی یا استخراج ناموفق از منبع)',
+              rawUrl: url,
+              testUrl: ''
+            }, ...allResults];
+            render();
+            status.textContent = 'از این لینک پست هیچ آدرس ویدیویی در دیتابیس یا استخراج زنده پیدا نشد.';
+            return;
+          }
+
+          const rows = [];
+          for (let i = 0; i < videoUrls.length; i++) {
+            status.textContent = `در حال بررسی ویدیوی ${i + 1} از ${videoUrls.length} استخراج‌شده از پست...`;
+            const row = await inspectSingleItem({
+              id: matchedItem?.id || `extracted-${i + 1}`,
+              platform: matchedItem?.platform || (url.includes('t.me') ? 'telegram' : 'instagram'),
+              title: `${sourceObj?.title || url} (#${i + 1})`,
+              url,
+              videoUrl: videoUrls[i],
+              providerMetadata: sourceObj?.providerMetadata
+            });
+            rows.push(row);
+          }
+          allResults = [...rows, ...allResults];
+          render();
+          status.textContent = `بررسی پست کامل شد (${rows.map((r) => r.diagnosis).join(' | ')}).`;
+          return;
+        }
+
+        status.textContent = 'در حال بررسی لینک مستقیم ویدیو...';
+        const row = await inspectSingleItem({ id: 'manual', platform: 'custom', title: url, videoUrl: url, _directTest: false });
+        allResults = [row, ...allResults];
+        render();
+        status.textContent = `نتیجه تست تکی: ${row.diagnosis}`;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    document.getElementById('btnDownloadJson').onclick = () => {
+      const blob = new Blob([JSON.stringify(allResults, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `geekclub-media-debug-${Date.now()}.json`;
+      a.click();
+    };
+
+    document.getElementById('btnCopyConsole').onclick = async () => {
+      const snippet = `fetch('/api/contents?limit=100').then(r=>r.json()).then(async d=>{const list=(Array.isArray(d)?d:(d.items||d.data||d.contents||[])).filter(x=>x.videoUrl||(x.slides||[]).some(s=>s.type==='video'));const out=[];for(const it of list){const raw=it.videoUrl||it.slides.find(s=>s.type==='video').url;const u=(/^https?:\\/\\/([^/]+\\.)?upc\\.geekclub\\.ir\\//i.test(raw))?raw:'/api/proxy-video?'+new URLSearchParams({url:raw,postUrl:it.url||'',id:it.id||''});const r=await fetch(u,{headers:{Range:'bytes=0-65535'}});const txt=new TextDecoder('latin1').decode(new Uint8Array(await r.arrayBuffer()));out.push({id:it.id,platform:it.platform,status:r.status,hasAudio:txt.includes('soun')||/mp4a|opus/.test(txt),moovHead:txt.includes('moov'),sourceSilent:Boolean(it.providerMetadata?.sourceSilent)});}console.table(out);});`;
+      await navigator.clipboard.writeText(snippet);
+      document.getElementById('statusMsg').textContent = 'اسکریپت کنسول کپی شد.';
+    };
+  </script>
+</body>
+</html>

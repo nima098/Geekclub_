@@ -65,11 +65,11 @@ export const ChromeExtensionModal: React.FC<ChromeExtensionModalProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-3xl bg-slate-900 border border-slate-700/80 p-6 shadow-2xl text-right space-y-5">
+      <div className="w-full max-w-xl rounded-3xl bg-slate-900 border border-slate-700/80 p-6 shadow-2xl text-right space-y-5 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <h3 className="text-base font-bold text-white flex items-center gap-2.5">
             <Puzzle className="w-5 h-5 text-[#0077d9]" />
-            <span>افزونه گوگل کروم گیک کلاب</span>
+            <span>افزونه مرورگر گیک کلاب (کروم و فایرفاکس)</span>
           </h3>
           <button
             type="button"
@@ -82,33 +82,42 @@ export const ChromeExtensionModal: React.FC<ChromeExtensionModalProps> = ({
         </div>
 
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-          با نصب این افزونه روی مرورگر کروم، در هر صفحه وب که باشید کافی است کلیک راست کرده و گزینه{' '}
-          <strong className="text-white">«ارسال به گیک کلاب»</strong> را بزنید تا لینک صفحه به‌صورت مستقیم در پس‌زمینه و با نام حساب گوگل شما منتشر شود.
+          با نصب این افزونه روی کروم یا فایرفاکس، در هر صفحه وب کافی است کلیک راست کرده و گزینه{' '}
+          <strong className="text-white">«ارسال به گیک کلاب»</strong> را بزنید تا لینک صفحه به‌صورت مستقیم در پس‌زمینه و با حساب گوگل شما منتشر شود. در تنظیمات افزونه نیز می‌توانید پیام نوتیفیکیشن موفقیت‌آمیز را فعال یا غیرفعال کنید.
         </p>
 
-        {/* Primary ZIP Download CTA */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        {/* Primary ZIP Download CTAs */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <a
             href="/api/extension/download"
             download="geekclub-chrome-extension.zip"
-            className="flex-1 px-4 py-3 rounded-2xl bg-[#0077d9] hover:bg-[#0066bd] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#0077d9]/25 transition no-underline whitespace-nowrap"
+            className="px-4 py-3 rounded-2xl bg-[#0077d9] hover:bg-[#0066bd] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#0077d9]/25 transition no-underline whitespace-nowrap"
           >
             <Download className="w-4 h-4 shrink-0" />
-            <span>دانلود فایل ZIP افزونه کروم</span>
+            <span>دانلود نسخه گوگل کروم (ZIP)</span>
           </a>
 
-          <button
-            type="button"
-            onClick={handleSyncClick}
-            disabled={isSyncing}
-            className="px-4 py-3 rounded-2xl bg-slate-800 hover:bg-slate-750 border border-slate-700 text-slate-100 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+          <a
+            href="/api/extension/download/firefox"
+            download="geekclub-firefox-extension.zip"
+            className="px-4 py-3 rounded-2xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-600/20 transition no-underline whitespace-nowrap"
           >
-            <RefreshCw className={`w-4 h-4 text-sky-400 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
-            <span>
-              {user ? 'همگام‌سازی اکانت گوگل با افزونه' : 'ورود با گوگل و اتصال افزونه'}
-            </span>
-          </button>
+            <Download className="w-4 h-4 shrink-0" />
+            <span>دانلود نسخه فایرفاکس (ZIP)</span>
+          </a>
         </div>
+
+        <button
+          type="button"
+          onClick={handleSyncClick}
+          disabled={isSyncing}
+          className="w-full px-4 py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-750 border border-slate-700 text-slate-100 font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap disabled:opacity-60"
+        >
+          <RefreshCw className={`w-4 h-4 text-sky-400 shrink-0 ${isSyncing ? 'animate-spin' : ''}`} />
+          <span>
+            {user ? 'همگام‌سازی اکانت گوگل با افزونه' : 'ورود با گوگل و اتصال افزونه'}
+          </span>
+        </button>
 
         {(syncConfirmed || extensionDetected) && (
           <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
@@ -121,34 +130,25 @@ export const ChromeExtensionModal: React.FC<ChromeExtensionModalProps> = ({
           </div>
         )}
 
-        {/* 3-Step Installation Guide */}
+        {/* Installation Guide */}
         <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed pt-1">
-          <div className="text-xs font-bold text-slate-200">راهنمای نصب در گوگل کروم (۳ مرحله):</div>
+          <div className="text-xs font-bold text-slate-200">راهنمای نصب سریع:</div>
 
           <div className="flex items-start gap-2.5 bg-slate-800/60 p-3 rounded-2xl border border-slate-700/60">
             <span className="w-5 h-5 rounded-full bg-[#0077d9] text-white font-bold flex items-center justify-center shrink-0 text-[11px] tabular-nums">
               ۱
             </span>
             <div>
-              فایل <strong>geekclub-chrome-extension.zip</strong> را دانلود کرده و پوشه داخل آن را از حالت فشرده (Extract) خارج کنید.
+              <strong>گوگل کروم:</strong> فایل ZIP را Extract کنید، به <code className="px-1.5 py-0.5 rounded bg-slate-950 text-sky-300" dir="ltr">chrome://extensions</code> بروید، <strong>Developer mode</strong> را روشن کرده و با <strong>Load unpacked</strong> پوشه را انتخاب کنید.
             </div>
           </div>
 
           <div className="flex items-start gap-2.5 bg-slate-800/60 p-3 rounded-2xl border border-slate-700/60">
-            <span className="w-5 h-5 rounded-full bg-[#0077d9] text-white font-bold flex items-center justify-center shrink-0 text-[11px] tabular-nums">
+            <span className="w-5 h-5 rounded-full bg-amber-600 text-white font-bold flex items-center justify-center shrink-0 text-[11px] tabular-nums">
               ۲
             </span>
             <div>
-              در مرورگر کروم به نشانی <code className="px-1.5 py-0.5 rounded bg-slate-950 text-sky-300" dir="ltr">chrome://extensions</code> بروید و کلید <strong>Developer mode</strong> را در گوشه بالا روشن کنید.
-            </div>
-          </div>
-
-          <div className="flex items-start gap-2.5 bg-slate-800/60 p-3 rounded-2xl border border-slate-700/60">
-            <span className="w-5 h-5 rounded-full bg-[#0077d9] text-white font-bold flex items-center justify-center shrink-0 text-[11px] tabular-nums">
-              ۳
-            </span>
-            <div>
-              دکمه <strong>Load unpacked</strong> را بزنید و پوشه استخراج‌شده را انتخاب کنید؛ سپس روی «همگام‌سازی اکانت گوگل» کلیک کنید تا آماده استفاده شود.
+              <strong>فایرفاکس:</strong> فایل ZIP را Extract کنید، به <code className="px-1.5 py-0.5 rounded bg-slate-950 text-amber-300" dir="ltr">about:debugging#/runtime/this-firefox</code> بروید و با <strong>Load Temporary Add-on</strong> فایل <code className="px-1 py-0.5 rounded bg-slate-950 text-slate-200" dir="ltr">manifest.json</code> را انتخاب کنید.
             </div>
           </div>
         </div>

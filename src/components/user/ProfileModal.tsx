@@ -38,7 +38,10 @@ import {
   Edit3,
   Link2,
   Tag,
-  MessageSquarePlus
+  MessageSquarePlus,
+  Puzzle,
+  Download,
+  RefreshCw
 } from 'lucide-react';
 import {
   UserProfile,
@@ -75,7 +78,9 @@ interface ProfileModalProps {
   onOpenArticle?: (item: ContentItem) => void;
   onOpenComments?: (item: ContentItem) => void;
   onEditContent?: (contentId: string, updates: Partial<ContentItem>, customSuccessMsg?: string) => Promise<boolean> | boolean | void;
-  initialTab?: 'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback';
+  onSyncExtension?: () => Promise<boolean>;
+  onStartGoogleLogin?: () => void;
+  initialTab?: 'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback' | 'extensions';
   isFullPage?: boolean;
 }
 
@@ -105,10 +110,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onOpenArticle,
   onOpenComments,
   onEditContent,
+  onSyncExtension,
+  onStartGoogleLogin,
   initialTab,
   isFullPage = false
 }) => {
-  const [activeTab, setActiveTab] = useState<'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback'>(initialTab || 'my_contents');
+  const [activeTab, setActiveTab] = useState<'settings' | 'my_contents' | 'inbox' | 'guestbook' | 'feedback' | 'extensions'>(initialTab || 'my_contents');
+  const [extDetected, setExtDetected] = useState(false);
+  const [extSyncConfirmed, setExtSyncConfirmed] = useState(false);
+  const [isExtSyncing, setIsExtSyncing] = useState(false);
 
   // Feedback form state
   const [feedbackType, setFeedbackType] = useState<FeedbackItem['type']>('suggestion');
@@ -140,6 +150,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handleExtMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (event.data?.type === 'GEEKCLUB_EXTENSION_INSTALLED') {
+        setExtDetected(true);
+      }
+      if (event.data?.type === 'GEEKCLUB_EXTENSION_SYNC_CONFIRMED') {
+        setExtDetected(true);
+        setExtSyncConfirmed(true);
+      }
+    };
+    window.addEventListener('message', handleExtMessage);
+    return () => window.removeEventListener('message', handleExtMessage);
+  }, [isOpen]);
 
   // Form states
   const [displayName, setDisplayName] = useState(user.displayName);
@@ -484,7 +510,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               type="button"
               id="profile-tab-feedback"
               onClick={() => setActiveTab('feedback')}
-              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right col-span-2 sm:col-span-1 ${
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right ${
                 activeTab === 'feedback'
                   ? 'bg-indigo-600 text-white font-bold shadow-lg shadow-indigo-600/25'
                   : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
@@ -493,6 +519,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               <span className="flex items-center gap-2 min-w-0">
                 <MessageSquarePlus className="w-4 h-4 shrink-0" />
                 <span className="truncate">ثبت انتقادات و پیشنهادات</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              id="profile-tab-extensions"
+              onClick={() => setActiveTab('extensions')}
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs transition cursor-pointer text-right col-span-2 sm:col-span-1 ${
+                activeTab === 'extensions'
+                  ? 'bg-[#0077d9] text-white font-bold shadow-lg shadow-[#0077d9]/25'
+                  : 'text-slate-300 hover:bg-slate-800/80 hover:text-white font-semibold'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Puzzle className="w-4 h-4 shrink-0" />
+                <span className="truncate">افزونه‌های مرورگر (کروم و فایرفاکس)</span>
               </span>
             </button>
           </nav>
@@ -1285,6 +1327,109 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   </button>
                 </form>
               )}
+            </div>
+          )}
+
+          {/* 6. Browser Extensions Tab (Chrome & Firefox) */}
+          {activeTab === 'extensions' && (
+            <div className="space-y-5">
+              <div className="p-4 sm:p-5 rounded-2xl bg-slate-800/50 border border-slate-700/70 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                      <Puzzle className="w-4 h-4 text-[#0077d9]" />
+                      <span>افزونه ارسال سریع به گیک کلاب</span>
+                    </h4>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                      در هر صفحه وب کلیک راست کنید و با زدن گزینه «ارسال به گیک کلاب» لینک را مستقیماً در پس‌زمینه منتشر کنید. در تنظیمات افزونه نیز می‌توانید نمایش نوتیفیکیشن موفقیت‌آمیز را فعال یا غیرفعال کنید.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isExtSyncing}
+                    onClick={async () => {
+                      if (!onSyncExtension) {
+                        onStartGoogleLogin?.();
+                        return;
+                      }
+                      setIsExtSyncing(true);
+                      try {
+                        const ok = await onSyncExtension();
+                        if (ok) setExtSyncConfirmed(true);
+                      } finally {
+                        setIsExtSyncing(false);
+                      }
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shrink-0 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-4 h-4 text-sky-400 shrink-0 ${isExtSyncing ? 'animate-spin' : ''}`} />
+                    <span>همگام‌سازی اکانت گوگل با افزونه</span>
+                  </button>
+                </div>
+
+                {(extSyncConfirmed || extDetected) && (
+                  <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      {extSyncConfirmed
+                        ? `حساب گوگل (${user.email || user.displayName}) با موفقیت به افزونه متصل شد.`
+                        : 'افزونه گیک کلاب روی مرورگر شما شناسایی شد.'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Google Chrome Card */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h5 className="text-sm font-bold text-white">نسخه گوگل کروم (Chrome)</h5>
+                      <span className="text-[11px] text-slate-400">Manifest V3</span>
+                    </div>
+                    <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
+                      <li>فایل ZIP کروم را دانلود و از حالت فشرده (Extract) خارج کنید.</li>
+                      <li>
+                        در کروم نشانی <code className="px-1.5 py-0.5 rounded bg-slate-950 text-sky-300" dir="ltr">chrome://extensions</code> را باز کرده و <strong>Developer mode</strong> را فعال کنید.
+                      </li>
+                      <li>دکمه <strong>Load unpacked</strong> را بزنید و پوشه استخراج‌شده را انتخاب کنید.</li>
+                    </ol>
+                  </div>
+                  <a
+                    href="/api/extension/download"
+                    download="geekclub-chrome-extension.zip"
+                    className="w-full px-4 py-2.5 rounded-xl bg-[#0077d9] hover:bg-[#0066bd] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#0077d9]/25 transition no-underline"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>دانلود افزونه کروم (ZIP)</span>
+                  </a>
+                </div>
+
+                {/* Mozilla Firefox Card */}
+                <div className="p-4 sm:p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-4 flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h5 className="text-sm font-bold text-white">نسخه موزیلا فایرفاکس (Firefox)</h5>
+                      <span className="text-[11px] text-slate-400">WebExtension</span>
+                    </div>
+                    <ol className="space-y-2 text-xs text-slate-300 leading-relaxed list-decimal list-inside">
+                      <li>فایل ZIP فایرفاکس را دانلود و از حالت فشرده (Extract) خارج کنید.</li>
+                      <li>
+                        در فایرفاکس نشانی <code className="px-1.5 py-0.5 rounded bg-slate-950 text-amber-300" dir="ltr">about:debugging#/runtime/this-firefox</code> را باز کنید.
+                      </li>
+                      <li>دکمه <strong>Load Temporary Add-on</strong> را بزنید و فایل <code className="px-1 py-0.5 rounded bg-slate-950 text-slate-200" dir="ltr">manifest.json</code> را انتخاب کنید.</li>
+                    </ol>
+                  </div>
+                  <a
+                    href="/api/extension/download/firefox"
+                    download="geekclub-firefox-extension.zip"
+                    className="w-full px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-600/20 transition no-underline"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>دانلود افزونه فایرفاکس (ZIP)</span>
+                  </a>
+                </div>
+              </div>
             </div>
           )}
           </div>

@@ -63,8 +63,9 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const autoFetchedIdsRef = React.useRef<Set<string>>(new Set());
   const tgRefreshAttemptedRef = React.useRef<Set<string>>(new Set());
   const modalImageCacheRef = React.useRef<Map<string, HTMLImageElement>>(new Map());
+  const igVideoRef = React.useRef<HTMLVideoElement | null>(null);
 
-  // Normalize slides for Instagram (merges slides[] + extra images[] + videoUrl/thumbnail fallback without dropping any slide)
+  // Normalize slides for Instagram (merges slides[] + extra images[] + videoUrl/thumbnail fallback without duplicating cover+video)
   const slideList: MediaSlide[] = React.useMemo(() => {
     if (!item) return [];
     const baseSlides = (fetchedSlidesOverride && fetchedSlidesOverride.length > 0 ? fetchedSlidesOverride : item.slides) || [];
@@ -73,9 +74,12 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
     const normalizeKey = (u?: string) => {
       if (!u) return '';
-      const trimmed = u.trim();
+      let trimmed = u.trim().split('#')[0].split('?')[0];
       if (!trimmed) return '';
-      return trimmed.split('?')[0];
+      if (trimmed.includes('/uploads/')) {
+        trimmed = trimmed.substring(trimmed.indexOf('/uploads/'));
+      }
+      return trimmed;
     };
 
     for (const s of baseSlides) {
@@ -89,11 +93,46 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     }
 
     const extraImages = (item.images || []).filter(Boolean);
+
+    // Ensure item.videoUrl is never dropped when baseSlides is empty and extraImages contains only the cover
+    if (item.videoUrl && !merged.some((s) => s.type === 'video')) {
+      const videoThumb = item.thumbnail || extraImages[0];
+      const videoKey = normalizeKey(item.videoUrl);
+      if (videoKey) seenUrls.add(videoKey);
+      if (item.thumbnail) seenUrls.add(normalizeKey(item.thumbnail));
+      merged.unshift({ type: 'video' as const, url: item.videoUrl, thumbnail: videoThumb });
+    }
+
+    const hasSingleBaseVideo =
+      baseSlides.length <= 1 && merged.some((s) => s.type === 'video');
+
     for (const img of extraImages) {
       const key = normalizeKey(img);
-      if (key && !seenUrls.has(key)) {
+      if (!key || seenUrls.has(key)) continue;
+      // Single cover+video post: fold single cover image onto the video slide instead of creating a 2nd slide
+      if (hasSingleBaseVideo && item.mediaType !== 'carousel' && extraImages.length <= 1) {
+        const firstVid = merged.find((s) => s.type === 'video');
+        if (firstVid && !firstVid.thumbnail) {
+          firstVid.thumbnail = img;
+        }
         seenUrls.add(key);
-        merged.push({ type: 'image', url: img, thumbnail: img });
+        continue;
+      }
+      seenUrls.add(key);
+      merged.push({ type: 'image', url: img, thumbnail: img });
+    }
+
+    // Collapse 1 video + 1 cover image into a single video slide so slide badges do not appear
+    if (merged.length === 2) {
+      const vidSlide = merged.find((s) => s.type === 'video');
+      const imgSlide = merged.find((s) => s.type === 'image');
+      if (vidSlide && imgSlide) {
+        const imgKey = normalizeKey(imgSlide.url || imgSlide.thumbnail);
+        const vidThumbKey = normalizeKey(vidSlide.thumbnail);
+        const isGenuineCarousel = item.mediaType === 'carousel' && baseSlides.length >= 2;
+        if (!isGenuineCarousel || (imgKey && vidThumbKey && imgKey === vidThumbKey)) {
+          return [{ ...vidSlide, thumbnail: vidSlide.thumbnail || imgSlide.url || item.thumbnail }];
+        }
       }
     }
 
@@ -110,15 +149,37 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
   const hasMultipleSlides = slideList.length > 1;
   const activeSlide = slideList[activeSlideIndex] || slideList[0];
 
+  const handlePlayIgVideo = React.useCallback((e?: React.SyntheticEvent) => {
+    e?.stopPropagation();
+    setIgVideoError(false);
+    setIsPlayingIgVideo(true);
+    const videoEl = igVideoRef.current;
+    if (videoEl) {
+      try {
+        const playPromise = videoEl.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch(() => {
+            if (!videoEl.muted) {
+              videoEl.muted = true;
+              videoEl.play().catch(() => {});
+            }
+          });
+        }
+      } catch {}
+    }
+  }, []);
+
   const goToPrevSlide = () => {
     if (!hasMultipleSlides) return;
     setIsPlayingIgVideo(false);
+    setIgVideoError(false);
     setActiveSlideIndex((prev) => (prev - 1 + slideList.length) % slideList.length);
   };
 
   const goToNextSlide = () => {
     if (!hasMultipleSlides) return;
     setIsPlayingIgVideo(false);
+    setIgVideoError(false);
     setActiveSlideIndex((prev) => (prev + 1) % slideList.length);
   };
 
@@ -616,83 +677,111 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                       }`}
                     >
                       {slide.type === 'video' ? (
-                        isPlayingIgVideo && isCurrent ? (
-                          <div className="relative w-full h-full bg-black flex items-center justify-center">
-                            {igVideoError ? (
-                              <div className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950">
-                                <img
-                                  src={slideImgSrc}
-                                  alt={item.title || 'پست اینستاگرام'}
-                                  className="absolute inset-0 w-full h-full object-cover opacity-25 blur-sm pointer-events-none"
-                                />
-                                <div className="relative z-10 max-w-sm space-y-3 bg-slate-900/90 border border-slate-700/70 rounded-2xl p-5 shadow-2xl">
-                                  <p className="text-sm font-bold text-slate-100">پخش مستقیم این ویدیو در مرورگر پشتیبانی نشد.</p>
-                                  <div className="flex flex-wrap items-center justify-center gap-2">
-                                    <a
-                                      href={resolveVideoUrl(slide.url, { postUrl: item.url, contentId: item.id, platform: 'instagram', download: true })}
-                                      className="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                      <span>دانلود ویدیو</span>
-                                    </a>
-                                    <a
-                                      href={item.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 transition"
-                                    >
-                                      <ExternalLink className="w-3.5 h-3.5" />
-                                      <span>بازکردن در اینستاگرام</span>
-                                    </a>
-                                  </div>
+                        <div className="relative w-full h-full bg-black flex items-center justify-center px-2.5 pt-2.5 pb-4 sm:px-3.5 sm:pt-3 sm:pb-5">
+                          {igVideoError && isPlayingIgVideo && isCurrent ? (
+                            <div className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950 rounded-xl overflow-hidden">
+                              <img
+                                src={slideImgSrc}
+                                alt={item.title || 'پست اینستاگرام'}
+                                className="absolute inset-0 w-full h-full object-cover opacity-25 blur-sm pointer-events-none"
+                              />
+                              <div className="relative z-10 max-w-sm space-y-3 bg-slate-900/90 border border-slate-700/70 rounded-2xl p-5 shadow-2xl">
+                                <p className="text-sm font-bold text-slate-100">پخش مستقیم این ویدیو در مرورگر پشتیبانی نشد.</p>
+                                <div className="flex flex-wrap items-center justify-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={handlePlayIgVideo}
+                                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    <span>تلاش مجدد</span>
+                                  </button>
+                                  <a
+                                    href={resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram', download: true })}
+                                    className="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>دانلود ویدیو</span>
+                                  </a>
+                                  <a
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>بازکردن در اینستاگرام</span>
+                                  </a>
                                 </div>
                               </div>
-                            ) : (
-                                <video
-                                  src={resolveVideoUrl(slide.url, { postUrl: item.url, contentId: item.id, platform: 'instagram' })}
-                                  poster={slideImgSrc}
-                                  controls
-                                  autoPlay
-                                  playsInline
-                                  preload="metadata"
-                                  disablePictureInPicture
-                                  onError={() => setIgVideoError(true)}
-                                  className="w-full h-full object-contain"
-                                />
-                            )}
-                          </div>
-                        ) : (
-                          <div
-                            className="relative w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-slate-950"
-                            onClick={() => {
-                              if (isCurrent) setIsPlayingIgVideo(true);
-                            }}
-                          >
-                            <img
-                              src={slideImgSrc}
-                              alt=""
-                              aria-hidden="true"
-                              loading="eager"
-                              decoding="async"
-                              className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 opacity-60 select-none pointer-events-none"
-                              onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
-                            />
-                            <div className="absolute inset-0 bg-black/30 pointer-events-none z-10" />
-                            <img
-                              src={slideImgSrc}
-                              alt={`${item.title || 'پست اینستاگرام'} - اسلاید ${idx + 1}`}
-                              loading="eager"
-                              decoding="async"
-                              className="w-full h-full object-contain relative z-10 opacity-95 hover:opacity-100 transition drop-shadow-md"
-                              onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
-                            />
-                            <div className="absolute inset-0 flex items-center justify-center z-20">
-                              <div style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }} className="w-16 h-16 rounded-2xl text-white flex items-center justify-center shadow-2xl shadow-[oklch(0.592_0.249_0.584)]/50 hover:scale-110 transition-all duration-300 backdrop-blur-md">
-                                <Play className="w-8 h-8 fill-white ml-1" />
-                              </div>
                             </div>
-                          </div>
-                        )
+                          ) : (
+                            <>
+                              {isCurrent && (
+                                <video
+                                  key={`${item.id}-ig-video-${idx}-${slide.url || item.videoUrl || ''}`}
+                                  ref={igVideoRef}
+                                  src={resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram' })}
+                                  poster={slideImgSrc}
+                                  controls={isPlayingIgVideo}
+                                  playsInline
+                                  preload={isPlayingIgVideo ? 'auto' : 'none'}
+                                  disablePictureInPicture
+                                  onLoadedData={(e) => {
+                                    if (isPlayingIgVideo && e.currentTarget.paused) {
+                                      e.currentTarget.play().catch(() => {});
+                                    }
+                                  }}
+                                  onError={() => {
+                                    if (isPlayingIgVideo) {
+                                      setIgVideoError(true);
+                                    }
+                                  }}
+                                  className={`w-full h-full max-w-full max-h-full object-contain rounded-xl bg-black ${
+                                    isPlayingIgVideo ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                                  }`}
+                                />
+                              )}
+
+                              {(!isPlayingIgVideo || !isCurrent) && (
+                                <div
+                                  className="absolute inset-0 w-full h-full cursor-pointer overflow-hidden flex items-center justify-center bg-slate-950 z-20"
+                                  onClick={handlePlayIgVideo}
+                                >
+                                  <img
+                                    src={slideImgSrc}
+                                    alt=""
+                                    aria-hidden="true"
+                                    loading="eager"
+                                    decoding="async"
+                                    className="absolute inset-0 w-full h-full object-cover blur-xl scale-125 opacity-60 select-none pointer-events-none"
+                                    onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
+                                  />
+                                  <div className="absolute inset-0 bg-black/30 pointer-events-none z-10" />
+                                  <img
+                                    src={slideImgSrc}
+                                    alt={`${item.title || 'پست اینستاگرام'} - اسلاید ${idx + 1}`}
+                                    loading="eager"
+                                    decoding="async"
+                                    className="w-full h-full object-contain relative z-10 opacity-95 hover:opacity-100 transition drop-shadow-md"
+                                    onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
+                                  />
+                                  <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
+                                    <button
+                                      type="button"
+                                      onClick={handlePlayIgVideo}
+                                      aria-label="پخش ویدیو"
+                                      style={{ backgroundColor: "oklch(0.592 0.249 0.584)" }}
+                                      className="pointer-events-auto w-16 h-16 rounded-2xl text-white flex items-center justify-center shadow-2xl shadow-[oklch(0.592_0.249_0.584)]/50 hover:scale-110 active:scale-95 transition-all duration-300 backdrop-blur-md cursor-pointer"
+                                    >
+                                      <Play className="w-8 h-8 fill-white ml-1" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
                       ) : (
                         <div className="relative w-full h-full flex items-center justify-center bg-slate-950 overflow-hidden">
                           <img
@@ -759,8 +848,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   </>
                 )}
 
-                {/* Dots Indicator (LTR left-to-right) */}
-                {hasMultipleSlides && (
+                {/* Dots Indicator (LTR left-to-right, hidden while active video plays so it never blocks video controls) */}
+                {hasMultipleSlides && !isPlayingIgVideo && (
                   <div dir="ltr" className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border border-slate-800 backdrop-blur-md shadow-xl">
                     {slideList.map((_, idx) => (
                       <button

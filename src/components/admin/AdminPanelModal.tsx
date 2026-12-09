@@ -798,6 +798,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [batchCategoryOverride, setBatchCategoryOverride] = useState<Category | 'auto'>('auto');
   const [expandedBatchCaptions, setExpandedBatchCaptions] = useState<Set<string>>(new Set());
 
+  const selectBatchSubPage = (mode: 'source' | 'bulk_urls' | 'auto_feed') => {
+    setActiveTab('batch_import');
+    if (batchImportMode !== mode) {
+      setBatchImportMode(mode);
+      setBatchItems([]);
+      setBatchSelectedUrls(new Set());
+      setBatchError(null);
+      setBatchSuccessMsg(null);
+      setBatchPreviouslyDeletedCount(0);
+    }
+  };
+
   const openAdminEditModal = (item: ContentItem) => {
     setAdminEditingItem(item);
     setAdminEditTitle(item.title || '');
@@ -2435,19 +2447,68 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             </button>
 
-            <button
-              type="button"
-              id="admin-tab-btn-batch-import"
-              onClick={() => setActiveTab('batch_import')}
-              className={`btn-admin-sidebar-tab admin-tab-btn-batch-import w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'batch_import' ? 'gc-admin-tab-active font-bold' : ''
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <FilePlus2 className="w-4 h-4 shrink-0" />
-                <span>درون‌ریزی گروهی منابع</span>
+            <div className="space-y-1">
+              <button
+                type="button"
+                id="admin-tab-btn-batch-import"
+                onClick={() => setActiveTab('batch_import')}
+                className={`btn-admin-sidebar-tab admin-tab-btn-batch-import w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
+                  activeTab === 'batch_import' ? 'gc-admin-tab-active font-bold' : ''
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <FilePlus2 className="w-4 h-4 shrink-0" />
+                  <span>درون‌ریزی گروهی منابع</span>
+                </div>
+              </button>
+
+              <div className="mr-3 pr-2.5 border-r gc-admin-divider space-y-1">
+                <button
+                  type="button"
+                  id="admin-subtab-batch-source"
+                  disabled={isFetchingBatch || isImportingBatch}
+                  onClick={() => selectBatchSubPage('source')}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-[11px] font-semibold text-right cursor-pointer disabled:opacity-50 ${
+                    activeTab === 'batch_import' && batchImportMode === 'source'
+                      ? 'gc-admin-badge-accent font-bold'
+                      : 'gc-admin-muted hover:gc-admin-text'
+                  }`}
+                >
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>استخراج از یک منبع / کانال</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="admin-subtab-batch-bulk"
+                  disabled={isFetchingBatch || isImportingBatch}
+                  onClick={() => selectBatchSubPage('bulk_urls')}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-[11px] font-semibold text-right cursor-pointer disabled:opacity-50 ${
+                    activeTab === 'batch_import' && batchImportMode === 'bulk_urls'
+                      ? 'gc-admin-badge-accent font-bold'
+                      : 'gc-admin-muted hover:gc-admin-text'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>درون‌ریزی چند لینک (Bulk)</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="admin-subtab-batch-autofeed"
+                  disabled={isFetchingBatch || isImportingBatch}
+                  onClick={() => selectBatchSubPage('auto_feed')}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-[11px] font-semibold text-right cursor-pointer disabled:opacity-50 ${
+                    activeTab === 'batch_import' && batchImportMode === 'auto_feed'
+                      ? 'gc-admin-badge-accent font-bold'
+                      : 'gc-admin-muted hover:gc-admin-text'
+                  }`}
+                >
+                  <Rss className="w-3.5 h-3.5 shrink-0" />
+                  <span>فیدخوان خودکار</span>
+                </button>
               </div>
-            </button>
+            </div>
 
             <button
               type="button"
@@ -3102,91 +3163,66 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             )}
 
-            {/* 2.5. Admin Batch Source Importer Tab (10 items per page + Mixed Bulk URLs) */}
+            {/* 2.5. Admin Batch Source Importer Tab (3 Dedicated Sub-Pages) */}
             {activeTab === 'batch_import' && (
               <div id="admin-batch-import-panel" className="space-y-5 w-full">
-                <div className="gc-admin-card p-5 rounded-2xl space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b gc-admin-divider pb-3">
-                    <div className="flex items-center gap-3">
+                {/* 3 Sub-Pages Navigation Bar */}
+                <div className="gc-admin-card p-2 rounded-2xl flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    id="btn-batch-mode-source"
+                    disabled={isFetchingBatch || isImportingBatch}
+                    onClick={() => selectBatchSubPage('source')}
+                    className={`flex-1 min-w-[180px] px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
+                      batchImportMode === 'source' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <Globe className="w-4 h-4 shrink-0" />
+                    <span>استخراج از یک منبع / کانال</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-batch-mode-bulk-urls"
+                    disabled={isFetchingBatch || isImportingBatch}
+                    onClick={() => selectBatchSubPage('bulk_urls')}
+                    className={`flex-1 min-w-[180px] px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
+                      batchImportMode === 'bulk_urls' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <Link2 className="w-4 h-4 shrink-0" />
+                    <span>درون‌ریزی چند لینک (Bulk)</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-batch-mode-auto-feed"
+                    disabled={isFetchingBatch || isImportingBatch}
+                    onClick={() => selectBatchSubPage('auto_feed')}
+                    className={`flex-1 min-w-[180px] px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
+                      batchImportMode === 'auto_feed' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <Rss className="w-4 h-4 shrink-0" />
+                    <span>فیدخوان خودکار</span>
+                  </button>
+                </div>
+
+                {/* Sub-Page 1: Single Source / Channel Extractor */}
+                {batchImportMode === 'source' && (
+                  <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                    <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
                       <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
                         <Globe className="w-6 h-6" />
                       </div>
                       <div>
                         <h4 className="text-sm sm:text-base font-bold gc-admin-text">
-                          استخراج و درون‌ریزی دسته‌ای از منابع خارجی
+                          استخراج از یک منبع / کانال
                         </h4>
                         <p className="text-xs gc-admin-muted mt-0.5">
-                          {batchImportMode === 'source'
-                            ? 'وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.'
-                            : batchImportMode === 'bulk_urls'
-                              ? 'چند لینک از منابع و پلتفرم‌های مختلف (یوتیوب، اینستاگرام، آپارات، تلگرام، وب‌سایت) را همزمان وارد کنید و به‌صورت گروهی به سایت اضافه نمایید.'
-                              : 'منابع دلخواه از هر پلتفرمی را ثبت کنید تا هر ۲۴ ساعت به‌صورت نوبتی بررسی شوند و پست‌های جدید آینده با وضعیت تاییدنشده (در انتظار بررسی مدیر) و رسانه کامل CDN ثبت گردند.'}
+                          وب‌سایت یا فید RSS، پیج اینستاگرام، کانال یوتیوب، کانال آپارات یا کانال تلگرام را معرفی کنید و ۱۰ مورد ۱۰ مورد به سایت اضافه نمایید.
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                      <button
-                        type="button"
-                        id="btn-batch-mode-source"
-                        disabled={isFetchingBatch || isImportingBatch}
-                        onClick={() => {
-                          if (batchImportMode !== 'source') {
-                            setBatchImportMode('source');
-                            setBatchItems([]);
-                            setBatchSelectedUrls(new Set());
-                            setBatchError(null);
-                            setBatchSuccessMsg(null);
-                          }
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
-                          batchImportMode === 'source' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                        }`}
-                      >
-                        استخراج از یک منبع / کانال
-                      </button>
-                      <button
-                        type="button"
-                        id="btn-batch-mode-bulk-urls"
-                        disabled={isFetchingBatch || isImportingBatch}
-                        onClick={() => {
-                          if (batchImportMode !== 'bulk_urls') {
-                            setBatchImportMode('bulk_urls');
-                            setBatchItems([]);
-                            setBatchSelectedUrls(new Set());
-                            setBatchError(null);
-                            setBatchSuccessMsg(null);
-                          }
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
-                          batchImportMode === 'bulk_urls' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                        }`}
-                      >
-                        <Link2 className="w-3.5 h-3.5" />
-                        <span>درون‌ریزی چند لینک (Bulk)</span>
-                      </button>
-                      <button
-                        type="button"
-                        id="btn-batch-mode-auto-feed"
-                        disabled={isFetchingBatch || isImportingBatch}
-                        onClick={() => {
-                          if (batchImportMode !== 'auto_feed') {
-                            setBatchImportMode('auto_feed');
-                            setBatchError(null);
-                            setBatchSuccessMsg(null);
-                          }
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer disabled:opacity-50 ${
-                          batchImportMode === 'auto_feed' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
-                        }`}
-                      >
-                        <Rss className="w-3.5 h-3.5" />
-                        <span>فیدخوان خودکار</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {batchImportMode === 'source' ? (
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                       <div className="md:col-span-3">
                         <label className="block text-[11px] font-bold gc-admin-muted mb-1">نوع منبع</label>
@@ -3236,7 +3272,49 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </button>
                       </div>
                     </div>
-                  ) : batchImportMode === 'bulk_urls' ? (
+
+                    {batchError && (
+                      <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                        <span>{batchError}</span>
+                      </div>
+                    )}
+
+                    {batchSuccessMsg && (
+                      <div className="gc-admin-notice-accent p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                        <span>{batchSuccessMsg}</span>
+                      </div>
+                    )}
+
+                    {batchPreviouslyDeletedCount > 0 && (
+                      <div className="p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          یادآوری: {batchPreviouslyDeletedCount} مورد از پست‌های واردشده قبلاً در سایت وجود داشته و حذف شده بود.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-Page 2: Bulk Mixed URLs Importer */}
+                {batchImportMode === 'bulk_urls' && (
+                  <div className="gc-admin-card p-5 rounded-2xl space-y-4">
+                    <div className="flex items-center gap-3 border-b gc-admin-divider pb-3">
+                      <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                        <Link2 className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm sm:text-base font-bold gc-admin-text">
+                          درون‌ریزی چند لینک (Bulk)
+                        </h4>
+                        <p className="text-xs gc-admin-muted mt-0.5">
+                          چند لینک از منابع و پلتفرم‌های مختلف (یوتیوب، اینستاگرام، آپارات، تلگرام، وب‌سایت) را همزمان وارد کنید و به‌صورت گروهی به سایت اضافه نمایید.
+                        </p>
+                      </div>
+                    </div>
+
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <label className="block text-[11px] font-bold gc-admin-muted">
@@ -3325,53 +3403,68 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </button>
                       </div>
                     </div>
-                  ) : (
-                    <p className="text-[11px] gc-admin-muted">
-                      مدیریت منابع پایش ۲۴ ساعته در کادر فیدخوان خودکار در پایین فعال است.
-                    </p>
-                  )}
 
-                  {batchImportMode !== 'auto_feed' && batchError && (
-                    <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
-                      <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
-                      <span>{batchError}</span>
-                    </div>
-                  )}
-
-                  {batchImportMode !== 'auto_feed' && batchSuccessMsg && (
-                    <div className="gc-admin-notice-accent p-3 rounded-xl text-xs font-bold flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
-                      <span>{batchSuccessMsg}</span>
-                    </div>
-                  )}
-
-                  {batchImportMode !== 'auto_feed' && batchPreviouslyDeletedCount > 0 && (
-                    <div className="p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
-                      <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>
-                        یادآوری: {batchPreviouslyDeletedCount} مورد از پست‌های واردشده قبلاً در سایت وجود داشته و حذف شده بود.
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {batchImportMode === 'auto_feed' && (
-                  <React.Suspense
-                    fallback={
-                      <div className="gc-admin-card p-5 rounded-2xl text-xs gc-admin-muted">
-                        در حال بارگذاری بخش فیدخوان خودکار...
+                    {batchError && (
+                      <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                        <span>{batchError}</span>
                       </div>
-                    }
-                  >
-                    <LazyAutoFeedSection
-                      pendingCount={pendingCount}
-                      onOpenPendingQueue={() => {
-                        setActiveTab('contents');
-                        setContentFilter('pending');
-                      }}
-                      onRefreshContents={fetchPanelContents}
-                    />
-                  </React.Suspense>
+                    )}
+
+                    {batchSuccessMsg && (
+                      <div className="gc-admin-notice-accent p-3 rounded-xl text-xs font-bold flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                        <span>{batchSuccessMsg}</span>
+                      </div>
+                    )}
+
+                    {batchPreviouslyDeletedCount > 0 && (
+                      <div className="p-3 rounded-xl text-xs font-bold flex items-center gap-2 border border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>
+                          یادآوری: {batchPreviouslyDeletedCount} مورد از پست‌های واردشده قبلاً در سایت وجود داشته و حذف شده بود.
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Sub-Page 3: Auto-Feed Reader */}
+                {batchImportMode === 'auto_feed' && (
+                  <div className="space-y-4">
+                    <div className="gc-admin-card p-5 rounded-2xl">
+                      <div className="flex items-center gap-3">
+                        <div className="gc-admin-icon-accent p-2.5 rounded-xl shrink-0">
+                          <Rss className="w-6 h-6" />
+                        </div>
+                        <div>
+                          <h4 className="text-sm sm:text-base font-bold gc-admin-text">
+                            فیدخوان خودکار
+                          </h4>
+                          <p className="text-xs gc-admin-muted mt-0.5">
+                            منابع دلخواه از هر پلتفرمی را ثبت کنید تا هر ۲۴ ساعت به‌صورت نوبتی بررسی شوند و پست‌های جدید آینده با وضعیت تاییدنشده (در انتظار بررسی مدیر) و رسانه کامل CDN ثبت گردند.
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <React.Suspense
+                      fallback={
+                        <div className="gc-admin-card p-5 rounded-2xl text-xs gc-admin-muted">
+                          در حال بارگذاری بخش فیدخوان خودکار...
+                        </div>
+                      }
+                    >
+                      <LazyAutoFeedSection
+                        pendingCount={pendingCount}
+                        onOpenPendingQueue={() => {
+                          setActiveTab('contents');
+                          setContentFilter('pending');
+                        }}
+                        onRefreshContents={fetchPanelContents}
+                      />
+                    </React.Suspense>
+                  </div>
                 )}
 
                 {/* Batch Results Toolbar & List */}

@@ -68,8 +68,13 @@
       </section>
 
       <footer class="footer">
-        <button id="toggleSettingsBtn" type="button" class="link-btn">تنظیمات نشانی سرور</button>
+        <button id="toggleSettingsBtn" type="button" class="link-btn">تنظیمات افزونه</button>
         <div id="settingsDrawer" class="settings-drawer hidden">
+          <label class="toggle-row" for="successNotifToggle">
+            <span class="toggle-label">نمایش پیام نوتیفیکیشن موفقیت‌آمیز</span>
+            <input id="successNotifToggle" type="checkbox" class="toggle-checkbox" checked />
+          </label>
+          <div class="settings-divider"></div>
           <label for="serverUrlInput" class="settings-label">نشانی وب‌سایت گیک کلاب</label>
           <div class="settings-row">
             <input

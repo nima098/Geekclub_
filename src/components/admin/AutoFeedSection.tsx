@@ -73,13 +73,17 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
     fetchAutoFeeds();
   }, []);
 
+  const hasActiveSourceWork =
+    autoFeedQueueStatus.isRunning ||
+    autoFeedSources.some((s) => s.lastStatus === 'running' || s.lastStatus === 'queued');
+
   useEffect(() => {
-    if (!autoFeedQueueStatus.isRunning) return;
+    if (!hasActiveSourceWork) return;
     const timer = setInterval(() => {
       fetchAutoFeeds(true);
     }, 3000);
     return () => clearInterval(timer);
-  }, [autoFeedQueueStatus.isRunning]);
+  }, [hasActiveSourceWork]);
 
   const handleAddAutoFeedSource = async () => {
     const trimmed = autoFeedUrlInput.trim();

@@ -377,3 +377,59 @@ body {
   font-size: 11px;
   color: #86efac;
 }
+
+.settings-divider {
+  height: 1px;
+  background: rgba(148, 163, 184, 0.14);
+  margin: 2px 0;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.toggle-label {
+  font-size: 12px;
+  color: #e2e8f0;
+  font-weight: 500;
+}
+
+.toggle-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: #334155;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  position: relative;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.toggle-checkbox::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f8fafc;
+  transition: transform 150ms ease;
+}
+
+.toggle-checkbox:checked {
+  background: #0077d9;
+  border-color: #0077d9;
+}
+
+.toggle-checkbox:checked::after {
+  transform: translateX(16px);
+}

@@ -1132,18 +1132,27 @@ export const api = {
     success: boolean;
     source?: AutoFeedSource;
     baselineCount?: number;
+    baselineInProgress?: boolean;
     queueStatus?: AutoFeedQueueStatus;
     message?: string;
   }> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
     try {
       const res = await fetch('/api/admin/auto-feeds', {
         method: 'POST',
         headers: await getAdminHeaders(),
-        body: JSON.stringify(params)
+        body: JSON.stringify(params),
+        signal: controller.signal
       });
       return await safeReadJsonResponse(res, 'خطا در ثبت منبع فیدخوان خودکار');
     } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return { success: false, message: 'مهلت پاسخ‌گویی سرور هنگام اسکن منبع به پایان رسید. لطفاً لیست منابع را بروزرسانی کنید یا دوباره تلاش نمایید.' };
+      }
       return { success: false, message: err?.message || 'خطا در ثبت منبع فیدخوان خودکار' };
+    } finally {
+      clearTimeout(timeoutId);
     }
   },
 

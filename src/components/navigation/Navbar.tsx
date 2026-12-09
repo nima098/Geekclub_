@@ -243,20 +243,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {/* 8. PWA Install Button inside menu */}
                     <PWAInstallButton />
 
-                    {/* 9. Chrome Extension Download & Sync */}
-                    {onOpenExtensionModal && (
-                      <button
-                        onClick={() => {
-                          setShowProfileMenu(false);
-                          onOpenExtensionModal();
-                        }}
-                        className="gc-user-menu-item gc-user-menu-item-secondary w-full text-right px-3 py-2 text-xs rounded-xl flex items-center justify-between transition cursor-pointer"
-                      >
-                        <span>افزونه گوگل کروم (دانلود ZIP)</span>
-                        <Puzzle className="w-3.5 h-3.5 text-[#0077d9]" />
-                      </button>
-                    )}
-
                     {/* 10. Admin Panel (Admin Only) */}
                     {Boolean(user.isAdmin || user.email?.toLowerCase() === '3dsaz1990@gmail.com') && (
                       <button

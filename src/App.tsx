@@ -2042,6 +2042,8 @@ export default function App() {
               onOpenArticle={(item) => setActiveArticleItem(item)}
               onOpenComments={(item) => setActiveCommentsItem(item)}
               onEditContent={handleEditContent}
+              onSyncExtension={syncExtensionWithGoogle}
+              onStartGoogleLogin={handleDirectGoogleLogin}
             />
           </div>
         ) : (
@@ -2397,6 +2399,8 @@ export default function App() {
           onOpenArticle={(item) => setActiveArticleItem(item)}
           onOpenComments={(item) => setActiveCommentsItem(item)}
           onEditContent={handleEditContent}
+          onSyncExtension={syncExtensionWithGoogle}
+          onStartGoogleLogin={handleDirectGoogleLogin}
         />
       )}
 
