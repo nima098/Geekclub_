@@ -194,6 +194,7 @@ export interface AutoFeedSource {
   sourceName: string;
   sourceHandle: string;
   enabled: boolean;
+  approvalStatus?: 'pending' | 'approved';
   createdAt: string;
   lastCheckedAt?: string;
   nextCheckAt?: string;
@@ -917,7 +918,74 @@ export interface SiteAdminSettings {
   unifiedApiProviders?: UnifiedApiProviderRow[];
   cdnSecret?: string;
   cdnEndpoint?: string;
+  userGroupPermissions?: UserGroupPermissionsConfig;
 }
+
+export type UserGroupId = 'guest' | 'member';
+
+export interface UserGroupPermissions {
+  canViewFeed: boolean;
+  canReadFullArticles: boolean;
+  canSearchAndFilter: boolean;
+  canViewMediaEmbeds: boolean;
+  canViewUserProfiles: boolean;
+  canUseRssFeed: boolean;
+  canSubmitContent: boolean;
+  autoApproveSubmissions: boolean;
+  canComment: boolean;
+  canReact: boolean;
+  canBookmark: boolean;
+  canShareLinks: boolean;
+  canSendFeedback: boolean;
+  canSendProfileComments: boolean;
+  dailySubmissionLimit: number;
+  dailyCommentLimit: number;
+}
+
+export interface UserGroupPermissionsConfig {
+  guest: UserGroupPermissions;
+  member: UserGroupPermissions;
+  updatedAt?: string;
+}
+
+export const DEFAULT_USER_GROUP_PERMISSIONS: UserGroupPermissionsConfig = {
+  guest: {
+    canViewFeed: true,
+    canReadFullArticles: true,
+    canSearchAndFilter: true,
+    canViewMediaEmbeds: true,
+    canViewUserProfiles: true,
+    canUseRssFeed: true,
+    canSubmitContent: true,
+    autoApproveSubmissions: false,
+    canComment: false,
+    canReact: false,
+    canBookmark: true,
+    canShareLinks: true,
+    canSendFeedback: true,
+    canSendProfileComments: false,
+    dailySubmissionLimit: 3,
+    dailyCommentLimit: 0
+  },
+  member: {
+    canViewFeed: true,
+    canReadFullArticles: true,
+    canSearchAndFilter: true,
+    canViewMediaEmbeds: true,
+    canViewUserProfiles: true,
+    canUseRssFeed: true,
+    canSubmitContent: true,
+    autoApproveSubmissions: true,
+    canComment: true,
+    canReact: true,
+    canBookmark: true,
+    canShareLinks: true,
+    canSendFeedback: true,
+    canSendProfileComments: true,
+    dailySubmissionLimit: 0,
+    dailyCommentLimit: 0
+  }
+};
 
 export function createEmptyUnifiedProviderRow(index = 1): UnifiedApiProviderRow {
   return {

@@ -22,7 +22,7 @@ import {
   Send
 } from 'lucide-react';
 import { ContentItem, ViewMode, UserProfile, MediaSlide, shouldDisplayTitle } from '../../types/content';
-import { handleImageError, getPlatformFallbackImage, resolveCoverImageUrl } from '../../utils/imageHelper';
+import { handleImageError, getPlatformFallbackImage, resolveCoverImageUrl, retainCoverImageInCache } from '../../utils/imageHelper';
 import { resolveContentSource } from '../../utils/sourceHelper';
 
 interface ContentCardProps {
@@ -73,6 +73,7 @@ export const ContentCard: React.FC<ContentCardProps> = ({
   const slotRef = useRef<HTMLDivElement | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
+  const leaveGraceTimerRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
 
   const clearHoverTimers = () => {
@@ -83,6 +84,10 @@ export const ContentCard: React.FC<ContentCardProps> = ({
     if (collapseTimerRef.current !== null) {
       window.clearTimeout(collapseTimerRef.current);
       collapseTimerRef.current = null;
+    }
+    if (leaveGraceTimerRef.current !== null) {
+      window.clearTimeout(leaveGraceTimerRef.current);
+      leaveGraceTimerRef.current = null;
     }
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
@@ -111,7 +116,10 @@ export const ContentCard: React.FC<ContentCardProps> = ({
     }, HOVER_COLLAPSE_DURATION_MS);
   };
 
+  const isTrashItem = Boolean(item.isDeleted || item.isArchived);
+
   const handleCardMouseEnter = () => {
+    if (isTrashItem) return;
     // Only trigger delayed hover expansion on devices that support fine pointer hover
     if (typeof window === 'undefined' || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
       return;
@@ -157,6 +165,32 @@ export const ContentCard: React.FC<ContentCardProps> = ({
     collapseHoverCard(false);
   };
 
+  const handleTriggerMouseEnter = () => {
+    if (leaveGraceTimerRef.current !== null) {
+      window.clearTimeout(leaveGraceTimerRef.current);
+      leaveGraceTimerRef.current = null;
+    }
+    handleCardMouseEnter();
+  };
+
+  const handleTriggerMouseLeave = () => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (leaveGraceTimerRef.current !== null) {
+      window.clearTimeout(leaveGraceTimerRef.current);
+      leaveGraceTimerRef.current = null;
+    }
+    if (!isHoverExpanded && !isHoverActive && collapseTimerRef.current === null) {
+      return;
+    }
+    leaveGraceTimerRef.current = window.setTimeout(() => {
+      leaveGraceTimerRef.current = null;
+      handleCardMouseLeave();
+    }, 55);
+  };
+
   useEffect(() => {
     const handleViewportResize = () => {
       collapseHoverCard(true);
@@ -167,6 +201,12 @@ export const ContentCard: React.FC<ContentCardProps> = ({
       window.removeEventListener('resize', handleViewportResize);
     };
   }, []);
+
+  useEffect(() => {
+    if (isTrashItem) {
+      collapseHoverCard(true);
+    }
+  }, [isTrashItem]);
 
   const hoverDescription = useMemo(() => {
     const stripHtml = (raw: string) =>
@@ -312,6 +352,7 @@ export const ContentCard: React.FC<ContentCardProps> = ({
   const handleCoverImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const img = e.currentTarget;
     if (!img.naturalWidth || !img.naturalHeight) return;
+    retainCoverImageInCache(img.currentSrc || img.src);
     const detected: 'horizontal' | 'vertical' =
       img.naturalHeight > img.naturalWidth * 1.08 ? 'vertical' : 'horizontal';
     if (naturalOrientation !== detected) {
@@ -344,24 +385,26 @@ export const ContentCard: React.FC<ContentCardProps> = ({
   return (
     <div
       ref={slotRef}
-      onMouseEnter={handleCardMouseEnter}
       onMouseLeave={handleCardMouseLeave}
       className={`gc-content-card-slot relative h-full ${
-        isHoverExpanded ? 'gc-content-card-slot-expanded' : ''
+        !isTrashItem && isHoverExpanded ? 'gc-content-card-slot-expanded' : ''
       } ${
-        isHoverActive ? 'gc-content-card-slot-active z-20' : isHoverExpanded ? 'z-10' : 'z-0'
+        !isTrashItem && isHoverActive ? 'gc-content-card-slot-active z-20' : !isTrashItem && isHoverExpanded ? 'z-10' : 'z-0'
       }`}
     >
       <article
         id={item.id}
         className={`gc-content-card group flex flex-col h-full bg-slate-900/95 backdrop-blur-xl border border-slate-800/80 rounded-[1.75rem] overflow-hidden shadow-xl ${
           viewMode === 'compact' ? 'gc-content-card-compact sm:flex-row' : ''
-        } ${isHoverExpanded ? 'gc-content-card-elevated' : ''} ${
-          isHoverActive ? 'gc-content-card-elevated-active' : ''
+        } ${!isTrashItem && isHoverExpanded ? 'gc-content-card-elevated' : ''} ${
+          !isTrashItem && isHoverActive ? 'gc-content-card-elevated-active' : ''
         }`}
       >
       {/* Media / Embed Container */}
-      <div className={`gc-content-card-media relative bg-transparent overflow-hidden ${mediaAspectClass}`}>
+      <div
+        onMouseEnter={handleCardMouseLeave}
+        className={`gc-content-card-media relative bg-transparent overflow-hidden ${mediaAspectClass}`}
+      >
         {item.platform === 'youtube' && (() => {
           const ytCardSrc = resolveCoverImageUrl(item.thumbnail, 'youtube', 'card');
           return (
@@ -676,11 +719,14 @@ export const ContentCard: React.FC<ContentCardProps> = ({
 
       {/* Content Body */}
       <div className={`gc-content-card-body @container p-3 @[260px]:p-3.5 @[320px]:p-4 flex-1 flex flex-col justify-between bg-slate-900/95 backdrop-blur-xl min-w-0 ${
-        isHoverActive ? 'gc-content-card-body-expanded' : ''
+        !isTrashItem && isHoverActive ? 'gc-content-card-body-expanded' : ''
       }`}>
         <div className="space-y-2">
           {/* Author & Published Info - Unboxed Text Metadata */}
-          <div className="flex items-center justify-between gap-2 mb-1.5">
+          <div
+            onMouseEnter={handleCardMouseLeave}
+            className="flex items-center justify-between gap-2 mb-1.5"
+          >
             <div className="flex items-center gap-2 min-w-0">
               <img
                 src={item.author.avatar}
@@ -727,8 +773,12 @@ export const ContentCard: React.FC<ContentCardProps> = ({
           {/* Title */}
           {shouldDisplayTitle(item) && (
             <h3 
-              className={`gc-content-card-title text-base sm:text-lg font-black text-slate-100 group-hover:text-indigo-300 transition-colors leading-relaxed cursor-pointer ${
-                isHoverActive ? 'line-clamp-4' : 'line-clamp-2'
+              onMouseEnter={handleTriggerMouseEnter}
+              onMouseLeave={handleTriggerMouseLeave}
+              className={`gc-content-card-title text-base sm:text-lg font-black text-slate-100 ${
+                !isTrashItem ? 'hover:text-indigo-300' : ''
+              } transition-colors leading-relaxed cursor-pointer ${
+                !isTrashItem && isHoverActive ? 'line-clamp-4' : 'line-clamp-2'
               }`}
               onClick={handleOpenReader}
             >
@@ -736,9 +786,15 @@ export const ContentCard: React.FC<ContentCardProps> = ({
             </h3>
           )}
 
-          {/* Description Smoothly Animated On Delayed Prominent Hover */}
-          {hoverDescription && (
+          {/* Description Smoothly Animated On Delayed Prominent Hover (Disabled in Trash) */}
+          {!isTrashItem && hoverDescription && (
             <div
+              onMouseEnter={() => {
+                if (isHoverExpanded || isHoverActive) {
+                  handleTriggerMouseEnter();
+                }
+              }}
+              onMouseLeave={handleTriggerMouseLeave}
               className={`gc-content-card-hover-desc-wrap ${
                 isHoverActive ? 'gc-content-card-hover-desc-open' : ''
               }`}
@@ -757,10 +813,14 @@ export const ContentCard: React.FC<ContentCardProps> = ({
         </div>
 
         {/* Tags & Actions Bottom Block */}
-        <div className={`gc-content-card-footer-block mt-auto transition-[padding] duration-300 ease-out ${isHoverActive ? 'pt-4' : 'pt-2.5'}`}>
+        <div className={`gc-content-card-footer-block mt-auto transition-[padding] duration-300 ease-out ${!isTrashItem && isHoverActive ? 'pt-4' : 'pt-2.5'}`}>
           {/* Tags - Compact Resting Spacing */}
           {item.tags.length > 0 && (
-            <div className="gc-content-card-tags flex flex-wrap gap-1 mb-2.5">
+            <div
+              onMouseEnter={handleTriggerMouseEnter}
+              onMouseLeave={handleTriggerMouseLeave}
+              className="gc-content-card-tags flex flex-wrap gap-1 mb-2.5"
+            >
               {item.tags.map((tag) => (
                 <button
                   key={tag}
@@ -775,7 +835,10 @@ export const ContentCard: React.FC<ContentCardProps> = ({
           )}
 
           {/* M3 Joined Reaction Bar & Compact Single-Line Action Controls */}
-          <div className="gc-content-card-actions pt-2.5 border-t border-slate-800/80 flex flex-nowrap items-center justify-between gap-1 min-w-0">
+          <div
+            onMouseEnter={handleCardMouseLeave}
+            className="gc-content-card-actions pt-2.5 border-t border-slate-800/80 flex flex-nowrap items-center justify-between gap-1 min-w-0"
+          >
             {/* M3 Segmented Reaction Controls (Like / Dislike) */}
             <div className="gc-reaction-group flex flex-nowrap items-center gap-0 bg-slate-800/80 border border-slate-700/60 rounded-xl p-0.5 shrink-0">
               {/* Like */}

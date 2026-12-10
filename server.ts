@@ -13,7 +13,16 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createRequire } from 'module';
 import zlib from 'zlib';
+import http from 'http';
+import https from 'https';
 import { Composio } from 'composio-core';
+
+try {
+  dns.setDefaultResultOrder('ipv4first');
+} catch {}
+
+const mediaHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 32, timeout: 25000 });
+const mediaHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 32, timeout: 25000 });
 
 const execFileAsync = promisify(execFile);
 
@@ -104,10 +113,13 @@ try {
   console.warn('[Storage Warning] Could not create uploads directory:', err);
 }
 app.use('/uploads', express.static(UPLOADS_DIR, {
+  maxAge: '30d',
+  immutable: true,
   setHeaders: (res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
     // Anything served from /uploads must never be able to run script (e.g. a malicious SVG)
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox");
   }
@@ -352,6 +364,8 @@ async function safeAxiosGet(urlStr: string, config: any = {}, maxHops = 4): Prom
     }
     await assertPublicHost(parsed.hostname);
     const resp = await axios.get(parsed.toString(), {
+      httpAgent: mediaHttpAgent,
+      httpsAgent: mediaHttpsAgent,
       ...config,
       maxRedirects: 0,
       validateStatus: (st: number) => st >= 200 && st < 400
@@ -407,6 +421,7 @@ interface AutoFeedSourceEntry {
   sourceName: string;
   sourceHandle: string;
   enabled: boolean;
+  approvalStatus?: 'pending' | 'approved';
   createdAt: string;
   lastCheckedAt?: string;
   nextCheckAt?: string;
@@ -808,14 +823,12 @@ function loadDatabase(): DatabaseSchema {
     }
   }
 
-  // Purge any remaining Unsplash URLs and sanitize stale upc.geekclub.ir/uploads/ links
+  // Purge any remaining Unsplash URLs
   if (dbData.contents && Array.isArray(dbData.contents)) {
     dbData.contents = dbData.contents.map((item: any) => {
       if (item && item.thumbnail) {
         if (item.thumbnail.includes('unsplash')) {
           item.thumbnail = 'https://upc.geekclub.ir/s1/contents/2026/10/gc_20261020_230335_da3d8448.jpg';
-        } else if (item.thumbnail.includes('upc.geekclub.ir/uploads/')) {
-          item.thumbnail = item.thumbnail.substring(item.thumbnail.indexOf('/uploads/'));
         }
       }
       if (item && item.author && item.author.avatar && item.author.avatar.includes('unsplash')) {
@@ -826,12 +839,7 @@ function loadDatabase(): DatabaseSchema {
           if (s && s.url) {
             if (s.url.includes('unsplash')) {
               s.url = 'https://upc.geekclub.ir/s1/contents/2026/10/gc_20261020_230335_da3d8448.jpg';
-            } else if (s.url.includes('upc.geekclub.ir/uploads/')) {
-              s.url = s.url.substring(s.url.indexOf('/uploads/'));
             }
-          }
-          if (s && s.thumbnail && s.thumbnail.includes('upc.geekclub.ir/uploads/')) {
-            s.thumbnail = s.thumbnail.substring(s.thumbnail.indexOf('/uploads/'));
           }
           return s;
         });
@@ -916,10 +924,114 @@ function createDatabaseBackup(): { success: boolean; filename: string; path: str
   }
 }
 
-// Function to clean temporary disk uploads older than 12 hours
-function cleanOldTempUploads(dirPath: string, maxAgeMs: number = 12 * 60 * 60 * 1000) {
+function normalizeUploadRelativePath(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const clean = rawUrl.trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return null;
+
+  if (clean.includes('/api/proxy-image') || clean.includes('/api/proxy-video')) {
+    try {
+      const parsed = new URL(clean, 'http://localhost');
+      const inner = parsed.searchParams.get('url');
+      if (inner) return normalizeUploadRelativePath(inner);
+    } catch {
+      return null;
+    }
+  }
+
+  let rel = '';
+  const idx = clean.indexOf('/uploads/');
+  if (idx !== -1) {
+    rel = clean.substring(idx + '/uploads/'.length);
+  } else if (clean.startsWith('uploads/')) {
+    rel = clean.substring('uploads/'.length);
+  } else {
+    return null;
+  }
+
+  rel = rel.split('?')[0].split('#')[0].replace(/^\/+/, '');
+  if (!rel) return null;
+  try {
+    rel = decodeURIComponent(rel);
+  } catch {}
+  return rel;
+}
+
+function collectReferencedUploadPaths(baseUploadsDir: string): Set<string> | null {
+  try {
+    const db = loadDatabase();
+    if (!db || !Array.isArray(db.contents)) {
+      return null;
+    }
+    const referenced = new Set<string>();
+    const addRef = (rawUrl: unknown) => {
+      const rel = normalizeUploadRelativePath(rawUrl);
+      if (!rel) return;
+      const resolved = path.resolve(baseUploadsDir, rel);
+      if (resolved.startsWith(baseUploadsDir + path.sep)) {
+        referenced.add(resolved);
+      }
+    };
+
+    for (const item of db.contents) {
+      if (!item || typeof item !== 'object') continue;
+      addRef(item.thumbnail);
+      addRef(item.videoUrl);
+      if (item.author && typeof item.author === 'object') {
+        addRef(item.author.avatar);
+      }
+      if (Array.isArray(item.images)) {
+        for (const img of item.images) addRef(img);
+      }
+      if (Array.isArray(item.slides)) {
+        for (const slide of item.slides) {
+          if (!slide || typeof slide !== 'object') continue;
+          addRef(slide.url);
+          addRef(slide.thumbnail);
+        }
+      }
+    }
+
+    if (Array.isArray(db.profiles)) {
+      for (const profile of db.profiles) {
+        if (!profile || typeof profile !== 'object') continue;
+        addRef(profile.avatar);
+        addRef((profile as any).photoURL);
+      }
+    }
+
+    if (Array.isArray((db as any).users)) {
+      for (const u of (db as any).users) {
+        if (!u || typeof u !== 'object') continue;
+        addRef(u.avatar);
+      }
+    }
+
+    return referenced;
+  } catch (err: any) {
+    console.warn('[12h Cleanup Notice] Failed to inspect database references, skipping cleanup:', err?.message || err);
+    return null;
+  }
+}
+
+// Function to clean temporary orphaned disk uploads older than 12 hours (protects all files referenced in database)
+function cleanOldTempUploads(
+  dirPath: string,
+  maxAgeMs: number = 12 * 60 * 60 * 1000,
+  protectedFiles?: Set<string>
+) {
   try {
     if (!fs.existsSync(dirPath)) return;
+    let activeProtected = protectedFiles;
+    if (!activeProtected) {
+      const baseUploadsDir = path.resolve(UPLOADS_DIR);
+      const collected = collectReferencedUploadPaths(baseUploadsDir);
+      if (!collected) {
+        return;
+      }
+      activeProtected = collected;
+    }
+
     const now = Date.now();
     const items = fs.readdirSync(dirPath);
     for (const item of items) {
@@ -927,14 +1039,20 @@ function cleanOldTempUploads(dirPath: string, maxAgeMs: number = 12 * 60 * 60 * 
       try {
         const stat = fs.statSync(fullPath);
         if (stat.isDirectory()) {
-          cleanOldTempUploads(fullPath, maxAgeMs);
+          cleanOldTempUploads(fullPath, maxAgeMs, activeProtected);
           // Remove empty directory if clean
           if (fs.readdirSync(fullPath).length === 0) {
             fs.rmdirSync(fullPath);
           }
-        } else if (now - stat.mtimeMs > maxAgeMs) {
-          fs.unlinkSync(fullPath);
-          console.log(`[12h Hard Disk Cleanup] Deleted expired temporary file (>12h old): ${fullPath}`);
+        } else {
+          const resolvedFile = path.resolve(fullPath);
+          if (activeProtected.has(resolvedFile)) {
+            continue;
+          }
+          if (now - stat.mtimeMs > maxAgeMs) {
+            fs.unlinkSync(fullPath);
+            console.log(`[12h Hard Disk Cleanup] Deleted orphaned temporary file (>12h old): ${fullPath}`);
+          }
         }
       } catch (err: any) {
         console.warn(`[12h Cleanup Notice] Error checking file ${fullPath}:`, err.message);
@@ -1070,6 +1188,322 @@ function setCachedImageVariant(key: string, buffer: Buffer, contentType: string)
   IMAGE_VARIANT_CACHE.set(key, { buffer, contentType, ts: Date.now() });
 }
 
+const missingUploadRecoveryInFlight = new Map<string, Promise<{ buffer: Buffer; contentType: string } | null>>();
+const missingUploadRecoveryNegativeCache = new Map<string, number>();
+const MISSING_UPLOAD_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+
+async function fetchValidImageBuffer(targetUrl: string, timeoutMs = 5500): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const validation = isSafeUrl(targetUrl);
+  if (!validation.safe || !validation.parsedUrl) return null;
+  try {
+    const cleanUrl = validation.parsedUrl.toString();
+    const host = validation.parsedUrl.hostname.toLowerCase();
+    const referer = /(instagram|fbcdn|cdninstagram)/i.test(host)
+      ? 'https://www.instagram.com/'
+      : /(telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me)/i.test(host)
+      ? 'https://t.me/'
+      : `${validation.parsedUrl.protocol}//${validation.parsedUrl.hostname}/`;
+
+    const response = await safeAxiosGet(cleanUrl, {
+      responseType: 'arraybuffer',
+      timeout: timeoutMs,
+      maxContentLength: 10 * 1024 * 1024,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Referer': referer,
+        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+      }
+    });
+
+    const rawType = response.headers['content-type'];
+    const contentType = typeof rawType === 'string' ? rawType : 'image/jpeg';
+    if (!contentType.toLowerCase().startsWith('image/')) return null;
+
+    const buffer = Buffer.from(response.data);
+    if (buffer.length < 150) return null;
+    if (contentType.includes('svg')) {
+      if (!isSafeSvgContent(buffer)) return null;
+      const preview = buffer.toString('utf8', 0, Math.min(buffer.length, 400));
+      if (preview.includes('GeekClub Media')) return null;
+    }
+
+    return { buffer, contentType };
+  } catch {
+    return null;
+  }
+}
+
+async function extractCoverCandidateFromSourceUrl(sourceUrl: string): Promise<string | null> {
+  if (!sourceUrl || typeof sourceUrl !== 'string') return null;
+  const cleanSource = sourceUrl.trim();
+
+  // 1. YouTube
+  const ytMatch = cleanSource.match(/(?:youtube\.com\/(?:[^/]+\/.+\/|(?:v|e(?:mbed)?|shorts)\/|.*[?&]v=)|youtu\.be\/)([^"&?/\s]{11})/i);
+  if (ytMatch && ytMatch[1]) {
+    return `https://i.ytimg.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+  }
+
+  // 2. Instagram (lightweight oEmbed / embed HTML cover-only lookup)
+  const igCode = extractInstagramShortcode(cleanSource);
+  if (igCode || /instagram\.com/i.test(cleanSource)) {
+    const isReel = /\/(?:reel|reels)\//i.test(cleanSource);
+    const canonicalIgUrl = igCode
+      ? `https://www.instagram.com/${isReel ? 'reel' : 'p'}/${igCode}/`
+      : cleanSource.split('?')[0];
+
+    try {
+      const oe = await axios.get(`https://www.instagram.com/api/v1/oembed/?url=${encodeURIComponent(canonicalIgUrl)}`, {
+        timeout: 4500,
+        validateStatus: () => true,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'application/json'
+        }
+      });
+      if (oe.status >= 200 && oe.status < 300 && typeof oe.data?.thumbnail_url === 'string' && oe.data.thumbnail_url.startsWith('http')) {
+        return decodeInstagramEscapedUrl(oe.data.thumbnail_url);
+      }
+    } catch {}
+
+    if (igCode) {
+      try {
+        const embedResp = await axios.get(`https://www.instagram.com/p/${igCode}/embed/captioned/`, {
+          timeout: 5500,
+          validateStatus: () => true,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml'
+          }
+        });
+        const html = typeof embedResp.data === 'string' ? embedResp.data : '';
+        if (html) {
+          const imgMatch =
+            html.match(/class=["']EmbeddedMediaImage["'][^>]*src=["']([^"']+)["']/i) ||
+            html.match(/<img[^>]+src=["'](https:\/\/[^"']+(?:fbcdn|cdninstagram)[^"']+)["']/i) ||
+            html.match(/"display_url"\s*:\s*"([^"]+)"/i) ||
+            html.match(/"thumbnail_src"\s*:\s*"([^"]+)"/i);
+          if (imgMatch && imgMatch[1]) {
+            return decodeInstagramEscapedUrl(imgMatch[1]);
+          }
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  // 3. Telegram post cover
+  if (/(?:t\.me|telegram\.me)\//i.test(cleanSource)) {
+    try {
+      const tgEmbedUrl = cleanSource.includes('?') ? `${cleanSource}&embed=1` : `${cleanSource}?embed=1`;
+      const tgResp = await axios.get(tgEmbedUrl, {
+        timeout: 4500,
+        validateStatus: () => true,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+      });
+      const html = typeof tgResp.data === 'string' ? tgResp.data : '';
+      if (html) {
+        const m =
+          html.match(/tgme_widget_message_photo_wrap[^>]*style=["'][^"']*background-image:\s*url\(['"]?([^'")]+)['"]?\)/i) ||
+          html.match(/<video[^>]+poster=["']([^"']+)["']/i) ||
+          html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+        if (m && m[1]) {
+          return m[1].replace(/&amp;/g, '&');
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  // 4. Aparat video cover
+  const apMatch = cleanSource.match(/aparat\.com\/v\/([a-zA-Z0-9]+)/i);
+  if (apMatch && apMatch[1]) {
+    try {
+      const apResp = await axios.get(`https://www.aparat.com/etc/api/video/videohash/${apMatch[1]}`, { timeout: 4500 });
+      const v = apResp.data?.video;
+      const thumb = v?.big_poster || v?.small_poster;
+      if (typeof thumb === 'string' && thumb.startsWith('http')) {
+        return thumb;
+      }
+    } catch {}
+    return null;
+  }
+
+  // 5. Article / generic webpage og:image / twitter:image
+  const v = isSafeUrl(cleanSource);
+  if (v.safe && v.parsedUrl) {
+    try {
+      const pageResp = await safeAxiosGet(v.parsedUrl.toString(), {
+        timeout: 5000,
+        maxContentLength: 2 * 1024 * 1024,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml'
+        }
+      });
+      const html = typeof pageResp.data === 'string' ? pageResp.data : '';
+      if (html) {
+        const metaMatch =
+          html.match(/<meta[^>]+(?:property|name)=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i) ||
+          html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image(?::secure_url)?["']/i) ||
+          html.match(/<meta[^>]+(?:property|name)=["']twitter:image["'][^>]+content=["']([^"']+)["']/i);
+        if (metaMatch && metaMatch[1]) {
+          return new URL(metaMatch[1].replace(/&amp;/g, '&'), v.parsedUrl).toString();
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+async function recoverMissingUploadCover(
+  relPath: string,
+  diskPath: string,
+  baseUploadsDir: string,
+  postUrlHint?: string
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const cleanRel = relPath.replace(/^\/+/, '');
+  const lastNeg = missingUploadRecoveryNegativeCache.get(cleanRel);
+  if (lastNeg && Date.now() - lastNeg < MISSING_UPLOAD_NEGATIVE_TTL_MS) {
+    return null;
+  }
+
+  const existing = missingUploadRecoveryInFlight.get(cleanRel);
+  if (existing) {
+    return existing;
+  }
+
+  const task = (async (): Promise<{ buffer: Buffer; contentType: string } | null> => {
+    try {
+      // Tier 1: Try upc.geekclub.ir CDN /uploads/ mirror
+      const encodedRel = cleanRel.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      const cdnMirrorUrl = `https://upc.geekclub.ir/uploads/${encodedRel}`;
+      const fromCdn = await fetchValidImageBuffer(cdnMirrorUrl, 4500);
+      if (fromCdn) {
+        try {
+          if (diskPath.startsWith(baseUploadsDir + path.sep)) {
+            fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+            fs.writeFileSync(diskPath, fromCdn.buffer);
+          }
+        } catch {}
+        return fromCdn;
+      }
+
+      // Tier 2: Locate matching DB item & recover cover from original source URL
+      const db = loadDatabase();
+      const matchedItem = (db.contents || []).find((item: any) => {
+        if (!item || typeof item !== 'object') return false;
+        if (normalizeUploadRelativePath(item.thumbnail) === cleanRel) return true;
+        if (Array.isArray(item.images) && item.images.some((u: any) => normalizeUploadRelativePath(u) === cleanRel)) return true;
+        if (
+          Array.isArray(item.slides) &&
+          item.slides.some((s: any) => s && (normalizeUploadRelativePath(s.thumbnail) === cleanRel || normalizeUploadRelativePath(s.url) === cleanRel))
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      const sourceUrl = (matchedItem?.url && String(matchedItem.url).trim()) || (postUrlHint ? postUrlHint.trim() : '');
+      if (sourceUrl) {
+        const candidateUrl = await extractCoverCandidateFromSourceUrl(sourceUrl);
+        if (candidateUrl) {
+          const fetched = await fetchValidImageBuffer(candidateUrl, 6000);
+          if (fetched) {
+            try {
+              if (diskPath.startsWith(baseUploadsDir + path.sep)) {
+                fs.mkdirSync(path.dirname(diskPath), { recursive: true });
+                fs.writeFileSync(diskPath, fetched.buffer);
+              }
+            } catch {}
+
+            // Non-blocking CDN upload so recovered item migrates to permanent CDN storage
+            const secret = getCdnSecret();
+            if (secret && matchedItem) {
+              const parts = cleanRel.split('/');
+              const folder = parts.length >= 3 ? `${parts[0]}/${parts[1]}` : (matchedItem.platform || 'general');
+              const filename = path.basename(cleanRel) || `recovered_${Date.now()}.webp`;
+              void (async () => {
+                try {
+                  let uploadBuf = fetched.buffer;
+                  let uploadMime = fetched.contentType;
+                  let uploadName = filename;
+                  const sharpInstance = await getSharp();
+                  if (sharpInstance) {
+                    uploadBuf = await sharpInstance(fetched.buffer)
+                      .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
+                      .webp({ quality: 86, effort: 4 })
+                      .toBuffer();
+                    uploadMime = 'image/webp';
+                    uploadName = filename.replace(/\.[^.]+$/, '') + '.webp';
+                  }
+                  const up = await uploadBufferToCdnWithQueue({
+                    buffer: uploadBuf,
+                    mimeType: uploadMime,
+                    filename: uploadName,
+                    folder,
+                    kind: 'image',
+                    secret,
+                    requireS1Path: true
+                  });
+                  if (up.ok && up.url) {
+                    const freshDb = loadDatabase();
+                    const dbTarget = (freshDb.contents || []).find((c: any) => c.id === matchedItem.id);
+                    if (dbTarget) {
+                      let changed = false;
+                      if (normalizeUploadRelativePath(dbTarget.thumbnail) === cleanRel) {
+                        dbTarget.thumbnail = up.url;
+                        changed = true;
+                      }
+                      if (Array.isArray(dbTarget.images)) {
+                        dbTarget.images = dbTarget.images.map((u: string) =>
+                          normalizeUploadRelativePath(u) === cleanRel ? ((changed = true), up.url) : u
+                        );
+                      }
+                      if (Array.isArray(dbTarget.slides)) {
+                        dbTarget.slides = dbTarget.slides.map((s: any) => {
+                          if (!s || typeof s !== 'object') return s;
+                          const copy = { ...s };
+                          if (normalizeUploadRelativePath(copy.thumbnail) === cleanRel) {
+                            copy.thumbnail = up.url;
+                            changed = true;
+                          }
+                          if (normalizeUploadRelativePath(copy.url) === cleanRel) {
+                            copy.url = up.url;
+                            changed = true;
+                          }
+                          return copy;
+                        });
+                      }
+                      if (changed) saveDatabase(freshDb);
+                    }
+                  }
+                } catch {}
+              })();
+            }
+
+            return fetched;
+          }
+        }
+      }
+
+      if (missingUploadRecoveryNegativeCache.size >= 500) {
+        const oldestKey = missingUploadRecoveryNegativeCache.keys().next().value;
+        if (oldestKey) missingUploadRecoveryNegativeCache.delete(oldestKey);
+      }
+      missingUploadRecoveryNegativeCache.set(cleanRel, Date.now());
+      return null;
+    } finally {
+      missingUploadRecoveryInFlight.delete(cleanRel);
+    }
+  })();
+
+  missingUploadRecoveryInFlight.set(cleanRel, task);
+  return task;
+}
+
 // 0. GET /api/proxy-image - Direct image proxy & adaptive WebP optimizer (w, q)
 app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: Request, res: Response) => {
   const imageUrl = req.query.url as string;
@@ -1092,7 +1526,10 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
   if (cached) {
     res.setHeader('Content-Type', cached.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.removeHeader('Pragma');
+    res.removeHeader('Expires');
+    res.removeHeader('Surrogate-Control');
+    res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
     return res.status(200).send(cached.buffer);
   }
 
@@ -1116,10 +1553,13 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
     return { buffer: inputBuffer, contentType: fallbackMime };
   };
 
-  // Fast Path: If URL contains /uploads/, it's a locally stored file on this server!
+  // Fast Path + Missing Recovery: If URL contains /uploads/, read locally or recover from CDN / original source
   if (imageUrl.includes('/uploads/')) {
     try {
-      const relPath = imageUrl.substring(imageUrl.indexOf('/uploads/') + '/uploads/'.length).split('?')[0];
+      let relPath = imageUrl.substring(imageUrl.indexOf('/uploads/') + '/uploads/'.length).split('?')[0].split('#')[0];
+      try {
+        relPath = decodeURIComponent(relPath);
+      } catch {}
       const baseUploadsDir = path.resolve(UPLOADS_DIR);
       const diskPath = path.resolve(baseUploadsDir, relPath);
       if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
@@ -1130,12 +1570,34 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
         setCachedImageVariant(cacheKey, optimized.buffer, optimized.contentType);
         res.setHeader('Content-Type', optimized.contentType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.removeHeader('Pragma');
+        res.removeHeader('Expires');
+        res.removeHeader('Surrogate-Control');
+        res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
         return res.status(200).send(optimized.buffer);
+      }
+
+      if (diskPath.startsWith(baseUploadsDir + path.sep)) {
+        const postUrlHint = typeof req.query.postUrl === 'string' ? req.query.postUrl : undefined;
+        const recovered = await recoverMissingUploadCover(relPath, diskPath, baseUploadsDir, postUrlHint);
+        if (recovered) {
+          const optimized = await optimizeBufferWithSharp(recovered.buffer, recovered.contentType);
+          setCachedImageVariant(cacheKey, optimized.buffer, optimized.contentType);
+          res.setHeader('Content-Type', optimized.contentType);
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.removeHeader('Pragma');
+          res.removeHeader('Expires');
+          res.removeHeader('Surrogate-Control');
+          res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+          return res.status(200).send(optimized.buffer);
+        }
       }
     } catch (diskErr: any) {
       console.warn('[Proxy Local Uploads Read Warning]:', diskErr.message);
     }
+
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    return res.status(404).json({ success: false, error: 'Uploaded image not found' });
   }
 
   const validation = isSafeUrl(imageUrl);
@@ -1176,7 +1638,10 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.removeHeader('Pragma');
+      res.removeHeader('Expires');
+      res.removeHeader('Surrogate-Control');
+      res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
       return res.status(200).send(buffer);
     }
 
@@ -1184,13 +1649,15 @@ app.get('/api/proxy-image', rateLimit('proxy-image', 600, 60_000), async (req: R
     setCachedImageVariant(cacheKey, optimized.buffer, optimized.contentType);
     res.setHeader('Content-Type', optimized.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.removeHeader('Pragma');
+    res.removeHeader('Expires');
+    res.removeHeader('Surrogate-Control');
+    res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
     return res.status(200).send(optimized.buffer);
   } catch (err: any) {
     console.warn('Image proxy failed for:', imageUrl, err.message);
-    res.setHeader('Content-Type', 'image/svg+xml');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    return res.status(200).send('<svg xmlns="http://www.w3.org/2000/svg" width="800" height="450"><rect width="800" height="450" fill="#1e293b"/><text x="400" y="235" font-family="sans-serif" font-size="20" fill="#94a3b8" text-anchor="middle">GeekClub Media</text></svg>');
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    return res.status(502).json({ success: false, error: 'Failed to proxy image' });
   }
 });
 
@@ -1204,6 +1671,8 @@ async function safeAxiosStream(urlStr: string, headers: Record<string, string> =
     }
     await assertPublicHost(parsed.hostname);
     const resp = await axios.get(parsed.toString(), {
+      httpAgent: mediaHttpAgent,
+      httpsAgent: mediaHttpsAgent,
       responseType: 'stream',
       timeout: 25000,
       maxRedirects: 0,
@@ -1326,10 +1795,18 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
       const baseUploadsDir = path.resolve(UPLOADS_DIR);
       const diskPath = path.resolve(baseUploadsDir, relPath);
       if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
+        if (contentId) {
+          scheduleVideoCdnMigration(contentId, rawVideoUrl);
+        }
         if (forceDownload) {
           res.setHeader('Content-Disposition', 'attachment; filename="geekclub-video.mp4"');
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.removeHeader('Pragma');
+        res.removeHeader('Expires');
+        res.removeHeader('Surrogate-Control');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
         return res.sendFile(diskPath);
       }
     } catch {}
@@ -1449,11 +1926,19 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
       res.setHeader('Content-Range', upstream.headers['content-range']);
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Accel-Buffering', 'no');
     res.setHeader(
       'Content-Disposition',
       forceDownload ? 'attachment; filename="geekclub-video.mp4"' : 'inline'
     );
+    res.removeHeader('Pragma');
+    res.removeHeader('Expires');
+    res.removeHeader('Surrogate-Control');
     res.setHeader('Cache-Control', 'public, max-age=3600');
+
+    if (contentId && attempt.rawType && attempt.status < 400) {
+      scheduleVideoCdnMigration(contentId, validation.parsedUrl.toString());
+    }
 
     if (req.method === 'HEAD') {
       try { upstream.data?.destroy?.(); } catch {}
@@ -1915,7 +2400,7 @@ async function cleanupOrphanMediaFromCdnAndDisk(
   return { deletedRemote, notFoundRemote, deletedLocal, errors, ...(skippedNoSecret ? { skippedNoSecret: true } : {}) };
 }
 
-// Helper to download real cover image from external platform, optimize with Sharp, and cache locally & on CDN with structured subfolders
+// Helper to download real cover image from external platform, optimize with Sharp, and upload straight to CDN from memory (falling back to local disk only if CDN is unavailable)
 async function downloadAndCacheImage(
   imageUrl: string,
   filenamePrefix: string,
@@ -1923,13 +2408,43 @@ async function downloadAndCacheImage(
   sourceName: string = 'general'
 ): Promise<string> {
   if (!imageUrl) return imageUrl;
-  if (imageUrl.includes('upc.geekclub.ir/uploads/')) {
-    return imageUrl.substring(imageUrl.indexOf('/uploads/'));
-  }
-  if (imageUrl.startsWith('/uploads/')) {
+  if (imageUrl.includes('upc.geekclub.ir')) {
     return imageUrl;
   }
-  if (imageUrl.includes('upc.geekclub.ir') && !imageUrl.includes('/uploads/')) {
+
+  const cleanPlatform = (platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
+  const cleanSource = (sourceName || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+  const activeCdnSecret = getCdnSecret();
+
+  if (imageUrl.startsWith('/uploads/')) {
+    if (!activeCdnSecret) return imageUrl;
+    try {
+      const relPath = imageUrl.substring('/uploads/'.length).split('?')[0].split('#')[0];
+      const baseUploadsDir = path.resolve(UPLOADS_DIR);
+      const diskPath = path.resolve(baseUploadsDir, relPath);
+      if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
+        const localBuf = fs.readFileSync(diskPath);
+        const ext = path.extname(diskPath).toLowerCase();
+        const mime = ext === '.webp' ? 'image/webp' : ext === '.png' ? 'image/png' : 'image/jpeg';
+        const filename = path.basename(diskPath) || `${filenamePrefix}.webp`;
+        const uploadRes = await uploadBufferToCdnWithQueue({
+          buffer: localBuf,
+          mimeType: mime,
+          filename,
+          folder: `${cleanPlatform}/${cleanSource}`,
+          kind: 'image',
+          secret: activeCdnSecret,
+          requireS1Path: true
+        });
+        if (uploadRes.ok) {
+          console.log(`[CDN Migration SUCCESS] Migrated local cover to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+          try { fs.unlinkSync(diskPath); } catch {}
+          return uploadRes.url;
+        }
+      }
+    } catch (err: any) {
+      console.warn('[Cover CDN Migration Warning]:', err?.message || err);
+    }
     return imageUrl;
   }
 
@@ -1939,16 +2454,6 @@ async function downloadAndCacheImage(
   }
 
   try {
-    const cleanPlatform = (platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
-    const cleanSource = (sourceName || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
-
-    const targetFolderRelative = `uploads/${cleanPlatform}/${cleanSource}`;
-    const targetFolderDisk = path.join(UPLOADS_DIR, cleanPlatform, cleanSource);
-
-    if (!fs.existsSync(targetFolderDisk)) {
-      fs.mkdirSync(targetFolderDisk, { recursive: true });
-    }
-
     const cleanUrl = validation.parsedUrl.toString();
     let refererUrl = cleanUrl;
     try {
@@ -2001,17 +2506,8 @@ async function downloadAndCacheImage(
     }
 
     const filename = `${filenamePrefix}.${ext}`;
-    const localFilePath = path.join(targetFolderDisk, filename);
-    let localUrl = `/${targetFolderRelative}/${filename}`;
-    try {
-      fs.writeFileSync(localFilePath, finalBuffer);
-    } catch (fsErr: any) {
-      console.warn(`[Storage Warning] Could not write image file to disk:`, fsErr.message);
-      localUrl = imageUrl.startsWith('http') ? `/api/proxy-image?url=${encodeURIComponent(imageUrl)}` : imageUrl;
-    }
 
-    // Upload optimized image to upc.geekclub.ir CDN via 6-slot queue (only if CDN secret is configured)
-    const activeCdnSecret = getCdnSecret();
+    // Upload optimized cover directly from memory to upc.geekclub.ir CDN without writing to local disk first
     if (activeCdnSecret) {
       const uploadRes = await uploadBufferToCdnWithQueue({
         buffer: finalBuffer,
@@ -2023,11 +2519,26 @@ async function downloadAndCacheImage(
         requireS1Path: true
       });
       if (uploadRes.ok) {
-        console.log(`[CDN Upload SUCCESS] Optimized cover ${filenamePrefix} uploaded to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+        console.log(`[CDN Upload SUCCESS] Optimized cover ${filenamePrefix} uploaded directly to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
         return uploadRes.url;
       } else {
-        console.warn(`[CDN Upload Warning] Upload to upc.geekclub.ir failed for ${filenamePrefix}:`, uploadRes.error);
+        console.warn(`[CDN Upload Warning] Upload to upc.geekclub.ir failed for ${filenamePrefix}, falling back to local disk:`, uploadRes.error);
       }
+    }
+
+    // Fallback to local server disk only when CDN secret is absent or CDN upload failed
+    const targetFolderRelative = `uploads/${cleanPlatform}/${cleanSource}`;
+    const targetFolderDisk = path.join(UPLOADS_DIR, cleanPlatform, cleanSource);
+    if (!fs.existsSync(targetFolderDisk)) {
+      fs.mkdirSync(targetFolderDisk, { recursive: true });
+    }
+    const localFilePath = path.join(targetFolderDisk, filename);
+    let localUrl = `/${targetFolderRelative}/${filename}`;
+    try {
+      fs.writeFileSync(localFilePath, finalBuffer);
+    } catch (fsErr: any) {
+      console.warn(`[Storage Warning] Could not write image file to disk:`, fsErr.message);
+      localUrl = imageUrl.startsWith('http') ? `/api/proxy-image?url=${encodeURIComponent(imageUrl)}` : imageUrl;
     }
 
     return localUrl;
@@ -2046,25 +2557,47 @@ async function downloadAndCacheVideo(
 ): Promise<string> {
   if (!videoUrl) return videoUrl;
   if (videoUrl.includes('upc.geekclub.ir/uploads/')) {
-    return videoUrl.substring(videoUrl.indexOf('/uploads/'));
-  }
-  if (videoUrl.startsWith('/uploads/')) {
-    return videoUrl;
+    videoUrl = videoUrl.substring(videoUrl.indexOf('/uploads/'));
   }
   if (videoUrl.includes('upc.geekclub.ir') && !videoUrl.includes('/uploads/')) {
     return videoUrl;
   }
-  try {
-    const cleanPlatform = (platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
-    const cleanSource = (sourceName || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
 
-    const targetFolderRelative = `uploads/${cleanPlatform}/${cleanSource}`;
-    const targetFolderDisk = path.join(UPLOADS_DIR, cleanPlatform, cleanSource);
+  const cleanPlatform = (platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
+  const cleanSource = (sourceName || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'default';
+  const activeCdnSecret = getCdnSecret();
 
-    if (!fs.existsSync(targetFolderDisk)) {
-      fs.mkdirSync(targetFolderDisk, { recursive: true });
+  // If video currently sits on local /uploads/ and CDN secret is configured, migrate it straight to CDN
+  if (videoUrl.startsWith('/uploads/')) {
+    if (!activeCdnSecret) return videoUrl;
+    try {
+      const relPath = videoUrl.substring('/uploads/'.length).split('?')[0];
+      const baseUploadsDir = path.resolve(UPLOADS_DIR);
+      const diskPath = path.resolve(baseUploadsDir, relPath);
+      if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
+        const localBuf = fs.readFileSync(diskPath);
+        const filename = path.basename(diskPath) || `${filenamePrefix}.mp4`;
+        const uploadRes = await uploadBufferToCdnWithQueue({
+          buffer: localBuf,
+          mimeType: 'video/mp4',
+          filename,
+          folder: `${cleanPlatform}/${cleanSource}`,
+          kind: 'video',
+          secret: activeCdnSecret
+        });
+        if (uploadRes.ok) {
+          console.log(`[Video CDN Migration SUCCESS] Migrated local video to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
+          try { fs.unlinkSync(diskPath); } catch {}
+          return uploadRes.url;
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Video CDN Migration Warning]:`, err?.message || err);
     }
+    return videoUrl;
+  }
 
+  try {
     const cleanUrl = videoUrl.trim().startsWith('http') ? videoUrl.trim() : `https://${videoUrl.trim()}`;
     console.log(`[Video Pipeline] Starting video download from: ${cleanUrl.substring(0, 80)}...`);
     const response = await safeAxiosGet(cleanUrl, {
@@ -2079,18 +2612,8 @@ async function downloadAndCacheVideo(
 
     const buffer = Buffer.from(response.data);
     const filename = `${filenamePrefix}.mp4`;
-    const localFilePath = path.join(targetFolderDisk, filename);
-    let localUrl = `/${targetFolderRelative}/${filename}`;
-    try {
-      fs.writeFileSync(localFilePath, buffer);
-      console.log(`[Video Pipeline] Video downloaded to local server storage: ${localUrl} (${Math.round(buffer.length / 1024)} KB)`);
-    } catch (fsErr: any) {
-      console.warn(`[Video Pipeline Warning] Could not write video file to disk:`, fsErr.message);
-      localUrl = videoUrl;
-    }
 
-    // Transfer video to CDN (upc.geekclub.ir) via shared 6-slot queue - only if CDN secret is configured
-    const activeCdnSecret = getCdnSecret();
+    // Upload directly to CDN (upc.geekclub.ir) from memory without writing to VPS disk first
     if (activeCdnSecret) {
       const uploadRes = await uploadBufferToCdnWithQueue({
         buffer,
@@ -2101,14 +2624,26 @@ async function downloadAndCacheVideo(
         secret: activeCdnSecret
       });
       if (uploadRes.ok) {
-        console.log(`[Video Pipeline SUCCESS] Video transferred to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
-        if (fs.existsSync(localFilePath)) {
-          try { fs.unlinkSync(localFilePath); } catch {}
-        }
+        console.log(`[Video Pipeline SUCCESS] Video transferred straight to CDN (${cleanPlatform}/${cleanSource}): ${uploadRes.url}`);
         return uploadRes.url;
       } else {
-        console.warn(`[CDN Video Transfer Warning] CDN upload failed for ${filenamePrefix}, serving via local server:`, uploadRes.error);
+        console.warn(`[CDN Video Transfer Warning] CDN upload failed for ${filenamePrefix}, falling back to local server:`, uploadRes.error);
       }
+    }
+
+    const targetFolderRelative = `uploads/${cleanPlatform}/${cleanSource}`;
+    const targetFolderDisk = path.join(UPLOADS_DIR, cleanPlatform, cleanSource);
+    if (!fs.existsSync(targetFolderDisk)) {
+      fs.mkdirSync(targetFolderDisk, { recursive: true });
+    }
+    const localFilePath = path.join(targetFolderDisk, filename);
+    let localUrl = `/${targetFolderRelative}/${filename}`;
+    try {
+      fs.writeFileSync(localFilePath, buffer);
+      console.log(`[Video Pipeline] Video downloaded to local server storage: ${localUrl} (${Math.round(buffer.length / 1024)} KB)`);
+    } catch (fsErr: any) {
+      console.warn(`[Video Pipeline Warning] Could not write video file to disk:`, fsErr.message);
+      localUrl = videoUrl;
     }
 
     return localUrl;
@@ -2116,6 +2651,59 @@ async function downloadAndCacheVideo(
     console.warn(`Failed to download video file:`, err.message);
     return videoUrl;
   }
+}
+
+const pendingVideoCdnMigrations = new Set<string>();
+function scheduleVideoCdnMigration(contentId: string, rawVideoUrl: string): void {
+  if (!contentId || !rawVideoUrl || !getCdnSecret()) return;
+  if (rawVideoUrl.includes('upc.geekclub.ir') && !rawVideoUrl.includes('upc.geekclub.ir/uploads/')) return;
+  const dedupeKey = `${contentId}::${rawVideoUrl}`;
+  if (pendingVideoCdnMigrations.has(dedupeKey)) return;
+  pendingVideoCdnMigrations.add(dedupeKey);
+
+  setImmediate(async () => {
+    try {
+      const db = loadDatabase();
+      const dbItem = db.contents.find((c: any) => c.id === contentId);
+      if (!dbItem) return;
+
+      const safeSource = String(dbItem.sourceHandle || dbItem.sourceName || 'general')
+        .replace(/^@/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '') || 'general';
+      const safeId = String(contentId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const cdnUrl = await downloadAndCacheVideo(rawVideoUrl, `cdn_${safeId}_${Date.now()}`, dbItem.platform || 'instagram', safeSource);
+
+      if (cdnUrl && cdnUrl.includes('upc.geekclub.ir') && !cdnUrl.includes('/uploads/')) {
+        const latestDb = loadDatabase();
+        const latestItem = latestDb.contents.find((c: any) => c.id === contentId);
+        if (!latestItem) return;
+
+        let changed = false;
+        if (latestItem.videoUrl === rawVideoUrl || (latestItem.videoUrl && !latestItem.videoUrl.includes('upc.geekclub.ir'))) {
+          if (!latestItem.videoUrl || latestItem.videoUrl === rawVideoUrl) {
+            latestItem.videoUrl = cdnUrl;
+            changed = true;
+          }
+        }
+        if (Array.isArray(latestItem.slides)) {
+          latestItem.slides = latestItem.slides.map((s: any) => {
+            if (s && s.type === 'video' && s.url === rawVideoUrl) {
+              changed = true;
+              return { ...s, url: cdnUrl };
+            }
+            return s;
+          });
+        }
+        if (changed) {
+          saveDatabase(latestDb);
+          console.log(`[Video CDN Background Migration] Updated content ${contentId} to CDN URL: ${cdnUrl}`);
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[Video CDN Background Migration Error] ${contentId}:`, err?.message || err);
+    }
+  });
 }
 
 // ============================================================================
@@ -6808,11 +7396,7 @@ function applyExtractedMetaToContentItem(item: any, meta: ExtractedMetaResult): 
     changed = true;
   }
   if (meta.thumbnail && meta.thumbnail.trim()) {
-    let cleanThumb = meta.thumbnail.trim();
-    if (cleanThumb.includes('upc.geekclub.ir/uploads/')) {
-      cleanThumb = cleanThumb.substring(cleanThumb.indexOf('/uploads/'));
-    }
-    item.thumbnail = cleanThumb;
+    item.thumbnail = meta.thumbnail.trim();
     changed = true;
   }
   if (meta.videoUrl && meta.videoUrl.trim() && item.videoUrl !== meta.videoUrl) {
@@ -6970,11 +7554,7 @@ async function enrichDatabaseContent(id: string, url: string, options: { bypassC
       changed = true;
     }
     if (meta.thumbnail && meta.thumbnail.trim()) {
-      let cleanThumb = meta.thumbnail.trim();
-      if (cleanThumb.includes('upc.geekclub.ir/uploads/')) {
-        cleanThumb = cleanThumb.substring(cleanThumb.indexOf('/uploads/'));
-      }
-      item.thumbnail = cleanThumb;
+      item.thumbnail = meta.thumbnail.trim();
       changed = true;
     }
     if (meta.videoUrl && meta.videoUrl.trim() && item.videoUrl !== meta.videoUrl) {
@@ -7136,14 +7716,6 @@ app.get('/api/contents', async (req: Request, res: Response) => {
     });
   }
 
-  // Ensure any legacy or stale 'upc.geekclub.ir/uploads/' URLs are sanitized to local '/uploads/'
-  results = results.map((c) => {
-    if (c && c.thumbnail && c.thumbnail.includes('upc.geekclub.ir/uploads/')) {
-      return { ...c, thumbnail: c.thumbnail.substring(c.thumbnail.indexOf('/uploads/')) };
-    }
-    return c;
-  });
-
   res.json({ success: true, count: results.length, data: results });
 });
 
@@ -7195,13 +7767,25 @@ app.post('/api/contents', rateLimit('add-content', 30, 60_000), async (req: Requ
   if (finalThumbnail && finalThumbnail.includes('upc.geekclub.ir/uploads/')) {
     finalThumbnail = finalThumbnail.substring(finalThumbnail.indexOf('/uploads/'));
   }
-  // Non-blocking background CDN cover cache so POST /api/contents responds instantly (<10ms)
+  // Non-blocking background CDN cover & video cache so POST /api/contents responds instantly (<10ms)
   if (rawThumbnail && !rawThumbnail.startsWith('data:') && !rawThumbnail.startsWith('/uploads/') && !rawThumbnail.includes('upc.geekclub.ir')) {
     setImmediate(async () => {
       try {
         await ensureCDNImage(rawThumbnail, 'contents');
       } catch {}
     });
+  }
+  const reqVideoUrl = typeof req.body.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+  if (reqVideoUrl && (!reqVideoUrl.includes('upc.geekclub.ir') || reqVideoUrl.includes('upc.geekclub.ir/uploads/'))) {
+    scheduleVideoCdnMigration(contentId, reqVideoUrl);
+  }
+  if (Array.isArray(req.body.slides)) {
+    for (const s of req.body.slides) {
+      const svUrl = s && s.type === 'video' && typeof s.url === 'string' ? s.url.trim() : '';
+      if (svUrl && (!svUrl.includes('upc.geekclub.ir') || svUrl.includes('upc.geekclub.ir/uploads/'))) {
+        scheduleVideoCdnMigration(contentId, svUrl);
+      }
+    }
   }
 
   const db = loadDatabase();
@@ -9991,7 +10575,7 @@ async function ingestAutoFeedItemToPending(
     dislikesCount: 0,
     commentsCount: 0,
     seedStatus: 'active',
-    approvalStatus: 'pending',
+    approvalStatus: source.approvalStatus === 'approved' ? 'approved' : 'pending',
     articleContent: extractedArticleContent || working.description || '',
     sourceDomain: working.platform || source.platform || 'web',
     isAutoFeed: true,
@@ -10209,7 +10793,7 @@ async function processSingleAutoFeedSource(sourceId: string): Promise<void> {
     finalSrc.lastNewCount = actuallyInserted;
     finalSrc.importedCount = (finalSrc.importedCount || 0) + actuallyInserted;
     finalSrc.lastMessage = actuallyInserted > 0
-      ? `${actuallyInserted} پست جدید دریافت و با وضعیت در انتظار تأیید ثبت شد${prevDeletedInsertedCount > 0 ? ` (یادآوری: ${prevDeletedInsertedCount} مورد قبلاً وجود داشته و حذف شده بود)` : ''}`
+      ? `${actuallyInserted} پست جدید دریافت و با وضعیت ${finalSrc.approvalStatus === 'approved' ? 'تأیید شده (انتشار مستقیم)' : 'در انتظار تأیید'} ثبت شد${prevDeletedInsertedCount > 0 ? ` (یادآوری: ${prevDeletedInsertedCount} مورد قبلاً وجود داشته و حذف شده بود)` : ''}`
       : 'بررسی انجام شد؛ پست جدیدی منتشر نشده است';
 
     saveDatabase(finalDb);
@@ -10257,7 +10841,8 @@ app.get('/api/admin/auto-feeds', requireAdminAuth, (_req: Request, res: Response
 
 app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Response) => {
   try {
-    const { url, sourceType = 'auto' } = req.body || {};
+    const { url, sourceType = 'auto', approvalStatus = 'pending' } = req.body || {};
+    const resolvedApprovalStatus: 'pending' | 'approved' = approvalStatus === 'approved' ? 'approved' : 'pending';
     const rawUrl = String(url || '').trim();
     if (!rawUrl) {
       return res.status(400).json({ success: false, message: 'آدرس منبع را وارد کنید.' });
@@ -10316,6 +10901,7 @@ app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Re
         sourceName: baselineRes.sourceName || resolved.handle || rawUrl,
         sourceHandle: baselineRes.sourceHandle || (resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : ''),
         enabled: true,
+        approvalStatus: resolvedApprovalStatus,
         createdAt: nowIso,
         lastCheckedAt: nowIso,
         nextCheckAt: nextIso,
@@ -10355,6 +10941,7 @@ app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Re
       sourceName: resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : rawUrl,
       sourceHandle: resolved.handle ? `@${resolved.handle.replace(/^@+/, '')}` : '',
       enabled: true,
+      approvalStatus: resolvedApprovalStatus,
       createdAt: nowIso,
       lastCheckedAt: nowIso,
       nextCheckAt: nextIso,
@@ -10437,7 +11024,7 @@ app.post('/api/admin/auto-feeds', requireAdminAuth, async (req: Request, res: Re
 
 app.patch('/api/admin/auto-feeds/:id', requireAdminAuth, (req: Request, res: Response) => {
   const { id } = req.params;
-  const { enabled } = req.body || {};
+  const { enabled, approvalStatus } = req.body || {};
   const db = loadDatabase();
   const src = (db.autoFeedSources || []).find((s) => s.id === id);
   if (!src) {
@@ -10446,6 +11033,15 @@ app.patch('/api/admin/auto-feeds/:id', requireAdminAuth, (req: Request, res: Res
   if (typeof enabled === 'boolean') {
     src.enabled = enabled;
     src.lastMessage = enabled ? 'پایش خودکار ۲۴ ساعته فعال شد' : 'پایش خودکار متوقف شد';
+  }
+  if (approvalStatus === 'approved' || approvalStatus === 'pending') {
+    src.approvalStatus = approvalStatus;
+    if (typeof enabled !== 'boolean') {
+      src.lastMessage =
+        approvalStatus === 'approved'
+          ? 'وضعیت انتشار پست‌های جدید به «تأیید شده» تغییر یافت'
+          : 'وضعیت انتشار پست‌های جدید به «تأیید نشده» تغییر یافت';
+    }
   }
   saveDatabase(db);
   return res.json({
@@ -10698,7 +11294,8 @@ app.post('/api/admin/extract-bulk-urls', requireAdminAuth, async (req: Request, 
 
 // 8.2 Admin Batch Import Selected Items into Database
 app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: Response) => {
-  const { items = [], ownerUid = '', categoryOverride = 'auto' } = req.body || {};
+  const { items = [], ownerUid = '', categoryOverride = 'auto', approvalStatus = 'approved' } = req.body || {};
+  const resolvedApprovalStatus: 'approved' | 'pending' = approvalStatus === 'pending' ? 'pending' : 'approved';
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ success: false, message: 'هیچ محتوایی برای افزودن انتخاب نشده است.' });
   }
@@ -10800,7 +11397,7 @@ app.post('/api/admin/batch-import', requireAdminAuth, async (req: Request, res: 
       likesCount: 1,
       dislikesCount: 0,
       commentsCount: 0,
-      approvalStatus: 'approved',
+      approvalStatus: resolvedApprovalStatus,
       articleContent: raw.description || '',
       sourceDomain: raw.platform || 'web',
       ...(raw.providerMetadata && typeof raw.providerMetadata === 'object'

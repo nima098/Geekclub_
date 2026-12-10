@@ -42,6 +42,7 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
   const [isLoadingAutoFeeds, setIsLoadingAutoFeeds] = useState(false);
   const [autoFeedUrlInput, setAutoFeedUrlInput] = useState('');
   const [autoFeedTypeInput, setAutoFeedTypeInput] = useState<AutoFeedSourceType>('auto');
+  const [autoFeedApprovalStatusInput, setAutoFeedApprovalStatusInput] = useState<'pending' | 'approved'>('pending');
   const [isAddingAutoFeed, setIsAddingAutoFeed] = useState(false);
   const [autoFeedActionLoadingId, setAutoFeedActionLoadingId] = useState<string | null>(null);
   const [isRunningAllAutoFeeds, setIsRunningAllAutoFeeds] = useState(false);
@@ -95,7 +96,11 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
     setAutoFeedError(null);
     setAutoFeedNotice(null);
     try {
-      const res = await api.addAutoFeedSource({ url: trimmed, sourceType: autoFeedTypeInput });
+      const res = await api.addAutoFeedSource({
+        url: trimmed,
+        sourceType: autoFeedTypeInput,
+        approvalStatus: autoFeedApprovalStatusInput
+      });
       if (!res.success || !res.source) {
         setAutoFeedError(res.message || 'امکان ثبت منبع در فیدخوان خودکار وجود نداشت.');
         return;
@@ -126,6 +131,35 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
       if (res.queueStatus) setAutoFeedQueueStatus(res.queueStatus);
     } catch (err: any) {
       setAutoFeedError(err?.message || 'خطا در تغییر وضعیت منبع');
+    } finally {
+      setAutoFeedActionLoadingId(null);
+    }
+  };
+
+  const handleChangeAutoFeedApprovalStatus = async (
+    src: AutoFeedSource,
+    nextApprovalStatus: 'pending' | 'approved'
+  ) => {
+    setAutoFeedActionLoadingId(src.id);
+    setAutoFeedError(null);
+    setAutoFeedNotice(null);
+    try {
+      const res = await api.updateAutoFeedSource(src.id, { approvalStatus: nextApprovalStatus });
+      if (!res.success) {
+        setAutoFeedError(res.message || 'خطا در تغییر وضعیت انتشار منبع');
+        return;
+      }
+      if (res.source) {
+        setAutoFeedSources((prev) => prev.map((item) => (item.id === src.id ? res.source! : item)));
+      }
+      if (res.queueStatus) setAutoFeedQueueStatus(res.queueStatus);
+      setAutoFeedNotice(
+        `وضعیت انتشار پست‌های جدید منبع «${src.sourceName || src.url}» به «${
+          nextApprovalStatus === 'approved' ? 'تأیید شده (انتشار مستقیم)' : 'تأیید نشده (در انتظار بررسی)'
+        }» تغییر یافت.`
+      );
+    } catch (err: any) {
+      setAutoFeedError(err?.message || 'خطا در تغییر وضعیت انتشار منبع');
     } finally {
       setAutoFeedActionLoadingId(null);
     }
@@ -276,9 +310,25 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
           </div>
         </div>
 
-        <p className="text-[11px] gc-admin-muted leading-relaxed">
-          در لحظه ثبت، پست‌های فعلی منبع به‌عنوان خط مبنا نادیده گرفته می‌شوند؛ از آن پس هر ۲۴ ساعت به‌صورت نوبتی، پست‌های جدید با دسته‌بندی خودکار و انتقال کامل عکس/ویدیو روی CDN با وضعیت «تاییدنشده» در صف تأیید مدیر قرار می‌گیرند.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p className="text-[11px] gc-admin-muted leading-relaxed flex-1 min-w-[240px]">
+            در لحظه ثبت، پست‌های فعلی منبع به‌عنوان خط مبنا نادیده گرفته می‌شوند؛ از آن پس هر ۲۴ ساعت به‌صورت نوبتی، پست‌های جدید با دسته‌بندی خودکار و رسانه CDN مطابق وضعیت انتشار انتخابی ثبت می‌گردند.
+          </p>
+          <div className="flex items-center gap-2 shrink-0">
+            <label htmlFor="autoFeedApprovalStatusSelect" className="text-[11px] font-bold gc-admin-muted whitespace-nowrap">
+              وضعیت انتشار:
+            </label>
+            <select
+              id="autoFeedApprovalStatusSelect"
+              value={autoFeedApprovalStatusInput}
+              onChange={(e) => setAutoFeedApprovalStatusInput(e.target.value as 'pending' | 'approved')}
+              className="gc-admin-input px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none"
+            >
+              <option value="pending">تأیید نشده (در انتظار بررسی)</option>
+              <option value="approved">تأیید شده (انتشار مستقیم)</option>
+            </select>
+          </div>
+        </div>
 
         {autoFeedError && (
           <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
@@ -436,6 +486,9 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
                       <span>· بررسی بعدی: {src.enabled ? formatAutoFeedTimestamp(src.nextCheckAt) : 'متوقف'}</span>
                       <span>· جذب‌شده: {src.importedCount || 0}</span>
                       <span>· خط مبنا: {(src.seenUrls || []).length}</span>
+                      <span className={src.approvalStatus === 'approved' ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                        · انتشار: {src.approvalStatus === 'approved' ? 'تأیید شده' : 'تأیید نشده'}
+                      </span>
                     </div>
 
                     {src.lastMessage && (
@@ -446,6 +499,20 @@ export const AutoFeedSection: React.FC<AutoFeedSectionProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                    <select
+                      aria-label={`وضعیت انتشار ${src.sourceName || src.url}`}
+                      disabled={isBusy}
+                      value={src.approvalStatus === 'approved' ? 'approved' : 'pending'}
+                      onChange={(e) =>
+                        handleChangeAutoFeedApprovalStatus(src, e.target.value as 'pending' | 'approved')
+                      }
+                      className="gc-admin-input px-2.5 py-1.5 rounded-lg border text-[11px] font-bold cursor-pointer disabled:opacity-45"
+                      title="تغییر وضعیت انتشار پست‌های جدید این منبع"
+                    >
+                      <option value="pending">انتشار: تأیید نشده</option>
+                      <option value="approved">انتشار: تأیید شده</option>
+                    </select>
+
                     <button
                       type="button"
                       disabled={isBusy || isRunningNow || isQueuedNow}

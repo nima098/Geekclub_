@@ -206,10 +206,6 @@ export const resolveCoverImageUrl = (
   }
   let clean = url.trim();
 
-  if (clean.includes('upc.geekclub.ir/uploads/')) {
-    clean = clean.substring(clean.indexOf('/uploads/'));
-  }
-
   if (clean.startsWith('data:') || clean.startsWith('blob:')) {
     return clean;
   }
@@ -423,3 +419,35 @@ export const resolveVideoUrl = (
 
   return clean;
 };
+
+const PERSISTENT_COVER_IMAGE_CACHE = new Map<string, HTMLImageElement>();
+const MAX_PERSISTENT_COVER_CACHE = 250;
+
+/**
+ * Retains loaded cover images in a bounded in-memory browser cache so covers
+ * loaded on the site feed or popup remain decoded across modal closes & reopens.
+ */
+export const retainCoverImageInCache = (src?: string | null): void => {
+  if (typeof window === 'undefined' || !src || typeof src !== 'string') return;
+  const clean = src.trim();
+  if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return;
+
+  if (PERSISTENT_COVER_IMAGE_CACHE.has(clean)) {
+    const existing = PERSISTENT_COVER_IMAGE_CACHE.get(clean)!;
+    PERSISTENT_COVER_IMAGE_CACHE.delete(clean);
+    PERSISTENT_COVER_IMAGE_CACHE.set(clean, existing);
+    return;
+  }
+
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = clean;
+  PERSISTENT_COVER_IMAGE_CACHE.set(clean, img);
+
+  while (PERSISTENT_COVER_IMAGE_CACHE.size > MAX_PERSISTENT_COVER_CACHE) {
+    const oldestKey = PERSISTENT_COVER_IMAGE_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    PERSISTENT_COVER_IMAGE_CACHE.delete(oldestKey);
+  }
+};
+

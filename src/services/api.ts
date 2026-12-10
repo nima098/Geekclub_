@@ -975,6 +975,7 @@ export const api = {
     items: any[];
     ownerUid?: string;
     categoryOverride?: Category | 'auto';
+    approvalStatus?: 'approved' | 'pending';
   }): Promise<{
     success: boolean;
     addedCount?: number;
@@ -1128,6 +1129,7 @@ export const api = {
   async addAutoFeedSource(params: {
     url: string;
     sourceType?: AutoFeedSourceType;
+    approvalStatus?: 'approved' | 'pending';
   }): Promise<{
     success: boolean;
     source?: AutoFeedSource;
@@ -1156,7 +1158,10 @@ export const api = {
     }
   },
 
-  async toggleAutoFeedSource(id: string, enabled: boolean): Promise<{
+  async updateAutoFeedSource(
+    id: string,
+    updates: { enabled?: boolean; approvalStatus?: 'approved' | 'pending' }
+  ): Promise<{
     success: boolean;
     source?: AutoFeedSource;
     queueStatus?: AutoFeedQueueStatus;
@@ -1166,12 +1171,21 @@ export const api = {
       const res = await fetch(`/api/admin/auto-feeds/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: await getAdminHeaders(),
-        body: JSON.stringify({ enabled })
+        body: JSON.stringify(updates)
       });
-      return await safeReadJsonResponse(res, 'خطا در تغییر وضعیت منبع');
+      return await safeReadJsonResponse(res, 'خطا در بروزرسانی تنظیمات منبع');
     } catch (err: any) {
-      return { success: false, message: err?.message || 'خطا در تغییر وضعیت منبع' };
+      return { success: false, message: err?.message || 'خطا در بروزرسانی تنظیمات منبع' };
     }
+  },
+
+  async toggleAutoFeedSource(id: string, enabled: boolean): Promise<{
+    success: boolean;
+    source?: AutoFeedSource;
+    queueStatus?: AutoFeedQueueStatus;
+    message?: string;
+  }> {
+    return this.updateAutoFeedSource(id, { enabled });
   },
 
   async deleteAutoFeedSource(id: string): Promise<{

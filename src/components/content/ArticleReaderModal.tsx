@@ -22,7 +22,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { ContentItem, MediaSlide, shouldDisplayTitle, getContentScore } from '../../types/content';
-import { handleImageError, getPlatformFallbackImage, resolveCoverImageUrl, resolveVideoUrl } from '../../utils/imageHelper';
+import { handleImageError, getPlatformFallbackImage, resolveCoverImageUrl, resolveVideoUrl, retainCoverImageInCache } from '../../utils/imageHelper';
 import { YouTubePlayer } from './YouTubePlayer';
 
 interface ArticleReaderModalProps {
@@ -62,7 +62,6 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
 
   const autoFetchedIdsRef = React.useRef<Set<string>>(new Set());
   const tgRefreshAttemptedRef = React.useRef<Set<string>>(new Set());
-  const modalImageCacheRef = React.useRef<Map<string, HTMLImageElement>>(new Map());
   const igVideoRef = React.useRef<HTMLVideoElement | null>(null);
 
   // Normalize slides for Instagram (merges slides[] + extra images[] + videoUrl/thumbnail fallback without duplicating cover+video)
@@ -253,7 +252,6 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     setTgVideoError(false);
     setIsRefreshingTgVideo(false);
     setIgVideoError(false);
-    modalImageCacheRef.current.clear();
 
     if (
       item &&
@@ -320,15 +318,20 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     }
   }, [item, isRefreshingTgVideo, onEnrichedContent]);
 
-  // Clear modal image cache when popup closes
+  // Reset opened slide tracker when popup closes while keeping loaded cover images cached in browser memory
   useEffect(() => {
     if (!item) {
-      modalImageCacheRef.current.clear();
       setOpenedSlideIndices([0]);
     }
   }, [item]);
 
-  // Record every opened slide in state & retain its decoded Image object in memory until modal closes
+  // Keep popup item cover image cached in browser memory across open/close cycles
+  useEffect(() => {
+    if (!item?.thumbnail) return;
+    retainCoverImageInCache(resolveCoverImageUrl(item.thumbnail, item.platform, 'modal'));
+  }, [item?.id, item?.thumbnail, item?.platform]);
+
+  // Record every opened slide in state & retain its decoded Image object in persistent browser cache
   useEffect(() => {
     if (!item || item.platform !== 'instagram' || slideList.length === 0) return;
     setOpenedSlideIndices((prev) => (prev.includes(activeSlideIndex) ? prev : [...prev, activeSlideIndex]));
@@ -336,13 +339,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
     if (slide) {
       const rawUrl = slide.type === 'video' ? (slide.thumbnail || '') : (slide.url || slide.thumbnail || '');
       if (rawUrl) {
-        const resolvedUrl = resolveCoverImageUrl(rawUrl, 'instagram', 'modal');
-        if (resolvedUrl && !modalImageCacheRef.current.has(resolvedUrl)) {
-          const cachedImg = new Image();
-          cachedImg.decoding = 'async';
-          cachedImg.src = resolvedUrl;
-          modalImageCacheRef.current.set(resolvedUrl, cachedImg);
-        }
+        retainCoverImageInCache(resolveCoverImageUrl(rawUrl, 'instagram', 'modal'));
       }
     }
   }, [item, activeSlideIndex, slideList]);
@@ -725,7 +722,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                   poster={slideImgSrc}
                                   controls={isPlayingIgVideo}
                                   playsInline
-                                  preload={isPlayingIgVideo ? 'auto' : 'none'}
+                                  preload={isPlayingIgVideo ? 'auto' : 'metadata'}
                                   disablePictureInPicture
                                   onLoadedData={(e) => {
                                     if (isPlayingIgVideo && e.currentTarget.paused) {
@@ -764,6 +761,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                     loading="eager"
                                     decoding="async"
                                     className="w-full h-full object-contain relative z-10 opacity-95 hover:opacity-100 transition drop-shadow-md"
+                                    onLoad={(e) => retainCoverImageInCache(e.currentTarget.currentSrc || e.currentTarget.src)}
                                     onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
                                   />
                                   <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
@@ -803,6 +801,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                               if (isCurrent) setIsZoomed(true);
                             }}
                             className="w-full h-full object-contain relative z-10 drop-shadow-md cursor-zoom-in"
+                            onLoad={(e) => retainCoverImageInCache(e.currentTarget.currentSrc || e.currentTarget.src)}
                             onError={(e) => handleImageError(e, getPlatformFallbackImage('instagram', item.url), 'instagram', item.id)}
                           />
                         </div>
@@ -1076,6 +1075,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                       alt={item.title}
                       decoding="async"
                       className="w-full h-full object-contain"
+                      onLoad={(e) => retainCoverImageInCache(e.currentTarget.currentSrc || e.currentTarget.src)}
                       onError={(e) => handleImageError(e, getPlatformFallbackImage('telegram', item.url), 'telegram', item.id)}
                     />
                   </div>
@@ -1105,9 +1105,19 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                 alt={item.title}
                 decoding="async"
                 className="w-full h-full object-cover"
+                onLoad={(e) => retainCoverImageInCache(e.currentTarget.currentSrc || e.currentTarget.src)}
                 onError={(e) => handleImageError(e, getPlatformFallbackImage('article', item.url), 'article', item.id)}
               />
             </div>
+          )}
+
+          {(item.platform === 'youtube' ||
+            item.platform === 'aparat' ||
+            (item.platform === 'instagram' && activeSlide?.type === 'video') ||
+            (item.platform === 'telegram' && Boolean(activeTgVideoUrl) && !showTelegramWidget)) && (
+            <p className="text-[11px] text-center text-slate-400">
+              برای فول اسکرین دبل کلیک کنید
+            </p>
           )}
               </div>
             )}

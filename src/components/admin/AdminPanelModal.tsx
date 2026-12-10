@@ -109,6 +109,7 @@ import {
 import { InstagramPipelineDebugger } from './InstagramPipelineDebugger';
 import { ImageCDNUpload } from '../common/ImageCDNUpload';
 import { AdminTypographyTab } from './AdminTypographyTab';
+import { AdminUserGroupsTab } from './AdminUserGroupsTab';
 
 const LazyAutoFeedSection = React.lazy(() => import('./AutoFeedSection'));
 
@@ -796,7 +797,15 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   const [batchPreviouslyDeletedCount, setBatchPreviouslyDeletedCount] = useState<number>(0);
   const [batchOwnerUid, setBatchOwnerUid] = useState<string>('');
   const [batchCategoryOverride, setBatchCategoryOverride] = useState<Category | 'auto'>('auto');
+  const [batchApprovalStatus, setBatchApprovalStatus] = useState<'approved' | 'pending'>('approved');
   const [expandedBatchCaptions, setExpandedBatchCaptions] = useState<Set<string>>(new Set());
+
+  const [usersSubPage, setUsersSubPage] = useState<'list' | 'groups'>('list');
+
+  const selectUsersSubPage = (subPage: 'list' | 'groups') => {
+    setActiveTab('users');
+    setUsersSubPage(subPage);
+  };
 
   const selectBatchSubPage = (mode: 'source' | 'bulk_urls' | 'auto_feed') => {
     setActiveTab('batch_import');
@@ -1127,7 +1136,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       const res = await api.batchImportContents({
         items: selectedItems,
         ownerUid: batchOwnerUid || undefined,
-        categoryOverride: batchCategoryOverride
+        categoryOverride: batchCategoryOverride,
+        approvalStatus: batchApprovalStatus
       });
 
       if (!res.success) {
@@ -2524,19 +2534,51 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </div>
             </button>
 
-            <button
-              type="button"
-              id="admin-tab-btn-users"
-              onClick={() => setActiveTab('users')}
-              className={`btn-admin-sidebar-tab admin-tab-btn-users w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
-                activeTab === 'users' ? 'gc-admin-tab-active font-bold' : ''
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Users className="w-4 h-4 shrink-0" />
-                <span>مدیریت کاربران</span>
+            <div className="space-y-1">
+              <button
+                type="button"
+                id="admin-tab-btn-users"
+                onClick={() => setActiveTab('users')}
+                className={`btn-admin-sidebar-tab admin-tab-btn-users w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl transition text-xs font-semibold text-right cursor-pointer ${
+                  activeTab === 'users' ? 'gc-admin-tab-active font-bold' : ''
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>مدیریت کاربران</span>
+                </div>
+              </button>
+
+              <div className="mr-3 pr-2.5 border-r gc-admin-divider space-y-1">
+                <button
+                  type="button"
+                  id="admin-subtab-users-list"
+                  onClick={() => selectUsersSubPage('list')}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-[11px] font-semibold text-right cursor-pointer ${
+                    activeTab === 'users' && usersSubPage === 'list'
+                      ? 'gc-admin-badge-accent font-bold'
+                      : 'gc-admin-muted hover:gc-admin-text'
+                  }`}
+                >
+                  <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>لیست کاربران و انتشار مستقیم</span>
+                </button>
+
+                <button
+                  type="button"
+                  id="admin-subtab-users-groups"
+                  onClick={() => selectUsersSubPage('groups')}
+                  className={`w-full flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-[11px] font-semibold text-right cursor-pointer ${
+                    activeTab === 'users' && usersSubPage === 'groups'
+                      ? 'gc-admin-badge-accent font-bold'
+                      : 'gc-admin-muted hover:gc-admin-text'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>گروه‌بندی و دسترسی کاربران</span>
+                </button>
               </div>
-            </button>
+            </div>
 
             <button
               type="button"
@@ -3273,6 +3315,26 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <span className="text-[11px] gc-admin-muted">
+                        تعیین کنید موارد انتخابی پس از افزودن به‌صورت تأیید شده منتشر شوند یا در صف انتظار تأیید قرار گیرند:
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label htmlFor="sourceBatchApprovalSelect" className="text-[11px] font-bold gc-admin-muted whitespace-nowrap">
+                          وضعیت انتشار:
+                        </label>
+                        <select
+                          id="sourceBatchApprovalSelect"
+                          value={batchApprovalStatus}
+                          onChange={(e) => setBatchApprovalStatus(e.target.value as 'approved' | 'pending')}
+                          className="gc-admin-input px-3 py-2 rounded-xl border text-xs font-semibold focus:outline-none"
+                        >
+                          <option value="approved">تأیید شده (انتشار مستقیم)</option>
+                          <option value="pending">تأیید نشده (در انتظار بررسی)</option>
+                        </select>
+                      </div>
+                    </div>
+
                     {batchError && (
                       <div className="gc-admin-notice p-3 rounded-xl text-xs font-bold flex items-center gap-2">
                         <AlertTriangle className="w-4 h-4 gc-admin-accent-text shrink-0" />
@@ -3387,20 +3449,34 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          id="btn-fetch-bulk-urls"
-                          onClick={handleFetchBulkUrls}
-                          disabled={isFetchingBatch || parsedBulkSummary.uniqueUrls.length === 0}
-                          className="btn-fetch-bulk-urls gc-admin-primary-btn py-2.5 px-5 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
-                        >
-                          <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
-                          <span>
-                            {isFetchingBatch && bulkExtractProgress
-                              ? `در حال استخراج (${bulkExtractProgress.completed} از ${bulkExtractProgress.total})...`
-                              : `بررسی و استخراج ${parsedBulkSummary.uniqueUrls.length || ''} لینک`}
-                          </span>
-                        </button>
+                        <div className="flex items-center gap-2 flex-wrap shrink-0">
+                          <select
+                            id="bulkBatchApprovalSelect"
+                            aria-label="وضعیت انتشار محتواهای Bulk"
+                            value={batchApprovalStatus}
+                            onChange={(e) => setBatchApprovalStatus(e.target.value as 'approved' | 'pending')}
+                            className="gc-admin-input px-3 py-2.5 rounded-xl border text-xs font-semibold focus:outline-none"
+                            title="وضعیت انتشار محتواها"
+                          >
+                            <option value="approved">انتشار: تأیید شده</option>
+                            <option value="pending">انتشار: تأیید نشده</option>
+                          </select>
+
+                          <button
+                            type="button"
+                            id="btn-fetch-bulk-urls"
+                            onClick={handleFetchBulkUrls}
+                            disabled={isFetchingBatch || parsedBulkSummary.uniqueUrls.length === 0}
+                            className="btn-fetch-bulk-urls gc-admin-primary-btn py-2.5 px-5 rounded-xl disabled:opacity-50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+                          >
+                            <RefreshCw className={`w-4 h-4 ${isFetchingBatch ? 'animate-spin' : ''}`} />
+                            <span>
+                              {isFetchingBatch && bulkExtractProgress
+                                ? `در حال استخراج (${bulkExtractProgress.completed} از ${bulkExtractProgress.total})...`
+                                : `بررسی و استخراج ${parsedBulkSummary.uniqueUrls.length || ''} لینک`}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -3442,7 +3518,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                             فیدخوان خودکار
                           </h4>
                           <p className="text-xs gc-admin-muted mt-0.5">
-                            منابع دلخواه از هر پلتفرمی را ثبت کنید تا هر ۲۴ ساعت به‌صورت نوبتی بررسی شوند و پست‌های جدید آینده با وضعیت تاییدنشده (در انتظار بررسی مدیر) و رسانه کامل CDN ثبت گردند.
+                            منابع دلخواه از هر پلتفرمی را ثبت کنید تا هر ۲۴ ساعت به‌صورت نوبتی بررسی شوند و پست‌های جدید آینده با وضعیت دلخواه (تأیید نشده یا تأیید شده) و رسانه کامل CDN ثبت گردند.
                           </p>
                         </div>
                       </div>
@@ -3519,6 +3595,17 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                               {cat.label}
                             </option>
                           ))}
+                        </select>
+
+                        <select
+                          id="batchImportApprovalSelect"
+                          value={batchApprovalStatus}
+                          onChange={(e) => setBatchApprovalStatus(e.target.value as 'approved' | 'pending')}
+                          className="gc-admin-input px-3 py-1.5 rounded-xl border text-xs font-semibold"
+                          title="تعیین وضعیت انتشار محتواها"
+                        >
+                          <option value="approved">انتشار: تأیید شده</option>
+                          <option value="pending">انتشار: تأیید نشده</option>
                         </select>
 
                         <button
@@ -3742,7 +3829,35 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             {/* 3. User Management & Direct Publishing Tab */}
             {activeTab === 'users' && (
               <div className="space-y-5">
-                <div className="gc-admin-toolbar flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl">
+                {/* User Management Sub-Pages Switcher */}
+                <div className="gc-admin-card p-2 rounded-2xl flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    id="btn-users-subpage-list"
+                    onClick={() => selectUsersSubPage('list')}
+                    className={`flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer ${
+                      usersSubPage === 'list' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <Users className="w-4 h-4 shrink-0" />
+                    <span>لیست کاربران و انتشار مستقیم</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-users-subpage-groups"
+                    onClick={() => selectUsersSubPage('groups')}
+                    className={`flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-2 whitespace-nowrap transition cursor-pointer ${
+                      usersSubPage === 'groups' ? 'gc-admin-primary-btn' : 'gc-admin-subtle-btn'
+                    }`}
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>گروه‌بندی و مدیریت دسترسی کاربران</span>
+                  </button>
+                </div>
+
+                {usersSubPage === 'list' && (
+                  <div className="space-y-5">
+                    <div className="gc-admin-toolbar flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl">
                   <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
                     <button
                       onClick={() => setUserFilter('all')}
@@ -3913,6 +4028,16 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     })
                   )}
                 </div>
+                  </div>
+                )}
+
+                {usersSubPage === 'groups' && (
+                  <AdminUserGroupsTab
+                    siteSettings={siteSettings}
+                    onUpdateSiteSettings={onUpdateSiteSettings}
+                    usersList={uniqueUsersList}
+                  />
+                )}
               </div>
             )}
 
