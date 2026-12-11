@@ -2091,16 +2091,27 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   };
 
   const handleStartImageMigration = async () => {
+    const needsCdnMigration = (raw?: string | null): boolean => {
+      const clean = String(raw || '').trim();
+      if (!clean || clean.startsWith('data:') || clean.startsWith('blob:')) return false;
+      if (clean.includes('upc.geekclub.ir/uploads/')) return true;
+      return !clean.includes('upc.geekclub.ir');
+    };
+
     const unmigratedItems = contents.filter(
-      (item) => item.thumbnail && !item.thumbnail.includes('upc.geekclub.ir')
+      (item) =>
+        needsCdnMigration(item.thumbnail) ||
+        needsCdnMigration(item.videoUrl) ||
+        (Array.isArray(item.slides) &&
+          item.slides.some((s) => needsCdnMigration(s?.url) || needsCdnMigration(s?.thumbnail)))
     );
 
     if (unmigratedItems.length === 0) {
-      setMigrationLogs(['تمام عکس‌های موجود در حال حاضر روی CDN اختصاصی (upc.geekclub.ir) قرار دارند.']);
+      setMigrationLogs(['تمام تصاویر و ویدیوهای موجود در حال حاضر روی CDN اختصاصی (upc.geekclub.ir) قرار دارند.']);
       setMigrationStatus({
         current: 0,
         total: 0,
-        currentTitle: 'تمامی عکس‌ها روی CDN قرار دارند',
+        currentTitle: 'تمامی رسانه‌ها روی CDN قرار دارند',
         completed: true
       });
       return;
@@ -2110,41 +2121,58 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     setMigrationStatus({
       current: 0,
       total: unmigratedItems.length,
-      currentTitle: unmigratedItems[0]?.title || '',
+      currentTitle: unmigratedItems[0]?.title || unmigratedItems[0]?.url || '',
       completed: false
     });
-    setMigrationLogs([`شروع انتقال ${unmigratedItems.length} تصویر به هاست CDN اختصاصی...`]);
+    setMigrationLogs([`شروع بررسی و انتقال رسانه برای ${unmigratedItems.length} محتوا به CDN اختصاصی...`]);
 
     let updatedList = [...contents];
     let transferredCount = 0;
+    let totalFilesOnCdn = 0;
+    let totalVpsFallback = 0;
 
     for (let i = 0; i < unmigratedItems.length; i++) {
       const item = unmigratedItems[i];
+      const itemLabel = item.title || item.url || item.id;
       setMigrationStatus({
         current: i + 1,
         total: unmigratedItems.length,
-        currentTitle: item.title,
+        currentTitle: itemLabel,
         completed: false
       });
 
       try {
-        const cdnUrl = await transferExternalUrlToCDN(item.thumbnail, 'contents', `migrated_${item.id}`);
-        if (cdnUrl && cdnUrl.includes('upc.geekclub.ir')) {
-          transferredCount++;
-          updatedList = updatedList.map((c) => (c.id === item.id ? { ...c, thumbnail: cdnUrl } : c));
-          setMigrationLogs((prev) => [
-            `[${i + 1}/${unmigratedItems.length}] عکس "${item.title}" به CDN منتقل گردید: ${cdnUrl}`,
-            ...prev
-          ]);
+        const res = await fetch('/api/admin/migrate-content-media', {
+          method: 'POST',
+          headers: await getAdminHeaders(),
+          body: JSON.stringify({ id: item.id })
+        });
+        const json = await safeReadJsonResponse(res, 'خطا در انتقال رسانه به CDN');
+        if (res.ok && json?.success && json?.item) {
+          if (json.changed) {
+            transferredCount++;
+            totalFilesOnCdn += Number(json.cdnUploadedCount || 0);
+            totalVpsFallback += Number(json.vpsFallbackCount || 0);
+            updatedList = updatedList.map((c) => (c.id === item.id ? { ...c, ...json.item } : c));
+            setMigrationLogs((prev) => [
+              `[${i + 1}/${unmigratedItems.length}] "${itemLabel}": ${json.cdnUploadedCount || 0} فایل به CDN منتقل شد${json.vpsFallbackCount ? ` (${json.vpsFallbackCount} فایل موقت روی VPS)` : ''}.`,
+              ...prev
+            ]);
+          } else {
+            setMigrationLogs((prev) => [
+              `[${i + 1}/${unmigratedItems.length}] "${itemLabel}": فایلی برای انتقال یافت نشد یا منبع در دسترس نبود.`,
+              ...prev
+            ]);
+          }
         } else {
           setMigrationLogs((prev) => [
-            `[${i + 1}/${unmigratedItems.length}] انتقال عکس "${item.title}" انجام نشد (لینک فعلی حفظ شد)`,
+            `[${i + 1}/${unmigratedItems.length}] خطا در انتقال "${itemLabel}": ${json?.error || `کد ${res.status}`}`,
             ...prev
           ]);
         }
       } catch (err: any) {
         setMigrationLogs((prev) => [
-          `[${i + 1}/${unmigratedItems.length}] خطا در انتقال عکس "${item.title}": ${err.message}`,
+          `[${i + 1}/${unmigratedItems.length}] خطا در انتقال "${itemLabel}": ${err?.message || 'خطای شبکه'}`,
           ...prev
         ]);
       }
@@ -2162,7 +2190,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
       completed: true
     });
     setMigrationLogs((prev) => [
-      `پایان عملیات: تعداد ${transferredCount} تصویر با موفقیت فشرده‌سازی و روی upc.geekclub.ir/s1/ ذخیره شد.`,
+      `پایان عملیات: ${transferredCount} محتوا بروزرسانی شد (${totalFilesOnCdn} فایل روی CDN${totalVpsFallback ? ` و ${totalVpsFallback} فایل ذخیره موقت روی VPS` : ''}).`,
       ...prev
     ]);
   };
@@ -5781,6 +5809,57 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                           })()}
                         </div>
                       ) : null}
+                    </div>
+
+                    {/* Migrate existing un-migrated images & videos to CDN */}
+                    <div className="mt-4 pt-4 border-t gc-admin-divider space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div>
+                          <h5 className="text-xs sm:text-sm font-bold gc-admin-text flex items-center gap-1.5">
+                            <HardDrive className="w-4 h-4 gc-admin-accent-text shrink-0" />
+                            <span>انتقال ویدیوها و تصاویر قدیمی به CDN اختصاصی</span>
+                          </h5>
+                          <p className="text-[11px] gc-admin-muted">
+                            محتواهایی که هنوز لینک تلگرام، اینستاگرام یا مسیر موقت VPS دارند را به هاست دانلود منتقل می‌کند (در صورت خطای موقت CDN، نسخه روی VPS حفظ می‌شود).
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleStartImageMigration}
+                          disabled={isMigratingImages}
+                          className="gc-admin-primary-btn px-3.5 py-2 font-bold text-xs rounded-xl flex items-center gap-1.5 transition cursor-pointer shrink-0 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${isMigratingImages ? 'animate-spin' : ''}`} />
+                          <span>{isMigratingImages ? 'در حال انتقال...' : 'انتقال رسانه‌های قدیمی به CDN'}</span>
+                        </button>
+                      </div>
+
+                      {migrationStatus && migrationStatus.total > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] gc-admin-muted">
+                            <span className="truncate max-w-[70%]">{migrationStatus.currentTitle}</span>
+                            <span className="font-mono tabular-nums">
+                              {migrationStatus.current} / {migrationStatus.total}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full overflow-hidden bg-black/10 dark:bg-white/10">
+                            <div
+                              className="h-full bg-emerald-500 transition-all duration-300"
+                              style={{ width: `${Math.min(100, Math.round((migrationStatus.current / Math.max(1, migrationStatus.total)) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {migrationLogs.length > 0 && (
+                        <div className="border gc-admin-divider rounded-xl p-2.5 max-h-40 overflow-y-auto space-y-1 text-[11px] gc-admin-muted">
+                          {migrationLogs.slice(0, 40).map((logLine, logIdx) => (
+                            <div key={logIdx} className="leading-relaxed">
+                              {logLine}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* PHP script code viewing and copying section */}

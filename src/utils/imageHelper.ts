@@ -391,24 +391,32 @@ export const resolveVideoUrl = (
     return clean;
   }
 
-  // Host CDN files play directly unless explicit download proxy is requested
-  if (/^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(clean) && !options?.download) {
-    return clean;
-  }
-
-  if (clean.startsWith('/uploads/') && !options?.download && options?.platform !== 'telegram') {
-    return clean;
+  const isGeekClubCdn = /^https?:\/\/([^/]+\.)?upc\.geekclub\.ir\//i.test(clean);
+  if (isGeekClubCdn) {
+    if (!options?.download) {
+      return clean;
+    }
+    return `/api/proxy-video?url=${encodeURIComponent(clean)}&download=1`;
   }
 
   const isExternalMediaCdn =
     /telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me|cdninstagram\.com|fbcdn\.net|instagram\.com/i.test(clean);
+  const isStrictCdnPlatform =
+    options?.platform === 'instagram' || options?.platform === 'telegram';
 
-  if (
-    clean.startsWith('http://') ||
-    clean.startsWith('https://') ||
-    clean.startsWith('/uploads/') ||
-    isExternalMediaCdn
-  ) {
+  if (isExternalMediaCdn || (isStrictCdnPlatform && !clean.startsWith('/uploads/'))) {
+    return '';
+  }
+
+  if (clean.startsWith('/uploads/')) {
+    const params = new URLSearchParams();
+    params.set('url', clean);
+    if (options?.contentId) params.set('id', options.contentId);
+    if (options?.download) params.set('download', '1');
+    return `/api/proxy-video?${params.toString()}`;
+  }
+
+  if (clean.startsWith('http://') || clean.startsWith('https://')) {
     const params = new URLSearchParams();
     params.set('url', clean);
     if (options?.postUrl) params.set('postUrl', options.postUrl);

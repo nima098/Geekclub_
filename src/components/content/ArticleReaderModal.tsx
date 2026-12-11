@@ -673,9 +673,13 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                         isCurrent ? 'opacity-100 z-10' : 'opacity-0 pointer-events-none z-0'
                       }`}
                     >
-                      {slide.type === 'video' ? (
+                      {slide.type === 'video' ? (() => {
+                        const igVideoSrc = resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram' });
+                        const igDownloadSrc = resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram', download: true });
+                        const showIgUnavailable = (!igVideoSrc || igVideoError) && isPlayingIgVideo && isCurrent;
+                        return (
                         <div className="relative w-full h-full bg-black flex items-center justify-center px-2.5 pt-2.5 pb-4 sm:px-3.5 sm:pt-3 sm:pb-5">
-                          {igVideoError && isPlayingIgVideo && isCurrent ? (
+                          {showIgUnavailable ? (
                             <div className="relative w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950 rounded-xl overflow-hidden">
                               <img
                                 src={slideImgSrc}
@@ -683,23 +687,31 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                                 className="absolute inset-0 w-full h-full object-cover opacity-25 blur-sm pointer-events-none"
                               />
                               <div className="relative z-10 max-w-sm space-y-3 bg-slate-900/90 border border-slate-700/70 rounded-2xl p-5 shadow-2xl">
-                                <p className="text-sm font-bold text-slate-100">پخش مستقیم این ویدیو در مرورگر پشتیبانی نشد.</p>
+                                <p className="text-sm font-bold text-slate-100">
+                                  {igVideoSrc
+                                    ? 'پخش مستقیم این ویدیو در مرورگر پشتیبانی نشد.'
+                                    : 'نسخه دانلودشده این ویدیو روی CDN یا حافظه سرور موجود نیست.'}
+                                </p>
                                 <div className="flex flex-wrap items-center justify-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={handlePlayIgVideo}
-                                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-                                  >
-                                    <RefreshCw className="w-3.5 h-3.5" />
-                                    <span>تلاش مجدد</span>
-                                  </button>
-                                  <a
-                                    href={resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram', download: true })}
-                                    className="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-                                  >
-                                    <Download className="w-3.5 h-3.5" />
-                                    <span>دانلود ویدیو</span>
-                                  </a>
+                                  {igVideoSrc && (
+                                    <button
+                                      type="button"
+                                      onClick={handlePlayIgVideo}
+                                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
+                                    >
+                                      <RefreshCw className="w-3.5 h-3.5" />
+                                      <span>تلاش مجدد</span>
+                                    </button>
+                                  )}
+                                  {igDownloadSrc && (
+                                    <a
+                                      href={igDownloadSrc}
+                                      className="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                      <span>دانلود ویدیو</span>
+                                    </a>
+                                  )}
                                   <a
                                     href={item.url}
                                     target="_blank"
@@ -714,11 +726,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                             </div>
                           ) : (
                             <>
-                              {isCurrent && (
+                              {isCurrent && igVideoSrc && (
                                 <video
                                   key={`${item.id}-ig-video-${idx}-${slide.url || item.videoUrl || ''}`}
                                   ref={igVideoRef}
-                                  src={resolveVideoUrl(slide.url || item.videoUrl, { postUrl: item.url, contentId: item.id, platform: 'instagram' })}
+                                  src={igVideoSrc}
                                   poster={slideImgSrc}
                                   controls={isPlayingIgVideo}
                                   playsInline
@@ -780,7 +792,8 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                             </>
                           )}
                         </div>
-                      ) : (
+                        );
+                      })() : (
                         <div className="relative w-full h-full flex items-center justify-center bg-slate-950 overflow-hidden">
                           <img
                             src={slideImgSrc}
@@ -991,7 +1004,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   </div>
                 ) : activeTgVideoUrl ? (
                   <div className="relative rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-2xl flex items-center justify-center min-h-[260px]">
-                    {tgVideoError ? (
+                    {tgVideoError || !proxiedTgVideoSrc ? (
                       <div className="relative w-full min-h-[320px] flex flex-col items-center justify-center p-6 text-center bg-slate-950">
                         {item.thumbnail && (
                           <img
@@ -1004,37 +1017,29 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                         )}
                         <div className="relative z-10 max-w-md space-y-3 bg-slate-900/90 border border-slate-700/80 rounded-2xl p-5 shadow-2xl backdrop-blur-md">
                           <p className="text-sm font-bold text-slate-100 leading-relaxed">
-                            پخش مستقیم این ویدیو در مرورگر شما پشتیبانی نشد یا لینک منبع منقضی شده است.
+                            {proxiedTgVideoSrc
+                              ? 'پخش مستقیم این ویدیو در مرورگر شما پشتیبانی نشد.'
+                              : 'نسخه دانلودشده این ویدیو روی CDN یا حافظه سرور موجود نیست.'}
                           </p>
                           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                            <button
-                              type="button"
-                              disabled={isRefreshingTgVideo}
-                              onClick={async () => {
-                                await handleRefreshTelegramVideo();
-                              }}
-                              className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingTgVideo ? 'animate-spin' : ''}`} />
-                              <span>{isRefreshingTgVideo ? 'در حال دریافت مجدد...' : 'تلاش مجدد پخش'}</span>
-                            </button>
-                            {item.embedUrl?.includes('t.me/') && (
-                              <button
-                                type="button"
-                                onClick={() => setShowTelegramWidget(true)}
-                                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer"
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                                <span>پخش با ویجت تلگرام</span>
-                              </button>
-                            )}
                             {downloadTgVideoSrc && (
                               <a
                                 href={downloadTgVideoSrc}
-                                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>دانلود ویدیو</span>
+                              </a>
+                            )}
+                            {item.url && (
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>بازکردن در تلگرام</span>
                               </a>
                             )}
                           </div>
@@ -1049,22 +1054,11 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                           controls
                           playsInline
                           preload="metadata"
-                          onError={async () => {
-                            if (!tgRefreshAttemptedRef.current.has(item.id)) {
-                              tgRefreshAttemptedRef.current.add(item.id);
-                              const refreshed = await handleRefreshTelegramVideo();
-                              if (refreshed) return;
-                            }
+                          onError={() => {
                             setTgVideoError(true);
                           }}
                           className="w-full max-h-[520px] object-contain"
                         />
-                        {isRefreshingTgVideo && (
-                          <div className="absolute inset-0 bg-slate-950/75 flex flex-col items-center justify-center gap-2 z-20 text-slate-200 text-xs font-bold">
-                            <RefreshCw className="w-5 h-5 animate-spin text-sky-400" />
-                            <span>در حال به‌روزرسانی لینک ویدیو تلگرام...</span>
-                          </div>
-                        )}
                       </>
                     )}
                   </div>
@@ -1081,7 +1075,7 @@ export const ArticleReaderModal: React.FC<ArticleReaderModalProps> = ({
                   </div>
                 ) : null}
 
-                {item.embedUrl?.includes('t.me/') && item.embedUrl.includes('embed=1') && (
+                {!activeTgVideoUrl && item.embedUrl?.includes('t.me/') && item.embedUrl.includes('embed=1') && (
                   <div className="flex justify-end">
                     <button
                       type="button"

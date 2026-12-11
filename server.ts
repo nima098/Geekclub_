@@ -124,6 +124,9 @@ app.use('/uploads', express.static(UPLOADS_DIR, {
     res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox");
   }
 }));
+app.use('/uploads', (_req: Request, res: Response) => {
+  res.status(404).json({ success: false, error: 'Upload file not found' });
+});
 
 // Disable caching for HTML and assets to ensure instant updates without CTRL+F5
 app.use((_req: Request, res: Response, next) => {
@@ -1797,39 +1800,108 @@ async function refreshTelegramVideoUrl(postUrl: string): Promise<{ videoUrl: str
   return null;
 }
 
-async function refreshInstagramVideoUrl(postUrl: string): Promise<string | null> {
+const igVideoRefreshInFlight = new Map<string, Promise<string | null>>();
+const igVideoRefreshCache = new Map<string, { url: string | null; ts: number }>();
+
+async function refreshInstagramVideoUrl(postUrl: string, slideIndexHint?: number | null): Promise<string | null> {
   const shortcode = extractInstagramShortcode(postUrl);
   if (!shortcode) return null;
-  const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml'
-  };
-  const candidates = [
-    `https://www.instagram.com/p/${shortcode}/embed/captioned/`,
-    `https://www.instagram.com/p/${shortcode}/embed/`
-  ];
-  for (const embedUrl of candidates) {
-    try {
-      const resp = await axios.get(embedUrl, { timeout: 6500, validateStatus: () => true, headers });
-      const html = typeof resp.data === 'string' ? resp.data : '';
-      if (!html) continue;
-      const vidMatch =
-        html.match(/"playable_url_quality_hd"\s*:\s*"([^"]+)"/i) ||
-        html.match(/"playable_url"\s*:\s*"([^"]+)"/i) ||
-        html.match(/"video_url"\s*:\s*"([^"]+)"/i) ||
-        html.match(/<video[^>]+src=["']([^"']+)["']/i);
-      if (vidMatch && vidMatch[1]) {
-        const clean = decodeInstagramEscapedUrl(vidMatch[1]);
-        if (clean && /^https?:\/\//i.test(clean)) {
-          return clean;
-        }
-      }
-    } catch {}
+
+  const cacheKey = `${shortcode}:${typeof slideIndexHint === 'number' && slideIndexHint >= 0 ? slideIndexHint : 'any'}`;
+  const cached = igVideoRefreshCache.get(cacheKey);
+  if (cached) {
+    const ttl = cached.url ? 5 * 60_000 : 20_000;
+    if (Date.now() - cached.ts < ttl) {
+      return cached.url;
+    }
+    igVideoRefreshCache.delete(cacheKey);
   }
-  return null;
+
+  const existingInFlight = igVideoRefreshInFlight.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const resolvePromise = (async (): Promise<string | null> => {
+    try {
+      // 1. If we know the carousel slide index (e.g. ig_vid_slide_..._0.mp4), try GraphQL sidecar edge first
+      if (typeof slideIndexHint === 'number' && slideIndexHint >= 0) {
+        try {
+          const gqlUrl = `https://www.instagram.com/graphql/query/?query_hash=b3055c01b4b222b8a47dc12b090e4e64&variables=${encodeURIComponent(JSON.stringify({ shortcode }))}`;
+          const gqlRes = await axios.get(gqlUrl, {
+            timeout: 7000,
+            validateStatus: () => true,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              'X-IG-App-ID': '936619743392459',
+              'Referer': `https://www.instagram.com/p/${shortcode}/`,
+              'Accept': 'application/json,text/plain,*/*'
+            }
+          });
+          const media = gqlRes.data?.data?.shortcode_media;
+          if (media) {
+            const edges = Array.isArray(media.edge_sidecar_to_children?.edges)
+              ? media.edge_sidecar_to_children.edges
+              : null;
+            if (edges && edges[slideIndexHint]?.node) {
+              const rankedEdge = collectAndRankInstagramVideoCandidates(edges[slideIndexHint].node);
+              if (rankedEdge.videoCandidates[0]) {
+                igVideoRefreshCache.set(cacheKey, { url: rankedEdge.videoCandidates[0], ts: Date.now() });
+                return rankedEdge.videoCandidates[0];
+              }
+            }
+            const rankedMedia = collectAndRankInstagramVideoCandidates(media);
+            if (rankedMedia.videoCandidates[0]) {
+              igVideoRefreshCache.set(cacheKey, { url: rankedMedia.videoCandidates[0], ts: Date.now() });
+              return rankedMedia.videoCandidates[0];
+            }
+          }
+        } catch {}
+      }
+
+      // 2. Multi-endpoint embed / GraphQL / page HTML recovery
+      try {
+        const recovery = await fetchInstagramAudioRecoveryData(postUrl);
+        if (recovery.videoCandidates.length > 0) {
+          const picked = recovery.videoCandidates[0];
+          igVideoRefreshCache.set(cacheKey, { url: picked, ts: Date.now() });
+          return picked;
+        }
+      } catch {}
+
+      // 3. Full Instagram extractor pipeline fallback (Apify / SocialCrawl / Public Bridges)
+      try {
+        const meta = await extractMetadataForUrl(postUrl);
+        if (meta && meta.success && !meta.data?.instantFallback) {
+          const slides = Array.isArray(meta.slides) ? meta.slides : [];
+          if (typeof slideIndexHint === 'number' && slideIndexHint >= 0) {
+            const exactSlide = slides[slideIndexHint];
+            if (exactSlide && exactSlide.type === 'video' && exactSlide.url) {
+              igVideoRefreshCache.set(cacheKey, { url: exactSlide.url, ts: Date.now() });
+              return exactSlide.url;
+            }
+          }
+          const firstVideoSlide = slides.find((s: any) => s && s.type === 'video' && s.url);
+          const fallbackUrl = firstVideoSlide?.url || meta.videoUrl || '';
+          if (fallbackUrl) {
+            igVideoRefreshCache.set(cacheKey, { url: fallbackUrl, ts: Date.now() });
+            return fallbackUrl;
+          }
+        }
+      } catch {}
+
+      igVideoRefreshCache.set(cacheKey, { url: null, ts: Date.now() });
+      return null;
+    } finally {
+      igVideoRefreshInFlight.delete(cacheKey);
+    }
+  })();
+
+  igVideoRefreshInFlight.set(cacheKey, resolvePromise);
+  return resolvePromise;
 }
 
-// 0.05. GET /api/proxy-video - SSRF-safe Range-supporting video proxy with automatic Telegram/Instagram/CDN recovery
+// 0.05. GET /api/proxy-video - SSRF-safe Range-supporting proxy (strictly CDN or local VPS /uploads/ for Telegram & Instagram)
 app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: Request, res: Response) => {
   const rawVideoUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
   const queryPostUrl = typeof req.query.postUrl === 'string' ? req.query.postUrl.trim() : '';
@@ -1841,7 +1913,7 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
   }
 
   let resolvedPostUrl = queryPostUrl;
-  if (!resolvedPostUrl && contentId) {
+  if (contentId && !resolvedPostUrl) {
     try {
       const db = loadDatabase();
       const matched = (db.contents || []).find((c: any) => matchesContentId(c, contentId));
@@ -1849,11 +1921,10 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
     } catch {}
   }
 
-  // Local /uploads/ fast path (with CDN /uploads/ mirror fallback if missing locally)
-  let missingLocalUploadUrl = false;
-  if (rawVideoUrl.includes('/uploads/')) {
+  const tryServeLocalUpload = (candidateUrl: string): boolean => {
+    if (!candidateUrl.includes('/uploads/')) return false;
     try {
-      let relPath = rawVideoUrl.substring(rawVideoUrl.indexOf('/uploads/') + '/uploads/'.length).split('?')[0].split('#')[0];
+      let relPath = candidateUrl.substring(candidateUrl.indexOf('/uploads/') + '/uploads/'.length).split('?')[0].split('#')[0];
       try {
         relPath = decodeURIComponent(relPath);
       } catch {}
@@ -1861,7 +1932,7 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
       const diskPath = path.resolve(baseUploadsDir, relPath);
       if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
         if (contentId) {
-          scheduleVideoCdnMigration(contentId, rawVideoUrl);
+          scheduleVideoCdnMigration(contentId, candidateUrl);
         }
         if (forceDownload) {
           res.setHeader('Content-Disposition', 'attachment; filename="geekclub-video.mp4"');
@@ -1872,37 +1943,60 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
         res.removeHeader('Expires');
         res.removeHeader('Surrogate-Control');
         res.setHeader('Cache-Control', 'public, max-age=3600');
-        return res.sendFile(diskPath);
+        res.sendFile(diskPath);
+        return true;
       }
-      missingLocalUploadUrl = true;
     } catch {}
+    return false;
+  };
+
+  // Local VPS /uploads/ fast path (temporary fallback storage when CDN upload wasn't possible)
+  if (tryServeLocalUpload(rawVideoUrl)) {
+    return;
   }
 
-  let targetUrl = rawVideoUrl;
-  if (missingLocalUploadUrl && targetUrl.startsWith('/uploads/')) {
-    const cleanRel = targetUrl.substring('/uploads/'.length).split('?')[0].split('#')[0].replace(/^\/+/, '');
-    const encodedRel = cleanRel.split('/').map((seg) => encodeURIComponent(seg)).join('/');
-    targetUrl = `https://upc.geekclub.ir/uploads/${encodedRel}`;
+  if (!rawVideoUrl || rawVideoUrl.startsWith('/') || rawVideoUrl.includes('upc.geekclub.ir/uploads/')) {
+    return res.status(404).json({
+      success: false,
+      error: 'ویدیو روی CDN یا حافظه موقت سرور موجود نیست'
+    });
   }
 
-  const isTelegramPost = /(?:t\.me|telegram\.me)\//i.test(resolvedPostUrl);
-  const isInstagramPost = /instagram\.com\//i.test(resolvedPostUrl);
+  const validation = isSafeUrl(rawVideoUrl);
+  if (!validation.safe || !validation.parsedUrl) {
+    return res.status(400).json({ success: false, error: validation.reason || 'Invalid or unsafe video URL' });
+  }
+
+  const effectiveVideoUrl = validation.parsedUrl.toString();
+  let configuredCdnHost = 'upc.geekclub.ir';
+  try {
+    configuredCdnHost = new URL(getCdnEndpoint()).hostname.toLowerCase();
+  } catch {}
+
+  const parsedHost = validation.parsedUrl.hostname.toLowerCase();
+  const isCdnHostedVideo =
+    (parsedHost === 'upc.geekclub.ir' || parsedHost.endsWith('.upc.geekclub.ir') || parsedHost === configuredCdnHost) &&
+    !validation.parsedUrl.pathname.startsWith('/uploads/');
+  const isTelegramOrIgOrigin =
+    /(?:t\.me|telegram\.me)\//i.test(resolvedPostUrl) ||
+    /instagram\.com\//i.test(resolvedPostUrl) ||
+    /(telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me|cdninstagram\.com|fbcdn\.net|instagram\.com)/i.test(parsedHost);
+
+  if (isTelegramOrIgOrigin && !isCdnHostedVideo) {
+    return res.status(404).json({
+      success: false,
+      error: 'پخش ویدیوهای تلگرام و اینستاگرام فقط از نسخه CDN یا حافظه سرور مجاز است'
+    });
+  }
 
   const openVideoStream = async (videoTarget: string) => {
     const rangeHeaderRaw = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
     const safeRangeHeader = /^bytes=\d*-\d*(,\s*\d*-\d*)*$/i.test(rangeHeaderRaw) ? rangeHeaderRaw : '';
     const parsedTarget = new URL(videoTarget);
-    const isTgCdn = /(telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me)/i.test(parsedTarget.hostname);
-    const isIgCdn = /(instagram|fbcdn|cdninstagram)/i.test(parsedTarget.hostname);
-    const referer = isTgCdn
-      ? 'https://t.me/'
-      : isIgCdn
-      ? 'https://www.instagram.com/'
-      : `${parsedTarget.protocol}//${parsedTarget.hostname}/`;
 
     const reqHeaders: Record<string, string> = {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      'Referer': referer,
+      'Referer': `${parsedTarget.protocol}//${parsedTarget.hostname}/`,
       'Accept': 'video/mp4,video/webm,video/*;q=0.9,*/*;q=0.5'
     };
     if (safeRangeHeader) {
@@ -1911,7 +2005,7 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
 
     const upstream = await safeAxiosStream(videoTarget, reqHeaders);
     const rawType = String(upstream.headers?.['content-type'] || '').toLowerCase();
-    const isMediaCdn = isTgCdn || isIgCdn || /upc\.geekclub\.ir/i.test(parsedTarget.hostname);
+    const isMediaCdn = /upc\.geekclub\.ir/i.test(parsedTarget.hostname) || parsedTarget.hostname.toLowerCase() === configuredCdnHost;
     const looksLikeVideoPath = /\.(mp4|m4v|webm|mov|ogv)(?:$|\?)/i.test(parsedTarget.pathname + parsedTarget.search);
     const isValidVideoMime =
       rawType.startsWith('video/') ||
@@ -1922,110 +2016,14 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
   };
 
   try {
-    if ((!targetUrl || targetUrl.startsWith('/uploads/')) && isTelegramPost) {
-      const refreshed = await refreshTelegramVideoUrl(resolvedPostUrl);
-      if (refreshed?.videoUrl) {
-        targetUrl = refreshed.videoUrl;
-      }
-    } else if ((!targetUrl || targetUrl.startsWith('/uploads/')) && isInstagramPost) {
-      const refreshedIg = await refreshInstagramVideoUrl(resolvedPostUrl);
-      if (refreshedIg) {
-        targetUrl = refreshedIg;
-      }
-    }
-
-    if (!targetUrl || targetUrl.startsWith('/')) {
-      return res.status(404).json({ success: false, error: 'Video file not found' });
-    }
-
-    const validation = isSafeUrl(targetUrl);
-    if (!validation.safe || !validation.parsedUrl) {
-      return res.status(400).json({ success: false, error: validation.reason || 'Invalid or unsafe video URL' });
-    }
-
-    let attempt: { upstream: any; rawType: string; isValidVideoMime: boolean; status: number } | null = null;
-    let effectiveVideoUrl = validation.parsedUrl.toString();
-
-    try {
-      attempt = await openVideoStream(effectiveVideoUrl);
-    } catch (firstErr: any) {
-      if (!isTelegramPost && !isInstagramPost) throw firstErr;
-    }
-
-    // If Telegram CDN token expired (or CDN /uploads/ mirror returned 404/non-video), re-extract fresh URL from postUrl
-    if ((!attempt || attempt.status >= 400 || !attempt.isValidVideoMime) && isTelegramPost) {
-      try { attempt?.upstream?.data?.destroy?.(); } catch {}
-      const postValidation = isSafeUrl(resolvedPostUrl);
-      if (postValidation.safe) {
-        const refreshed = await refreshTelegramVideoUrl(resolvedPostUrl);
-        if (refreshed?.videoUrl) {
-          const freshValidation = isSafeUrl(refreshed.videoUrl);
-          if (freshValidation.safe && freshValidation.parsedUrl) {
-            effectiveVideoUrl = freshValidation.parsedUrl.toString();
-            attempt = await openVideoStream(effectiveVideoUrl);
-            if (attempt.status < 400 && attempt.isValidVideoMime) {
-              try {
-                const db = loadDatabase();
-                const dbItem = db.contents.find(
-                  (c: any) =>
-                    (contentId && matchesContentId(c, contentId)) ||
-                    (c.url && c.url.trim().toLowerCase() === resolvedPostUrl.trim().toLowerCase())
-                );
-                if (dbItem && dbItem.videoUrl !== refreshed.videoUrl) {
-                  dbItem.videoUrl = refreshed.videoUrl;
-                  if (Array.isArray(dbItem.slides)) {
-                    dbItem.slides = dbItem.slides.map((s: any) =>
-                      s && s.type === 'video' ? { ...s, url: refreshed.videoUrl } : s
-                    );
-                  }
-                  saveDatabase(db);
-                }
-              } catch {}
-            }
-          }
-        }
-      }
-    }
-
-    // If Instagram video link failed/expired (or CDN /uploads/ mirror returned 404), re-extract fresh URL from postUrl
-    if ((!attempt || attempt.status >= 400 || !attempt.isValidVideoMime) && isInstagramPost) {
-      try { attempt?.upstream?.data?.destroy?.(); } catch {}
-      const refreshedIg = await refreshInstagramVideoUrl(resolvedPostUrl);
-      if (refreshedIg) {
-        const freshValidation = isSafeUrl(refreshedIg);
-        if (freshValidation.safe && freshValidation.parsedUrl) {
-          effectiveVideoUrl = freshValidation.parsedUrl.toString();
-          attempt = await openVideoStream(effectiveVideoUrl);
-          if (attempt.status < 400 && attempt.isValidVideoMime) {
-            try {
-              const db = loadDatabase();
-              const dbItem = db.contents.find(
-                (c: any) =>
-                  (contentId && matchesContentId(c, contentId)) ||
-                  (c.url && c.url.trim().toLowerCase() === resolvedPostUrl.trim().toLowerCase())
-              );
-              if (dbItem && dbItem.videoUrl !== refreshedIg) {
-                if (!rawVideoUrl || rawVideoUrl.startsWith('/uploads/') || dbItem.videoUrl === rawVideoUrl) {
-                  dbItem.videoUrl = refreshedIg;
-                }
-                if (Array.isArray(dbItem.slides)) {
-                  dbItem.slides = dbItem.slides.map((s: any) =>
-                    s && s.type === 'video' && (!rawVideoUrl || s.url === rawVideoUrl) ? { ...s, url: refreshedIg } : s
-                  );
-                }
-                saveDatabase(db);
-              }
-            } catch {}
-          }
-        }
-      }
-    }
+    const attempt = await openVideoStream(effectiveVideoUrl);
 
     if (!attempt || attempt.status >= 400 || !attempt.isValidVideoMime) {
       try { attempt?.upstream?.data?.destroy?.(); } catch {}
-      return res.status(attempt && attempt.status >= 400 ? attempt.status : 415).json({
+      const errStatus = attempt && attempt.status >= 400 ? attempt.status : 415;
+      return res.status(errStatus).json({
         success: false,
-        error: 'Video stream unavailable or expired'
+        error: 'Video stream unavailable on CDN'
       });
     }
 
@@ -2054,10 +2052,6 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
     res.removeHeader('Surrogate-Control');
     res.setHeader('Cache-Control', 'public, max-age=3600');
 
-    if (contentId && attempt.rawType && attempt.status < 400) {
-      scheduleVideoCdnMigration(contentId, effectiveVideoUrl);
-    }
-
     if (req.method === 'HEAD') {
       try { upstream.data?.destroy?.(); } catch {}
       return res.end();
@@ -2076,7 +2070,7 @@ app.get('/api/proxy-video', rateLimit('proxy-video', 300, 60_000), async (req: R
     });
     return stream.pipe(res);
   } catch (err: any) {
-    console.warn('[Video Proxy Error]:', err?.code || '', err?.message || err, '| target:', String(targetUrl || '').slice(0, 120));
+    console.warn('[Video Proxy Error]:', err?.code || '', err?.message || err, '| target:', String(effectiveVideoUrl || '').slice(0, 120));
     if (!res.headersSent) {
       return res.status(502).json({ success: false, error: 'Failed to stream video' });
     }
@@ -2717,6 +2711,8 @@ async function downloadAndCacheVideo(
 
   try {
     const cleanUrl = videoUrl.trim().startsWith('http') ? videoUrl.trim() : `https://${videoUrl.trim()}`;
+    const isTgVideoSource = /(telesco\.pe|cdn-telegram\.org|telegram\.org|t\.me)/i.test(cleanUrl);
+    const isIgVideoSource = /(instagram|fbcdn|cdninstagram)/i.test(cleanUrl);
     console.log(`[Video Pipeline] Starting video download from: ${cleanUrl.substring(0, 80)}...`);
     const response = await safeAxiosGet(cleanUrl, {
       responseType: 'arraybuffer',
@@ -2724,6 +2720,7 @@ async function downloadAndCacheVideo(
       maxContentLength: 80 * 1024 * 1024, // Up to 80MB
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        ...(isTgVideoSource ? { 'Referer': 'https://t.me/' } : isIgVideoSource ? { 'Referer': 'https://www.instagram.com/' } : {}),
         'Accept': 'video/mp4,video/*,*/*'
       }
     });
@@ -7130,11 +7127,13 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       const imgUrl = await downloadAndCacheImage(rawImages[i], `tg_${channel}_${msgId || 'ch'}_img_${i}`, 'telegram', channel.toLowerCase());
       cachedSlides.push({ type: 'image', url: imgUrl, thumbnail: imgUrl });
     }
+    let finalVideo = '';
     if (rawVideo) {
-      cachedSlides.unshift({ type: 'video', url: rawVideo, thumbnail: finalThumb || rawThumb });
+      finalVideo = await downloadAndCacheVideo(rawVideo, `vid_tg_${channel}_${msgId || 'ch'}`, 'telegram', channel.toLowerCase());
+      cachedSlides.unshift({ type: 'video', url: finalVideo, thumbnail: finalThumb || rawThumb });
     }
 
-    if (tgFetchError || (!textContent && !finalThumb && !rawVideo && cachedSlides.length === 0)) {
+    if (tgFetchError || (!textContent && !finalThumb && !finalVideo && cachedSlides.length === 0)) {
       recordFailedDownload({
         url: cleanUrl,
         platform: 'telegram',
@@ -7162,12 +7161,12 @@ async function fetchInstagramViaPublicBridges(instagramUrl: string): Promise<Ext
       author: channelTitle,
       thumbnail: finalThumb || '',
       image: finalThumb || '',
-      videoUrl: rawVideo || undefined,
-      mediaType: cachedSlides.length > 1 ? 'carousel' : (rawVideo ? 'video' : 'image'),
+      videoUrl: finalVideo || undefined,
+      mediaType: cachedSlides.length > 1 ? 'carousel' : (finalVideo ? 'video' : 'image'),
       images: cachedSlides.filter((s) => s.type === 'image').map((s) => s.url),
       slides: cachedSlides.length > 0 ? cachedSlides : undefined,
       embedUrl: msgId ? `https://t.me/${channel}/${msgId}?embed=1` : `https://t.me/s/${channel}`,
-      readingOrWatchTime: rawVideo ? 'ویدیو تلگرام' : 'پست تلگرام',
+      readingOrWatchTime: finalVideo ? 'ویدیو تلگرام' : 'پست تلگرام',
       tags: ['تلگرام', channel],
       data: {
         channel,
@@ -9270,6 +9269,206 @@ app.post('/api/site-settings', requireAdminAuth, (req: Request, res: Response) =
   writeSettingsToVault(db.settings, vaultUpdateIso);
   recentExtractCache.clear();
   res.json({ success: true, data: db.settings });
+});
+
+// 8.0.4 POST /api/admin/migrate-content-media - Migrate un-migrated images and videos of a content item to CDN (with VPS /uploads/ fallback)
+app.post('/api/admin/migrate-content-media', requireAdminAuth, async (req: Request, res: Response) => {
+  const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+  if (!id) {
+    return res.status(400).json({ success: false, error: 'شناسه محتوا الزامی است' });
+  }
+
+  let configuredCdnHost = 'upc.geekclub.ir';
+  try {
+    configuredCdnHost = new URL(getCdnEndpoint()).hostname.toLowerCase();
+  } catch {}
+
+  const isOnCdn = (raw?: string): boolean => {
+    const clean = String(raw || '').trim();
+    if (!clean) return true;
+    if (clean.startsWith('data:') || clean.startsWith('blob:')) return true;
+    try {
+      const u = new URL(clean);
+      const h = u.hostname.toLowerCase();
+      return (h === 'upc.geekclub.ir' || h.endsWith('.upc.geekclub.ir') || h === configuredCdnHost) && !u.pathname.startsWith('/uploads/');
+    } catch {
+      return false;
+    }
+  };
+
+  const db = loadDatabase();
+  const itemIdx = (db.contents || []).findIndex((c: any) => matchesContentId(c, id));
+  if (itemIdx < 0) {
+    return res.status(404).json({ success: false, error: 'محتوا یافت نشد' });
+  }
+
+  const item = { ...db.contents[itemIdx] };
+  const safePlatform = String(item.platform || 'general').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'general';
+  const safeSource = String(item.sourceHandle || item.sourceName || 'general')
+    .replace(/^@/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '') || 'general';
+  const safeId = String(item.id || id).replace(/[^a-zA-Z0-9_-]/g, '');
+
+  let changed = false;
+  let cdnUploadedCount = 0;
+  let vpsFallbackCount = 0;
+
+  const migrateImageField = async (rawImg: string, suffix: string): Promise<string> => {
+    if (!rawImg || isOnCdn(rawImg)) return rawImg;
+    try {
+      const resUrl = await downloadAndCacheImage(rawImg, `mig_${safeId}_${suffix}`, safePlatform, safeSource);
+      if (resUrl && resUrl !== rawImg) {
+        if (isOnCdn(resUrl)) cdnUploadedCount++;
+        else if (resUrl.startsWith('/uploads/')) vpsFallbackCount++;
+        return resUrl;
+      }
+    } catch {}
+    return rawImg;
+  };
+
+  const migrateVideoField = async (rawVid: string, suffix: string, slideIndexHint?: number | null): Promise<string> => {
+    if (!rawVid || isOnCdn(rawVid)) return rawVid;
+
+    let candidateUrl = rawVid;
+    const isLocalPath = candidateUrl.startsWith('/uploads/') || candidateUrl.includes('upc.geekclub.ir/uploads/');
+    if (isLocalPath) {
+      const cleanLocal = candidateUrl.includes('/uploads/')
+        ? candidateUrl.substring(candidateUrl.indexOf('/uploads/'))
+        : candidateUrl;
+      let relPath = cleanLocal.substring('/uploads/'.length).split('?')[0].split('#')[0];
+      try { relPath = decodeURIComponent(relPath); } catch {}
+      const baseUploadsDir = path.resolve(UPLOADS_DIR);
+      const diskPath = path.resolve(baseUploadsDir, relPath);
+      if (diskPath.startsWith(baseUploadsDir + path.sep) && fs.existsSync(diskPath)) {
+        const migratedLocal = await downloadAndCacheVideo(cleanLocal, `mig_${safeId}_${suffix}`, safePlatform, safeSource);
+        if (migratedLocal && migratedLocal !== cleanLocal) {
+          if (isOnCdn(migratedLocal)) cdnUploadedCount++;
+          return migratedLocal;
+        }
+        return rawVid;
+      }
+      candidateUrl = '';
+    }
+
+    // If local /uploads/ file was missing from disk or external link expired, re-resolve from post URL (admin-only migration)
+    if (!candidateUrl && item.url) {
+      if (item.platform === 'telegram' || /(?:t\.me|telegram\.me)\//i.test(String(item.url))) {
+        const refreshed = await refreshTelegramVideoUrl(String(item.url));
+        if (refreshed?.videoUrl) candidateUrl = refreshed.videoUrl;
+      } else if (item.platform === 'instagram' || /instagram\.com\//i.test(String(item.url))) {
+        const refreshedIg = await refreshInstagramVideoUrl(String(item.url), slideIndexHint);
+        if (refreshedIg) candidateUrl = refreshedIg;
+      }
+    }
+
+    if (!candidateUrl) return rawVid;
+
+    const uploadOnce = async (sourceVidUrl: string): Promise<string> => {
+      if (item.platform === 'instagram') {
+        const resGuard = await downloadAndCacheInstagramVideoWithAudioGuard({
+          postUrl: String(item.url || ''),
+          primaryVideoUrl: sourceVidUrl,
+          filenamePrefix: `mig_${safeId}_${suffix}_${Date.now()}`,
+          sourceName: safeSource
+        });
+        return resGuard.url || sourceVidUrl;
+      }
+      return await downloadAndCacheVideo(sourceVidUrl, `mig_${safeId}_${suffix}_${Date.now()}`, safePlatform, safeSource);
+    };
+
+    let uploaded = await uploadOnce(candidateUrl);
+    if (!isOnCdn(uploaded) && !uploaded.startsWith('/uploads/') && item.url) {
+      // Retry with freshly resolved origin URL if old external URL expired
+      let freshUrl = '';
+      if (item.platform === 'telegram') {
+        freshUrl = (await refreshTelegramVideoUrl(String(item.url)))?.videoUrl || '';
+      } else if (item.platform === 'instagram') {
+        freshUrl = (await refreshInstagramVideoUrl(String(item.url), slideIndexHint)) || '';
+      }
+      if (freshUrl && freshUrl !== candidateUrl) {
+        uploaded = await uploadOnce(freshUrl);
+      }
+    }
+
+    if (uploaded && (isOnCdn(uploaded) || uploaded.startsWith('/uploads/'))) {
+      if (isOnCdn(uploaded)) cdnUploadedCount++;
+      else if (uploaded.startsWith('/uploads/')) vpsFallbackCount++;
+      return uploaded;
+    }
+
+    return rawVid;
+  };
+
+  if (item.thumbnail && !isOnCdn(item.thumbnail)) {
+    const newThumb = await migrateImageField(item.thumbnail, 'thumb');
+    if (newThumb !== item.thumbnail) {
+      item.thumbnail = newThumb;
+      changed = true;
+    }
+  }
+
+  if (item.videoUrl && !isOnCdn(item.videoUrl)) {
+    const newVid = await migrateVideoField(item.videoUrl, 'vid', 0);
+    if (newVid !== item.videoUrl) {
+      item.videoUrl = newVid;
+      changed = true;
+    }
+  }
+
+  if (Array.isArray(item.slides) && item.slides.length > 0) {
+    const nextSlides = [];
+    for (let sIdx = 0; sIdx < item.slides.length; sIdx++) {
+      const s = item.slides[sIdx];
+      if (!s || !s.url) {
+        nextSlides.push(s);
+        continue;
+      }
+      const nextSlide = { ...s };
+      if (s.type === 'video') {
+        if (!isOnCdn(s.url)) {
+          const newSUrl = await migrateVideoField(s.url, `sv_${sIdx}`, sIdx);
+          if (newSUrl !== s.url) {
+            nextSlide.url = newSUrl;
+            changed = true;
+          }
+        }
+        if (s.thumbnail && !isOnCdn(s.thumbnail)) {
+          const newSThumb = await migrateImageField(s.thumbnail, `st_${sIdx}`);
+          if (newSThumb !== s.thumbnail) {
+            nextSlide.thumbnail = newSThumb;
+            changed = true;
+          }
+        }
+      } else if (!isOnCdn(s.url)) {
+        const newImgUrl = await migrateImageField(s.url, `si_${sIdx}`);
+        if (newImgUrl !== s.url) {
+          nextSlide.url = newImgUrl;
+          nextSlide.thumbnail = newImgUrl;
+          changed = true;
+        }
+      }
+      nextSlides.push(nextSlide);
+    }
+    item.slides = nextSlides;
+  }
+
+  if (changed) {
+    const latestDb = loadDatabase();
+    const latestIdx = (latestDb.contents || []).findIndex((c: any) => matchesContentId(c, id));
+    if (latestIdx >= 0) {
+      latestDb.contents[latestIdx] = { ...latestDb.contents[latestIdx], ...item };
+      saveDatabase(latestDb);
+    }
+  }
+
+  return res.json({
+    success: true,
+    changed,
+    cdnUploadedCount,
+    vpsFallbackCount,
+    item
+  });
 });
 
 // 8.0.5 GET /api/admin/cdn-queue-status - Live local + remote upload.php 6-slot queue telemetry
