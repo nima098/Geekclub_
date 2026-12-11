@@ -157,6 +157,28 @@ export async function ensureTablesExist(): Promise<void> {
       created_at TIMESTAMPTZ DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS geekclub_auto_feeds (
+      id VARCHAR(255) PRIMARY KEY,
+      enabled BOOLEAN DEFAULT TRUE,
+      approval_status VARCHAR(32) DEFAULT 'pending',
+      raw_data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS geekclub_deleted_source_history (
+      id TEXT PRIMARY KEY,
+      raw_data JSONB NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS geekclub_failed_downloads (
+      id TEXT PRIMARY KEY,
+      url TEXT,
+      platform VARCHAR(64),
+      raw_data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+
     -- Create indexes for ultra-fast searches and lookups
     CREATE INDEX IF NOT EXISTS idx_gc_contents_category ON geekclub_contents (category);
     CREATE INDEX IF NOT EXISTS idx_gc_contents_platform ON geekclub_contents (platform);
@@ -192,7 +214,9 @@ export async function getPostgresDiagnostic() {
       SELECT 
         (SELECT COUNT(*) FROM geekclub_contents) as contents_count,
         (SELECT COUNT(*) FROM geekclub_comments) as comments_count,
-        (SELECT COUNT(*) FROM geekclub_profiles) as profiles_count
+        (SELECT COUNT(*) FROM geekclub_profiles) as profiles_count,
+        (SELECT COUNT(*) FROM geekclub_auto_feeds) as auto_feeds_count,
+        (SELECT COUNT(*) FROM geekclub_failed_downloads) as failed_downloads_count
     `);
     const pingLatency = Date.now() - startTime;
 
@@ -207,7 +231,9 @@ export async function getPostgresDiagnostic() {
       tableCounts: {
         contents: parseInt(countRes.rows[0]?.contents_count || '0', 10),
         comments: parseInt(countRes.rows[0]?.comments_count || '0', 10),
-        profiles: parseInt(countRes.rows[0]?.profiles_count || '0', 10)
+        profiles: parseInt(countRes.rows[0]?.profiles_count || '0', 10),
+        autoFeeds: parseInt(countRes.rows[0]?.auto_feeds_count || '0', 10),
+        failedDownloads: parseInt(countRes.rows[0]?.failed_downloads_count || '0', 10)
       }
     };
   } catch (err: any) {
@@ -227,8 +253,12 @@ export async function loadDatabaseFromPostgres(): Promise<{
   contents: any[];
   comments: Record<string, any[]>;
   deletedIds: string[];
+  softDeletedIds: string[];
+  deletedSourceHistory: any[];
   settings: Record<string, any>;
   profiles: Record<string, any>;
+  failedDownloads: any[];
+  autoFeedSources: any[];
 } | null> {
   if (!pool || !isConnected) return null;
 
@@ -251,9 +281,23 @@ export async function loadDatabaseFromPostgres(): Promise<{
 
     const settingsRes = await pool.query('SELECT key, value FROM geekclub_settings');
     const settings: Record<string, any> = {};
+    let softDeletedIds: string[] = [];
     for (const r of settingsRes.rows) {
-      settings[r.key] = r.value;
+      if (r.key === '__soft_deleted_ids__') {
+        if (Array.isArray(r.value)) softDeletedIds = r.value;
+      } else {
+        settings[r.key] = r.value;
+      }
     }
+
+    const autoFeedsRes = await pool.query('SELECT raw_data FROM geekclub_auto_feeds ORDER BY updated_at DESC');
+    const autoFeedSources = autoFeedsRes.rows.map((r: any) => r.raw_data);
+
+    const historyRes = await pool.query('SELECT raw_data FROM geekclub_deleted_source_history ORDER BY created_at DESC');
+    const deletedSourceHistory = historyRes.rows.map((r: any) => r.raw_data);
+
+    const failedRes = await pool.query('SELECT raw_data FROM geekclub_failed_downloads ORDER BY updated_at DESC');
+    const failedDownloads = failedRes.rows.map((r: any) => r.raw_data);
 
     const deletedRes = await pool.query('SELECT id FROM geekclub_deleted_records');
     const deletedIds = deletedRes.rows.map((r: any) => r.id);
@@ -279,8 +323,12 @@ export async function loadDatabaseFromPostgres(): Promise<{
       contents: filteredContents,
       comments,
       deletedIds,
+      softDeletedIds,
+      deletedSourceHistory,
       settings,
-      profiles
+      profiles,
+      failedDownloads,
+      autoFeedSources
     };
   } catch (err: any) {
     console.error('[PostgreSQL Read Error]:', err.message);
@@ -295,8 +343,12 @@ export async function saveDatabaseToPostgres(dbData: {
   contents: any[];
   comments: Record<string, any[]>;
   deletedIds?: string[];
+  softDeletedIds?: string[];
+  deletedSourceHistory?: any[];
   settings?: Record<string, any>;
   profiles?: Record<string, any>;
+  failedDownloads?: any[];
+  autoFeedSources?: any[];
 }): Promise<boolean> {
   if (!pool || !isConnected) return false;
 
@@ -387,6 +439,18 @@ export async function saveDatabaseToPostgres(dbData: {
       }
     }
 
+    // 3.1 Sync Soft-Deleted IDs
+    if (Array.isArray(dbData.softDeletedIds)) {
+      await client.query(
+        `INSERT INTO geekclub_settings (key, value, updated_at)
+         VALUES ('__soft_deleted_ids__', $1, NOW())
+         ON CONFLICT (key) DO UPDATE SET
+           value = EXCLUDED.value,
+           updated_at = NOW()`,
+        [JSON.stringify(dbData.softDeletedIds)]
+      );
+    }
+
     // 4. Sync Comments
     if (dbData.comments) {
       for (const [contentId, commentList] of Object.entries(dbData.comments)) {
@@ -428,6 +492,94 @@ export async function saveDatabaseToPostgres(dbData: {
            ON CONFLICT (id) DO NOTHING`,
           [delId]
         );
+      }
+    }
+
+    // 6. Sync Auto-Feed Sources
+    if (Array.isArray(dbData.autoFeedSources)) {
+      const feedIds: string[] = [];
+      for (const src of dbData.autoFeedSources) {
+        if (!src || !src.id) continue;
+        const srcId = String(src.id);
+        feedIds.push(srcId);
+        await client.query(
+          `INSERT INTO geekclub_auto_feeds (id, enabled, approval_status, raw_data, updated_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             enabled = EXCLUDED.enabled,
+             approval_status = EXCLUDED.approval_status,
+             raw_data = EXCLUDED.raw_data,
+             updated_at = NOW()`,
+          [
+            srcId,
+            Boolean(src.enabled),
+            src.approvalStatus === 'approved' ? 'approved' : 'pending',
+            JSON.stringify(src)
+          ]
+        );
+      }
+      if (feedIds.length > 0) {
+        await client.query(`DELETE FROM geekclub_auto_feeds WHERE NOT (id = ANY($1::varchar[]))`, [feedIds]);
+      } else {
+        await client.query(`DELETE FROM geekclub_auto_feeds`);
+      }
+    }
+
+    // 7. Sync Deleted Source History
+    if (Array.isArray(dbData.deletedSourceHistory)) {
+      const historyIds: string[] = [];
+      for (const entry of dbData.deletedSourceHistory) {
+        if (!entry || typeof entry !== 'object') continue;
+        const entryId = String(entry.id || entry.normalizedUrl || entry.url || entry.shortcode || '');
+        if (!entryId) continue;
+        historyIds.push(entryId);
+        await client.query(
+          `INSERT INTO geekclub_deleted_source_history (id, raw_data, created_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (id) DO UPDATE SET
+             raw_data = EXCLUDED.raw_data`,
+          [
+            entryId,
+            JSON.stringify(entry),
+            entry.deletedAt ? new Date(entry.deletedAt) : new Date()
+          ]
+        );
+      }
+      if (historyIds.length > 0) {
+        await client.query(`DELETE FROM geekclub_deleted_source_history WHERE NOT (id = ANY($1::text[]))`, [historyIds]);
+      } else {
+        await client.query(`DELETE FROM geekclub_deleted_source_history`);
+      }
+    }
+
+    // 8. Sync Failed Downloads
+    if (Array.isArray(dbData.failedDownloads)) {
+      const failedIds: string[] = [];
+      for (const entry of dbData.failedDownloads) {
+        if (!entry || typeof entry !== 'object') continue;
+        const entryId = String(entry.id || entry.url || '');
+        if (!entryId) continue;
+        failedIds.push(entryId);
+        await client.query(
+          `INSERT INTO geekclub_failed_downloads (id, url, platform, raw_data, updated_at)
+           VALUES ($1, $2, $3, $4, NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             url = EXCLUDED.url,
+             platform = EXCLUDED.platform,
+             raw_data = EXCLUDED.raw_data,
+             updated_at = NOW()`,
+          [
+            entryId,
+            entry.url || '',
+            entry.platform || '',
+            JSON.stringify(entry)
+          ]
+        );
+      }
+      if (failedIds.length > 0) {
+        await client.query(`DELETE FROM geekclub_failed_downloads WHERE NOT (id = ANY($1::text[]))`, [failedIds]);
+      } else {
+        await client.query(`DELETE FROM geekclub_failed_downloads`);
       }
     }
 
